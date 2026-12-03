@@ -7,6 +7,15 @@ import {translateWgsl} from '../dist/wgsl.js';
 import {createSourceConverter} from '../dist/sourceConversion.js';
 import {typescriptToWgsl} from '../dist/typescriptShader.js';
 import {wgslToTypescript} from '../dist/wgslTypescript.js';
+
+test('WGSL continuing guards do not shadow names in author code or Common',async()=>{
+  const common='const hyTsFirst1:bool=true;';
+  const source='fn mainImage(p:vec2f)->vec4f { let hyTsFirst0=true; var count=0; loop { if (hyTsFirst0 && hyTsFirst1) {count+=1;} continuing {break if true;} } return vec4f(f32(count)); }';
+  const converted=await translateWgsl(source,{target:'typescript',common});
+  assert.ok(converted.code,JSON.stringify(converted.diagnostics));
+  assert.match(converted.code,/for \(let hyTsFirst2:/);
+  assert.match(converted.code,/if \(hyTsFirst0 && hyTsFirst1\)/);
+});
 import {createProject,passOf,SHADER_LANGUAGES,DEFAULT_CODE,parseProject,validateProject} from '../dist/model.js';
 import {sourceOf,detectShaderLanguage} from '../dist/sourceLanguage.js';
 import {refreshProjectSources} from '../dist/sourceProject.js';

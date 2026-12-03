@@ -2,7 +2,7 @@ import {SHADER_LANGUAGES,LANGUAGE_LABELS,type ShaderLanguage as SupportedShaderL
 import {createSourceConverter} from './sourceConversion.js';
 import {normalizeExtendedSources} from './extendedSources.js';
 import {receiveProject} from '../../shared/dist/domain/library.js';
-import {installProductTools,installLibraryFilters,libraryCardActions} from './productTools.js';
+import {installProductTools,installLibraryFilters,libraryCardActions,showExampleContribution} from './productTools.js';
 import {installCreationTools} from './creationTools.js';
 import {decodeShare} from '../../shared/dist/domain/sharing.js';
 import {PracticePage} from './practicePage.js';
@@ -10,6 +10,8 @@ import {createRecoveryUI} from './recovery.js';
 import { mountWebSharedEditor } from './platform/shared-editor.js';
 import { preferences } from './preferences.js';
 import { initializeSettings } from './settings.js';
+import {loadWebExamples} from './exampleCatalog.js';
+import {exampleUpdatedAt,type CatalogExample} from '../../shared/dist/domain/exampleCatalog.js';
 import { t, onLocaleChange, getLocale } from '../../shared/dist/views/i18n.js';
 import { preferredProject, preferredSource } from '../../shared/dist/domain/preferences.js';
 import { shaderPreviewModes } from '../../shared/dist/views/presentation.js';
@@ -21,7 +23,9 @@ import { ShaderWorkspace } from './workspace.js';
 import { ShaderRuntime } from './runtime.js';
 import type { BufferPreview } from './bufferPreviews.js';
 import { CodeEditor, GlslEditor, WgslPreview } from './codeEditor.js';
-import { GalleryStore, type GalleryItem } from './storage.js';
+import { GalleryStore } from './storage.js';
+import { summarizeWork, type ArchivedWorkSummary } from '../../shared/dist/application/project-archive.js';
+import { captureThumbnail } from '../../shared/dist/application/project-thumbnail.js';
 import { examples } from './examples.js';
 import { createProject, codeOf, codeTabs, passOf, parseProject, PASS_IDS, PASS_LABELS, PREVIEW_SCALES, LIMITS, CUBE_FACES, CUBE_FACE_LABELS, channelTypes, type CodeId, type ShaderLanguage, type PassId, type PreviewMode, type PreviewMesh, type PreviewScale, type ShaderProject } from './model.js';
 import { BUILTIN_TEXTURES, builtinTexture, type BuiltinTextureId } from './builtinTextures.js';
@@ -54,18 +58,20 @@ $<HYSelect>('sound-volume').options = [0, 0.1, 0.25, 0.5, 1].map(value => ({ val
 $<HYSelect>('preview-mode').options = shaderPreviewModes.map(option=>({...option,label:t(option.label)}));
 $<HYSelect>('mesh-select').options = [{ value: 'sphere', label: t('球体') }, { value: 'box', label: t('立方体') }, { value: 'torus', label: t('圆环') }];
 const workspace = new ShaderWorkspace(), store = new GalleryStore(), samples = examples();
+let publishedExamples: CatalogExample[] = [];
+let publishedExamplesStarted = false, publishedExamplesLoading = false, publishedExamplesFailed = false;
 const app = workspace.application;
 const createPreferred=()=>preferredProject(preferences().shaderLanguage,{ids:{next:()=>crypto.randomUUID()},clock:{nowISO:()=>new Date().toISOString()}});
 const disposeSettings=initializeSettings(enabled=>workspace.runtime?.setMSAA(enabled));
-const localeOff=onLocaleChange(()=>{controlSignature='';sharedHostState=undefined;sync();renderDiagnostics();renderGallery();channelPicker.localize();$('back-gallery').setAttribute('aria-label',t('返回 Gallery'));$<HYSelect>('preview-mode').options=shaderPreviewModes.map(option=>({...option,label:t(option.label)}));});
+const localeOff=onLocaleChange(()=>{controlSignature='';sharedHostState=undefined;sync();renderDiagnostics();renderGallery();renderPublishedExamples();channelPicker.localize();$('back-gallery').setAttribute('aria-label',t('返回 Gallery'));$<HYSelect>('preview-mode').options=shaderPreviewModes.map(option=>({...option,label:t(option.label)}));});
 const uploadCube = createCubeUploader(workspace, async(pass,index)=>{const session=app.state.session;await compile();if(sharedUI&&session===app.state.session)channelPicker.open(pass,index);});
 const tutorial = new TutorialPage(id => { setRoute('tutorial/' + id); $('tutorial-title').focus({ preventScroll: true }); $('tutorial-title').scrollIntoView({ block: 'start' }); }, project => { void run(() => open(project, true)); },id=>setRoute('practice/'+id));
 const practice=new PracticePage(id=>setRoute(id?'practice/'+id:'practice'),project=>{void run(async()=>{await open(project);await save();});},id=>setRoute('tutorial/'+id));
 const thumbnails = new Map<string, string>();
 const thumbnailFailures = new Set<string>();
 let exampleThumbnailJob: Promise<void> | undefined;
-let saved: GalleryItem[] = [], opened = false, route = 'gallery', disposed = false;
-let savedGalleryState:{items:GalleryItem[];query:string;locale:string;filter:string}|undefined;
+let saved: ArchivedWorkSummary[] = [], opened = false, route = 'gallery', disposed = false;
+let savedGalleryState:{items:ArchivedWorkSummary[];query:string;locale:string;filter:string}|undefined;
 let revision = 0, openedRevision = 0, openSequence = 0, autoTimer: ReturnType<typeof setTimeout> | undefined;
 let runtimePromise: Promise<ShaderRuntime> | undefined, openPromise: Promise<void> = Promise.resolve();
 let uploadTarget:ChannelTarget|undefined, translation: string | null = null;
@@ -86,7 +92,13 @@ function beginChannelUpload(target:ChannelTarget,kind:'image'|'video'|'cubemap')
 function updateBufferPreviews(){workspace.runtime?.setBufferPreviews(workspace.document.state.id,[...bufferPreviews,...drawerBufferPreviews]);}
 const editor = new CodeEditor($('code-editor'), (pass, code, language,group) => { void run(() => app.setSource(pass,code,language,group)); }, () => { void run(compile); },{undo:()=>app.undoSource(),redo:()=>app.redoSource()});
 let draftTimer:ReturnType<typeof setTimeout>|undefined;let draftSession='';
-const recovery=createRecoveryUI({store,app,flush:()=>{if(opened)sharedUI?.controller.flushEdits();},open:async(project,pass)=>{await open(project);app.markModified();selectPass(pass);},openSaved:project=>open(project),refresh:async()=>{saved=await store.list();renderGallery();},changed:()=>{controlSignature='';sync();queueDraft();}});
+const recovery=createRecoveryUI({store,app,flush:()=>{if(opened)sharedUI?.controller.flushEdits();},open:async(project,pass)=>{await open(project);app.markModified();selectPass(pass);},openSaved:project=>open(project),refresh:refreshSavedWorks,changed:()=>{controlSignature='';sync();queueDraft();}});
+async function refreshSavedWorks() {
+  const result = await store.listSummaries();
+  saved = result.works;
+  if (result.unreadable.length) notice(t('有 {count} 个作品暂时无法读取，原始数据已保留。',{count:result.unreadable.length}),true);
+  if (!disposed) renderGallery();
+}
 function queueDraft(){if(!opened||disposed)return;const sameSession=draftSession===app.state.session;draftSession=app.state.session;if(!workspace.document.dirty&&!sameSession)return;if(draftTimer)clearTimeout(draftTimer);const session=app.state.session;draftTimer=setTimeout(()=>{draftTimer=undefined;if(session===app.state.session&&opened)void app.saveDraft().catch(error=>notice('草稿保存失败：'+String(error),true));},500);}
 const generatedPreview = new WgslPreview($('generated-code'), '运行用 WGSL');
 const shadertoyPreview = new WgslPreview($('shadertoy-code'), 'Shadertoy GLSL 导出预览', 'glsl');
@@ -165,7 +177,7 @@ function setRoute(next: string) {
   if(route==='practice'){practice.show(next.split('/')[1]??'');next='practice'+(practice.currentId?'/'+practice.currentId:'');}
   workspace.runtime?.setVisible(route === 'editor'); history.replaceState(null, '',readOnlyPayload&&next==='editor'?'#view/'+readOnlyPayload:`#${next}`);
   window.scrollTo(0, 0);
-  if (next === 'gallery') { renderGallery(); void generateExampleThumbnails(); }
+  if (next === 'gallery') { renderGallery(); void generateExampleThumbnails(); if (!publishedExamplesStarted) void refreshPublishedExamples(); }
 }
 async function ensureRuntime() {
   if (!runtimePromise) runtimePromise = (async () => {
@@ -362,23 +374,41 @@ app.connect({ projects: {
     const file = pendingImport; pendingImport = undefined;
     if (!file || context.signal.aborted) return null;
     if (file.size > LIMITS.projectBytes) throw new Error('工程不能超过 48 MB。');
-    return receiveProject(parseProject(await file.text()),(await store.list()).map(v=>v.project),crypto.randomUUID(),new Date().toISOString());
+    const incoming = parseProject(await file.text());
+    const existing = await store.loadWork(incoming.id);
+    return receiveProject(incoming,existing?[existing.project]:[],crypto.randomUUID(),new Date().toISOString());
   },
   saveDraft: async (snapshot,context) => {if(context.signal.aborted)return;if(context.session===app.state.session&&context.revision<=app.state.savedRevision){if(context.revision===app.state.revision){await store.ready();await store.archive.discardDraft(snapshot.id,context.session);}return;}if(opened||context.session!==app.state.session)await store.draft(snapshot as ShaderProject,context.activePass,context.session);},
   checkpoint:async(snapshot,context)=>{if(!context.signal.aborted)await store.checkpoint(snapshot as ShaderProject,'before-conversion',context.activePass);},
   async save(project, context) {
     if (context.signal.aborted) return 'cancelled';
-    const fallback = saved.find(item => item.project.id === project.id)?.thumbnail ?? '';
-    const runtime = workspace.runtime;
-    // A queued save must never attach a later revision's image to an older snapshot.
-    const canCapture = app.state.session === context.session && app.state.revision === context.revision
-      && workspace.compiledRevision === context.revision && runtime?.status().ready && runtime.status().frame > 0;
-    const thumbnail = canCapture ? await runtime!.readImage().then(result => imageDataUrl(result)).catch(() => fallback) : fallback;
-    if (context.signal.aborted) return 'cancelled';
-    await store.save(project as ShaderProject, thumbnail);
+    const work = project as ShaderProject;
+    const summary = summarizeWork(work,saved.find(item => item.project.id === project.id)?.thumbnail ?? '');
+    await store.save(work);
     if (!disposed) {
-      saved = [{ project: project as ShaderProject, thumbnail, savedAt: new Date().toISOString() }, ...saved.filter(item => item.project.id !== project.id)];
+      if (summary.usesCamera) summary.thumbnail = '';
+      saved = [summary, ...saved.filter(item => item.project.id !== project.id)];
       if (route === 'gallery') renderGallery();
+    }
+    const runtime = workspace.runtime, status = runtime?.status();
+    if (!summary.usesCamera && runtime && status?.ready && status.frame > 0 && !context.signal.aborted
+      && app.state.session === context.session && app.state.revision === context.revision && workspace.compiledRevision === context.revision) {
+      void captureThumbnail(async () => imageDataUrl(await runtime.readImage()),(ms,expire)=>{
+        const timer=setTimeout(expire,ms);return()=>clearTimeout(timer);
+      }).then(async thumbnail => {
+        if (!thumbnail || disposed || !await store.archive.updateThumbnail(work,thumbnail) || disposed) return;
+        const index = saved.indexOf(summary);
+        if (index < 0) return;
+        saved = saved.map((item,i) => i === index ? {...item,thumbnail} : item);
+        const art = Array.from($('saved-projects').querySelectorAll<HTMLButtonElement>('.card-open'))
+          .find(card => card.dataset.project === project.id)?.querySelector('.card-art');
+        if (art) {
+          const image = art.querySelector('img') ?? new Image();
+          image.src = thumbnail; image.alt = `${project.name} Shader 预览`;
+          art.querySelector('.thumbnail-placeholder')?.remove();
+          if (!image.parentNode) art.prepend(image);
+        }
+      }).catch(() => {});
     }
     return 'saved';
   },
@@ -390,17 +420,57 @@ async function save() {
   catch (error) { throw new Error(`本地保存失败：${String(error)}。请导出工程以保留作品。`); }
 }
 async function open(project: ShaderProject, fork = false) {if(opened&&workspace.document.dirty)await app.saveDraft();workspace.open(project, fork); await openPromise; }
-function card(project: ShaderProject, image: string, category: string, click: () => Promise<void>, index = '', placeholder = '暂无预览') {
+function card(project: ShaderProject | ArchivedWorkSummary['project'], image: string, category: string, click: () => Promise<void>, index = '', placeholder = '暂无预览', summary?: ArchivedWorkSummary) {
   const article = document.createElement('article'); article.className = 'shader-card';
   const open = button('', click, 'card-open'); open.setAttribute('aria-label', `打开 ${project.name}`); open.dataset.project = project.id;
   const art = document.createElement('div'); art.className = 'card-art';
   if (image) { const img = new Image(); img.src = image; img.alt = `${project.name} Shader 预览`; art.append(img); }
   else { const state = document.createElement('span'); state.className = 'thumbnail-placeholder'; state.textContent = t(placeholder); art.append(state); }
-  const badge = document.createElement('span'); badge.className = 'card-tag'; badge.textContent = t(category);
-  const number = document.createElement('span'); number.className = 'card-index'; number.textContent = index; art.append(badge, number);
+  if (category) { const badge = document.createElement('span'); badge.className = 'card-tag'; badge.textContent = t(category); art.append(badge); }
+  if (index) { const number = document.createElement('span'); number.className = 'card-index'; number.textContent = index; art.append(number); }
   const info = document.createElement('div'); info.className = 'card-info'; const title = document.createElement('h3'); title.textContent = project.name;
-  const meta = document.createElement('p'); const type = document.createElement('span'); type.textContent = `${project.passes.filter(p => p.enabled).length} PASS · WGSL`;
+  const meta = document.createElement('p'); const type = document.createElement('span');
+  const display = summary ?? ('passes' in project ? summarizeWork(project,'') : undefined);
+  if (display) type.textContent = `${display.passCount} PASS · ${LANGUAGE_LABELS[display.imageLanguage]}`;
   const arrow = document.createElement('span'); arrow.textContent = t('打开 ↗'); meta.append(type, arrow); info.append(title, meta); open.append(art, info); article.append(open); return article;
+}
+function renderPublishedExamples() {
+  const section = $('published-examples'), status = $('published-examples-status');
+  section.hidden = !publishedExamples.length && !publishedExamplesFailed;
+  section.setAttribute('aria-busy', String(publishedExamplesLoading));
+  $('published-examples-title').textContent = t('官方示例');
+  $('retry-published-examples').textContent = t('重试');
+  $('retry-published-examples').hidden = !publishedExamplesFailed || publishedExamplesLoading;
+  status.hidden = !publishedExamplesFailed;
+  status.textContent = t(publishedExamplesLoading ? '正在加载仓库示例…' : '仓库示例暂时无法加载。');
+  $('published-example-cards').replaceChildren(...publishedExamples.map(item => {
+    const entry = card(item.project, '', '官方示例', () => open(item.project, true), '', '打开示例副本');
+    entry.dataset.example = item.id;
+    const info=entry.querySelector('.card-info')!;
+    const attribution=document.createElement('p');
+    attribution.className='example-attribution';
+    const author=document.createElement('span');
+    author.textContent=t('作者 · {name}',{name:item.author ?? t('未署名')});
+    const date=document.createElement('time');
+    date.dateTime=exampleUpdatedAt(item);date.textContent=t('更新于 {date}',{date:date.dateTime});
+    attribution.append(author,date);info.insertBefore(attribution,info.lastElementChild);
+    if(item.category){const category=document.createElement('span');category.className='example-category';category.textContent=item.category;info.append(category);}
+    return entry;
+  }));
+}
+async function refreshPublishedExamples() {
+  if (publishedExamplesLoading) return;
+  publishedExamplesStarted = publishedExamplesLoading = true;
+  renderPublishedExamples();
+  try {
+    publishedExamples = await loadWebExamples($('published-examples').dataset.catalog || 'examples/index.json', new URL(location.href));
+    publishedExamplesFailed = false;
+  } catch {
+    publishedExamplesFailed = true;
+  } finally {
+    publishedExamplesLoading = false;
+    if (!disposed) renderPublishedExamples();
+  }
 }
 function renderGallery() {
   const previewMessage = (id: string) => thumbnailFailures.has(id) ? '预览暂不可用' : '正在生成预览…';
@@ -417,8 +487,10 @@ function renderGallery() {
   savedGalleryState={items:saved,query,locale,filter};
   const items = library.select(saved,{...library.filter,query});
   $('saved-projects').replaceChildren(...items.map(item => {
-    const element = card(item.project, item.thumbnail, 'LOCAL PROJECT', ()=>recovery.openWork(item.project));
-    libraryCardActions(element,item.project,async project=>{await store.save(project,item.thumbnail);saved=await store.list();renderGallery();},async project=>{await store.save(project,item.thumbnail);saved=await store.list();renderGallery();});
+    const element = card(item.project, item.thumbnail, 'LOCAL PROJECT', ()=>recovery.openWork(item.project.id), '', '暂无预览', item);
+    libraryCardActions(element,item.project,async()=>{const work=await store.loadWork(item.project.id);if(!work)throw Error(t('作品不存在。'));return work.project;},
+      async project=>{await store.save(project,project.id===item.project.id?undefined:item.thumbnail);await refreshSavedWorks();},
+      project=>showExampleContribution(project,download));
     const remove = button('', async () => {
       if (!confirm(`将「${item.project.name}」移到回收站？之后可以恢复。`)) return;
       if (workspace.document.state.id === item.project.id) { opened = false; if (autoTimer) clearTimeout(autoTimer); refreshSaveState(); }
@@ -471,6 +543,7 @@ function generateExampleThumbnails(): Promise<void> {
 }
 
 async function start() {
+  const initialRoute=location.hash.slice(1);
   await workspace.start();
   if (sharedUIEnabled) sharedUI = mountWebSharedEditor(app, {
     ensurePreview: async () => { if (autoTimer) clearTimeout(autoTimer); return ensureRuntime(); },
@@ -491,8 +564,6 @@ async function start() {
     channelPicker.close();uploadTarget=undefined;
     editorReturnRoute = route === 'tutorial' ? 'tutorial/' + tutorial.currentId : route === 'practice' ? 'practice/'+practice.currentId : 'gallery';
     opened = true; openedRevision = workspace.document.revision; ++openSequence;
-    const stored = saved.find(item => item.project.id === workspace.document.state.id);
-    if (stored && JSON.stringify(stored.project) === JSON.stringify(workspace.document.state)) workspace.document.markSaved();
     editor.reset(); editor.show(app.state.activePass, sourceOf(workspace.document.state, app.state.activePass), languageOf(workspace.document.state, app.state.activePass));
     controlSignature = ''; revision = 0; setRoute('editor'); changed();
     openPromise = (async () => { await run(compile); })();
@@ -524,6 +595,7 @@ async function start() {
     }
   });
   bind('retry-example-previews', generateExampleThumbnails);
+  bind('retry-published-examples', refreshPublishedExamples);
   document.querySelector<HTMLAnchorElement>('.brand')!.onclick = event => { event.preventDefault(); setRoute('gallery'); };
   bind('nav-editor', async () => { if (!opened) await open(createPreferred()); else { setRoute('editor'); await ensureRuntime(); } });
   bind('import-project', () => $<HTMLInputElement>('project-input').click());
@@ -643,12 +715,20 @@ async function start() {
   window.addEventListener('keydown', event => { if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') { event.preventDefault(); if(route==='practice')return;void run(save); } });
   window.addEventListener('beforeunload', event => { if(opened&&workspace.document.dirty)void app.saveDraft().catch(()=>{});if (hasUnsavedChanges()) { event.preventDefault(); event.returnValue = ''; } });
   window.addEventListener('pagehide', () => { const closing=opened&&workspace.document.dirty?app.saveDraft():app.whenWritesSettled().then(()=>false);disposed = true;if(draftTimer)clearTimeout(draftTimer); if (autoTimer) clearTimeout(autoTimer); saveIndicatorOff();localeOff();productTools.dispose();library.dispose();disposeSettings();uploadCube.dispose(); channelPicker.dispose();sharedUI?.dispose(); notifications.remove(); disposeUI(); tutorial.dispose(); practice.dispose(); wgslPreview.destroy(); generatedPreview.destroy(); shadertoyPreview.destroy(); glslEditor.destroy(); editor.destroy();void closing.catch(()=>{}).finally(async()=>{await workspace.dispose();await store.close();}); }, { once: true });
-  window.haiyueEditorHost?.onSaveAndClose(async () => { try { await save(); return !workspace.document.dirty; } catch { return false; } });
-  try { saved = await store.list(); } catch (error) { notice(`无法读取 Gallery：${String(error)}。原有数据保留，可导入工程继续创作。`, true); }
+  window.haiyueEditorHost?.onSaveAndClose(async () => { const session=app.state.session;try { await save(); return session===app.state.session&&!workspace.document.dirty; } catch { return false; } });
+  try { await refreshSavedWorks(); } catch (error) { notice(`无法读取 Gallery：${String(error)}。原有数据保留，可导入工程继续创作。`, true); }
   const recoveredDrafts=await store.archive.drafts().catch(()=>[]);if(recoveredDrafts.length)notice(t('发现 {count} 份恢复草稿，可继续之前的创作。',{count:recoveredDrafts.length}));
-  const initialRoute = location.hash.slice(1); renderGallery(); $('app').setAttribute('aria-busy', 'false');
+  renderGallery(); $('app').setAttribute('aria-busy', 'false');
+  // Opening a project through desktop IPC can finish while the gallery loads.
+  if(opened||location.hash.slice(1)!==initialRoute)return;
   if(initialRoute.startsWith('view/'))await showReadOnly(initialRoute.slice(5));
-  else if (initialRoute === 'editor') {await open(saved[0]?.project ?? createPreferred());if(recoveredDrafts.length)void recovery.drafts();}
+  else if (initialRoute === 'editor') {
+    let latest:ShaderProject|undefined;
+    if(saved[0])try{latest=(await store.loadWork(saved[0].project.id))?.project;}catch(error){notice(String(error),true);}
+    if(!opened&&location.hash.slice(1)===initialRoute){
+      await open(latest ?? createPreferred());if(recoveredDrafts.length)void recovery.drafts();
+    }
+  }
   else if (initialRoute === 'practice' || initialRoute.startsWith('practice/')) setRoute(initialRoute);
   else if (initialRoute === 'tutorial' || initialRoute.startsWith('tutorial/')) setRoute(initialRoute);
   else setRoute('gallery');

@@ -18,8 +18,9 @@ export class ShaderEffect extends Component {
   const d=this.device;this.sampler=d.createSampler({magFilter:'linear',minFilter:'linear',addressModeU:'repeat',addressModeV:'repeat'});
   this.frameLayout=d.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.FRAGMENT,buffer:{type:'uniform',minBindingSize:272}}]});
   this.emptyLayout=d.createBindGroupLayout({entries:[]});this.emptyGroup=d.createBindGroup({layout:this.emptyLayout,entries:[]});
-  this.fallback=this.makeTexture(1,1,'rgba8unorm');d.queue.writeTexture({texture:this.fallback.texture},new Uint8Array(4),{bytesPerRow:4},[1,1]);
-  this.fallbackCube=this.makeTexture(1,1,'rgba8unorm',6);for(let face=0;face<6;face++)d.queue.writeTexture({texture:this.fallbackCube.texture,origin:[0,0,face]},new Uint8Array(4),{bytesPerRow:4},[1,1]);
+  const black=new Uint8Array([0,0,0,255]);
+  this.fallback=this.makeTexture(1,1,'rgba8unorm');d.queue.writeTexture({texture:this.fallback.texture},black,{bytesPerRow:4},[1,1]);
+  this.fallbackCube=this.makeTexture(1,1,'rgba8unorm',6);for(let face=0;face<6;face++)d.queue.writeTexture({texture:this.fallbackCube.texture,origin:[0,0,face]},black,{bytesPerRow:4},[1,1]);
   for(const asset of effectManifest.assets) {
    if(this.destroyed)throw Error('Effect destroyed');
    const image=await (this.options.loadTexture||loadBrowserTexture)(d,asset);

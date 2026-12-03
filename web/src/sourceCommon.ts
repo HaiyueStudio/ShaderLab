@@ -19,6 +19,9 @@ export function commonWgsl(project: Readonly<ShaderProject>): string {
   return language === 'glsl' ? requireTranslation(translateGlsl(source, { entryPoint: 'common' })) : source;
 }
 const caches = new WeakMap<WgslTranslator, Map<string, Promise<string>>>();
+function bindingCacheKey(channels: ReturnType<typeof passOf>['channels'] | undefined) {
+  return channels?.map(channel => channel.kind === 'buffer' ? [channel.kind,channel.pass] : channel.kind);
+}
 /** Derive the current Common in HLSL without changing its editor language. */
 export async function hlslCommon(project: Readonly<ShaderProject>, pass: CodeId, compiler?: WgslTranslator) {
   const source=sourceOf(project,'common');
@@ -32,7 +35,7 @@ export async function hlslCommon(project: Readonly<ShaderProject>, pass: CodeId,
   }
   if(!compiler)throw Error('转换当前 Common 为 HLSL 需要本地转换服务。');
   const common=commonWgsl(project),channels=pass==='common'?undefined:passOf(project as ShaderProject,pass).channels;
-  const key=JSON.stringify(['hlsl',common,separate,channels?.map(c=>c.kind==='cubemap'?'cube':'2d')]);
+  const key=JSON.stringify(['hlsl',common,separate,bindingCacheKey(channels)]);
   let cache=caches.get(compiler);if(!cache){cache=new Map();caches.set(compiler,cache);}
   let value=cache.get(key);
   if(!value){
@@ -60,7 +63,7 @@ export async function glslCommon(project: Readonly<ShaderProject>, pass: CodeId,
   const preserveBuiltinAliases = languageOf(project, pass) === 'wgsl' ? writtenWgslBuiltins(source)
     : wgslBuiltins.filter(name => new RegExp(`\\bslLink${name}\\b`).test(source));
   const sound = pass === 'sound';
-  const key = JSON.stringify([common, sound, preserveBuiltinAliases, channels?.map(c => c.kind === 'cubemap' ? 'cube' : '2d')]);
+  const key = JSON.stringify([common, sound, preserveBuiltinAliases, bindingCacheKey(channels)]);
   let cache = caches.get(compiler);
   if (!cache) { cache = new Map(); caches.set(compiler, cache); }
   let value = cache.get(key);

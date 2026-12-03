@@ -1,12 +1,13 @@
 import {StackLayout,Label,TextField,TextView,File,knownFolders,path,type Page} from '@nativescript/core';
 import {hyShowNativeOverlay} from '@haiyue/native/ui';
-import {nativeAction} from './presentation';
+import {nativeAction, pickNative} from './presentation';
 import {shaderTheme} from '../../../shared/dist/views/presentation.js';
 import {getLocale,localizeText,t} from '../../../shared/dist/views/i18n.js';
 import {CREATION_KINDS,filterCreations,insertCreationFunction,applyCreationPreset,instantiateTemplate,type CreationKind,type CreationItem} from '../../../shared/dist/domain/creationLibrary.js';
 import {BUILTIN_CREATIONS} from '../../../shared/dist/domain/creationSeeds.js';
 import {languageOf,sourceOf} from '../../../shared/dist/domain/sourceLanguage.js';
-import {engineExportIssues,effectArchive} from '../../../shared/dist/domain/engineExport.js';
+import {ENGINE_TARGETS, ENGINE_TARGET_NAMES, effectArchive, type EngineTarget} from '../../../shared/dist/domain/engineExport.js';
+import {engineExportDescription, engineExportMessages} from '../../../shared/dist/views/engineExport.js';
 import type {CreationLibrary} from '../../../shared/dist/application/creation-library.js';
 import type {ShaderProject} from '../project';
 import type {NativeProductPorts} from './product-tools';
@@ -18,7 +19,7 @@ function text(value:string,cls=''){const v=new Label();v.text=value;v.textWrap=t
 function body(){const v=new StackLayout();v.padding=16;return v;}
 function field(host:StackLayout,label:string,value='',id?:string){host.addChild(text(label,'muted'));const v=new TextField();v.text=value;v.hint=label;v.accessibilityLabel=label;v.autocorrect=false;v.autocapitalizationType='none';v.marginBottom=10;if(id)v.id=v.accessibilityIdentifier=id;host.addChild(v);return v;}
 function panel(page:Page,title:string,content:StackLayout){const modal=hyShowNativeOverlay(page,{title,content,theme:shaderTheme,kind:'drawer',width:700,closeLabel:L('关闭','Close')});const leave=()=>modal.close();page.on('navigatingFrom',leave);void modal.closed.finally(()=>page.off('navigatingFrom',leave));return modal;}
-export interface NativeCreationPorts extends NativeProductPorts{library:CreationLibrary;selection():string;open(project:ShaderProject):Promise<void>;package(project:ShaderProject):ReturnType<typeof createEnginePackage>}
+export interface NativeCreationPorts extends NativeProductPorts{library:CreationLibrary;selection():string;open(project:ShaderProject):Promise<void>;package(project:ShaderProject,target?:EngineTarget):ReturnType<typeof createEnginePackage>}
 export async function nativeCreationLibrary(p:NativeCreationPorts){p.flush();const owner=p.app.state.session,pass=p.app.state.activePass,language=languageOf(p.app.state.project,pass),captured=p.selection(),content=body(),error=text(''),tabs=new StackLayout(),list=new StackLayout(),save=body();let kind:CreationKind='function',favorites=false,query='',items=await p.library.list();content.addChild(error);
  const modal=panel(p.page,L('创作素材库','Creation library'),content);modal.page.accessibilityIdentifier='creation-library';
  const assert=()=>{if(owner!==p.app.state.session)throw Error(L('作品已切换，请重新打开素材库','Project changed. Reopen the library.'));};
@@ -39,4 +40,64 @@ export async function nativeCreationLibrary(p:NativeCreationPorts){p.flush();con
  action(content,L('导入素材包','Import library'),async()=>{const file=await pickFile('project');if(!file)return;if(File.fromPath(file).size>64*1024*1024)throw Error('Library exceeds 64 MB');const result=await p.library.import(await File.fromPath(file).readText());await reload();error.text=L('导入完成','Imported')+` · +${result.added} / ${result.skipped} skipped / ${result.conflicts} copies`;},'creation-import');
  action(content,L('导出素材库','Export library'),async()=>{const file=path.join(knownFolders.temp().path,'ShaderLab-library.hylib');await File.fromPath(file).writeText(await p.library.export());await shareFile(file);},'creation-export');draw();return modal;
 }
-export function nativeEngineExport(p:NativeCreationPorts){p.flush();const content=body(),error=text(''),issues=engineExportIssues(p.app.state.project);content.addChild(text(L('输出 Haiyue 纹理效果组件，包含 Image、Buffer、Common、静态素材和参数。支持 ECS 更新、调整尺寸及资源释放。','Exports a Haiyue texture effect with Image, Buffers, Common, static assets and parameters, ECS updates, resizing and disposal.')));content.addChild(text(L('实时输入与 Sound 需宿主另行接入；Buffer 使用 rgba16float。接入说明见 ZIP 内 README.md。','Live inputs and Sound need host integration. Buffers use rgba16float. See README.md in the ZIP.'),'muted'));error.text=issues.join('\n');content.addChild(error);const button=nativeAction(L('导出组件 ZIP','Export component ZIP'));button.id=button.accessibilityIdentifier='engine-export-download';button.isEnabled=!issues.length;content.addChild(button);const modal=panel(p.page,L('导出 Haiyue 效果组件','Export Haiyue effect component'),content);let closed=false;void modal.closed.then(()=>closed=true);modal.page.accessibilityIdentifier='engine-export';button.on('tap',()=>{if(!button.isEnabled)return;button.isEnabled=false;void(async()=>{try{p.flush();const owner=p.app.state.session,revision=p.app.state.revision,snapshot=p.app.snapshot();error.text=L('编译并打包…','Compiling & packing…');await p.compile();if(p.app.state.compile.status!=='ready')throw Error('Fix compilation errors first');const result=await p.package(snapshot);if(closed||p.app.state.session!==owner||p.app.state.revision!==revision)throw Error('Export cancelled');const file=path.join(knownFolders.temp().path,'ShaderLab-effect.zip');writeBytes(file,effectArchive(result.files));error.text=L('组件已导出','Component exported');await shareFile(file);}catch(e){error.text=String(e);}finally{button.isEnabled=true;}})();});return modal;}
+export function nativeEngineExport(p: NativeCreationPorts) {
+  p.flush();
+  let target: EngineTarget = 'haiyue';
+  let closed = false;
+  const content = body(), status = text('', 'muted'), description = text('', 'muted');
+  const selector = nativeAction(ENGINE_TARGET_NAMES[target]);
+  selector.id = selector.accessibilityIdentifier = 'engine-export-target';
+  const download = nativeAction(t('导出引擎 ZIP'));
+  download.id = download.accessibilityIdentifier = 'engine-export-download';
+  content.addChild(text(t('目标引擎')));
+  for (const child of [selector, description, status, download]) content.addChild(child);
+  const modal = panel(p.page, t('导出到引擎'), content);
+  modal.page.accessibilityIdentifier = 'engine-export';
+  void modal.closed.then(() => closed = true);
+
+  function update() {
+    selector.text = ENGINE_TARGET_NAMES[target];
+    selector.accessibilityLabel = t('目标引擎') + ' · ' + ENGINE_TARGET_NAMES[target];
+    description.text = engineExportDescription(target);
+    const issues = engineExportMessages(p.app.state.project, target);
+    status.text = issues.join('\n');
+    download.isEnabled = issues.length === 0;
+  }
+  selector.on('tap', async () => {
+    const choice = await pickNative(selector, '目标引擎',
+      ENGINE_TARGETS.map(value => ({value, label: ENGINE_TARGET_NAMES[value]})), target);
+    if (closed || !choice) return;
+    target = choice as EngineTarget;
+    update();
+  });
+  download.on('tap', async () => {
+    if (!download.isEnabled) return;
+    p.flush();
+    update();
+    if (!download.isEnabled) return;
+    const {session, revision} = p.app.state;
+    const snapshot = p.app.snapshot();
+    const matches = () => !closed && p.app.state.session === session && p.app.state.revision === revision;
+    selector.isEnabled = download.isEnabled = false;
+    status.text = t('正在编译并打包…');
+    try {
+      await p.compile();
+      if (!matches()) throw Error(t('作品已修改，已取消导出'));
+      if (p.app.state.compile.status !== 'ready') throw Error(t('请先修复编译错误'));
+      const result = await p.package(snapshot, target);
+      if (!matches()) throw Error(t('作品已修改，已取消导出'));
+      const filename = target === 'haiyue' ? 'ShaderLab-effect.zip' : 'ShaderLab-' + target + '.zip';
+      const file = path.join(knownFolders.temp().path, filename);
+      writeBytes(file, effectArchive(result.files));
+      status.text = t('导出完成，接入步骤见包内 README.md');
+      await shareFile(file);
+    } catch (error) {
+      status.text = String(error instanceof Error ? error.message : error);
+    } finally {
+      selector.isEnabled = true;
+      download.isEnabled = engineExportMessages(p.app.state.project, target).length === 0;
+    }
+  });
+  update();
+  return modal;
+}

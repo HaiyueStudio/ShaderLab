@@ -14,6 +14,28 @@ import { exportShadertoyPass } from '../dist/shadertoyExport.js';
 import { glslCommon } from '../dist/sourceCommon.js';
 import {formatShader} from '../../shared/dist/domain/shaderFormatting.js';
 
+test('Common cache distinguishes an empty cubemap slot from an occupied 2D slot',async()=>{
+  const workspace=new ShaderWorkspace();
+  workspace.document.setSource('common','// @haiyue-channel iChannel0 cube\nfn reflectColor(p:vec3f)->vec4f{return channel0(p);}','wgsl');
+  const project=workspace.document.serialize();
+  await glslCommon(project,'image',translateWgsl);
+  passOf(project,'image').channels[0]={kind:'buffer',pass:'buffer-a'};
+  await assert.rejects(glslCommon(project,'image',translateWgsl),/Cubemap/);
+  passOf(project,'image').channels[0]={kind:'none'};
+  assert.ok(await glslCommon(project,'image',translateWgsl));
+});
+
+test('HLSL reports authored channel errors before invoking the compiler',async()=>{
+  const workspace=new ShaderWorkspace();
+  workspace.document.setSource('image','// @haiyue-channel iChannel0 cube\nfloat4 mainImage(float2 p){return channel0(p);}','hlsl');
+  const project=workspace.document.serialize();
+  passOf(project,'image').channels[0]={kind:'builtin',texture:'noise-small'};
+  const diagnostics=await refreshProjectSources(project,async()=>{throw Error('must reject before HLSL compilation');},translateWgsl);
+  assert.equal(diagnostics[0]?.pass,'image');
+  assert.equal(diagnostics[0]?.line,1);
+  assert.match(diagnostics[0]?.message,/Cubemap/);
+});
+
 test('external Common shares writable builtin copies and preserves Sound-specific builtin values',async()=>{
  const w=new ShaderWorkspace();
  w.document.setSource('common','fn value()->f32{return iTime;}','wgsl');

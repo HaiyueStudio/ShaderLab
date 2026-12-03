@@ -34,6 +34,12 @@ export function createRecoveryUI(ports:Ports){
     const view=dialog('预览语言转换');view.root.id='conversion-dialog';const destroy=comparison(view.body,plan.before,plan.after,plan.from,plan.to);const note=document.createElement('p');note.textContent=t('应用前自动创建检查点，可使用撤销恢复原代码与语言。');view.body.append(note);
     return new Promise(resolve=>{let accepted=false;const apply=button('应用转换',async()=>{apply.disabled=true;try{accepted=await app.applyLanguageConversion(plan);if(accepted){ports.changed();view.root.close();}else view.error.textContent=t('转换预览已失效，请重新转换。');}finally{apply.disabled=false;}});apply.id='conversion-apply';view.body.append(apply,button('取消',()=>view.root.close()));view.root.addEventListener('close',()=>{destroy();if(!accepted)app.cancelLanguageConversion(plan);resolve(accepted);},{once:true});});
   }
-  async function openWork(project:ShaderProject){if(opening)return;opening=true;try{const draft=await store.archive.restoreDraft(project.id);if(!draft){await ports.openSaved(project);return;}const view=dialog('此作品有未保存草稿');view.body.textContent=t('恢复草稿不会覆盖已保存版本。');view.body.append(button('恢复草稿',async()=>{view.root.close();await ports.open(draft.project,draft.pass);}),button('打开已保存版本',async()=>{view.root.close();await ports.openSaved(project);}));}finally{opening=false;}}
+  async function openWork(id:string){if(opening)return;opening=true;try{
+    const openSaved=async()=>{const saved=await store.loadWork(id);if(!saved)throw Error(t('作品不存在。'));await ports.openSaved(saved.project);};
+    const draft=await store.archive.restoreDraft(id);
+    if(!draft){await openSaved();return;}
+    const view=dialog('此作品有未保存草稿');view.body.textContent=t('恢复草稿不会覆盖已保存版本。');
+    view.body.append(button('恢复草稿',async()=>{view.root.close();await ports.open(draft.project,draft.pass);}),button('打开已保存版本',async()=>{view.root.close();await openSaved();}));
+  }finally{opening=false;}}
   return {drafts,trash,history,review,openWork};
 }

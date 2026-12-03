@@ -3,7 +3,6 @@ import {Canvas} from '@nativescript/canvas';
 import {NativeRenderHost,NativeTouchInput,NativeCanvasTextures} from '@haiyue/native/engine';
 import {MobileCompiler} from '../compiler';
 import {NativeShaderRuntime} from '../gpu-runtime';
-import type {ShaderProject} from '../project';
 import type {MobileProjects} from '../storage';
 
 /** Small previews use real Image-pass pixels and never start a gallery camera. */
@@ -20,7 +19,7 @@ export async function projectThumbnail(runtime:NativeShaderRuntime):Promise<stri
 /** One short-lived GPU host serializes missing previews; leaving the page cancels it. */
 export class NativeGalleryPreviews {
   private compiler=new MobileCompiler();private canvas=new Canvas();private host?:NativeRenderHost;private touch?:NativeTouchInput;private runtime?:NativeShaderRuntime;
-  private pending=new Map<string,{project:ShaderProject;done:(url:string)=>void;failed:()=>void}>();private running=false;closed=false;
+  private pending=new Map<string,{done:(url:string)=>void;failed:()=>void}>();private running=false;closed=false;
   private ready:Promise<NativeShaderRuntime>;private rejectReady:(error:Error)=>void=()=>{};private cancel:Promise<never>;private rejectCancel:(error:Error)=>void=()=>{};
   private timeout:ReturnType<typeof setTimeout>;
   constructor(private root:GridLayout,private store:MobileProjects){
@@ -28,20 +27,22 @@ export class NativeGalleryPreviews {
     this.ready=new Promise((resolve,reject)=>{this.rejectReady=reject;this.canvas.once('loaded',()=>{
       if(this.closed)return;
       try{this.touch=new NativeTouchInput(this.canvas,()=>{});this.host=new NativeRenderHost(this.canvas,()=>{}, {diagnosticName:'shaderlab-gallery-previews',canvasInput:this.touch.target as unknown as HTMLCanvasElement,needsAnimationFrame:()=>!!this.runtime?.hasPendingGpuWork,
-        prepareScene:async engine=>{const runtime=this.runtime=new NativeShaderRuntime(engine,()=>this.host?.requestFrame(),this.touch!.target as unknown as HTMLCanvasElement,(code,options)=>this.compiler.hlsl(code,options),{size:()=>({width:256,height:160}),output:()=>{}},(code,options)=>this.compiler.translate(code,options));await runtime.initialize();runtime.setPlaying(false);runtime.setCaptureVisible(false);clearTimeout(this.timeout);resolve(runtime);return {product:'ShaderLab gallery previews'};},disposeScene:()=>this.runtime?.dispose()});
+        prepareScene:async engine=>{const runtime=this.runtime=new NativeShaderRuntime(engine,()=>this.host?.requestFrame(),this.touch!.target as unknown as HTMLCanvasElement,(code,options)=>this.compiler.hlsl(code,options),{size:()=>({width:256,height:160}),output:()=>{}},(code,options)=>this.compiler.translate(code,options));if(!await runtime.initialize()||this.closed)return;runtime.setPlaying(false);runtime.setCaptureVisible(false);clearTimeout(this.timeout);resolve(runtime);return {product:'ShaderLab gallery previews'};},disposeScene:()=>this.runtime?.dispose()});
       }catch(error){reject(error);}
     });});void this.ready.catch(()=>{});
     this.timeout=setTimeout(()=>this.rejectReady(Error('Preview initialization timed out')),25000);
     this.canvas.height=1;this.canvas.opacity=.01;this.canvas.isUserInteractionEnabled=false;this.canvas.ignoreTouchEvents=true;
     GridLayout.setRow(this.canvas,1);GridLayout.setRow(this.compiler.view,2);this.root.addChild(this.compiler.view);this.root.addChild(this.canvas);
   }
-  enqueue(project:ShaderProject,done:(url:string)=>void,failed:()=>void){if(this.closed)return;this.pending.set(project.id,{project:JSON.parse(JSON.stringify(project)),done,failed});void this.pump();}
+  enqueue(id:string,done:(url:string)=>void,failed:()=>void){if(this.closed)return;this.pending.set(id,{done,failed});void this.pump();}
   private async pump(){
     if(this.running||this.closed)return;this.running=true;
     try{const runtime=await Promise.race([this.ready,this.cancel]);runtime.setExportSize({width:256,height:160});
       while(this.pending.size&&!this.closed){const [id,job]=this.pending.entries().next().value!;this.pending.delete(id);
-        try{const url=await Promise.race([(async()=>{await runtime.compile(job.project);if(this.closed)throw Error('Preview closed');for(let i=0;i<12;i++){runtime.renderExportFrame(i,60);if(i%3===2)await new Promise(r=>setTimeout(r,0));if(this.closed)throw Error('Preview closed');}return projectThumbnail(runtime);})(),this.cancel]);
-          if(!this.closed){const accepted=await this.store.updateThumbnail(job.project,url);if(!this.closed){if(accepted)job.done(url);else job.failed();}}
+        try{const work=await Promise.race([this.store.loadWork(id),this.cancel]);if(!work||this.closed)throw Error('Preview unavailable');
+          if(work.thumbnail){job.done(work.thumbnail);continue;}
+          const url=await Promise.race([(async()=>{await runtime.compile(work.project);if(this.closed)throw Error('Preview closed');for(let i=0;i<12;i++){runtime.renderExportFrame(i,60);if(i%3===2)await new Promise(r=>setTimeout(r,0));if(this.closed)throw Error('Preview closed');}return projectThumbnail(runtime);})(),this.cancel]);
+          if(!this.closed){const accepted=await this.store.updateThumbnail(work.project,url);if(!this.closed){if(accepted)job.done(url);else job.failed();}}
         }catch{if(!this.closed)job.failed();}
       }
     }catch{for(const job of this.pending.values())job.failed();}

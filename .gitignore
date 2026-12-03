@@ -3,6 +3,7 @@ node_modules/
 **/dist/
 web/web/
 web/app-dist/
+web/pages-dist/
 web/electron/
 web/electron-builder.generated.json
 **/artifacts/

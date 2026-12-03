@@ -13,8 +13,8 @@ export function detectShaderLanguage(source: string, preferred?: ShaderLanguage)
   if (!wgsl && glsl && preferred === 'hlsl' && !/\b(?:[biu]?vec[234]|mat[234]|sampler2D|samplerCube|precision)\b|#\s*version\b/.test(text)) return 'hlsl';
   return wgsl === glsl ? null : wgsl ? 'wgsl' : 'glsl';
 }
-export function languageOf(project: Readonly<ShaderProject>, pass: CodeId): ShaderLanguage {
-  return project.editorLanguages?.[pass] ?? SHADER_LANGUAGES.slice().reverse().find(language=>language!=='wgsl'&&(pass==='common'?project[COMMON_SOURCE_FIELDS[language]]:passOf(project as ShaderProject,pass)[SOURCE_FIELDS[language]])!==undefined) ?? 'wgsl';
+export function languageOf(project: Readonly<Pick<ShaderProject,'editorLanguages'|'passes'|'sound'|typeof COMMON_SOURCE_FIELDS[ShaderLanguage]>>, pass: CodeId): ShaderLanguage {
+  return project.editorLanguages?.[pass] ?? SHADER_LANGUAGES.slice().reverse().find(language=>language!=='wgsl'&&(pass==='common'?project[COMMON_SOURCE_FIELDS[language]]:passOf(project,pass)[SOURCE_FIELDS[language]])!==undefined) ?? 'wgsl';
 }
 export function sourceOf(project: Readonly<ShaderProject>, pass: CodeId): string {
   const language=languageOf(project,pass);

@@ -1,13 +1,14 @@
-import {StackLayout,GridLayout,Label,TextField,Slider,Switch,Image,ImageSource,Color,Utils,knownFolders,path,type Page,type View,Application} from '@nativescript/core';
+import {StackLayout,GridLayout,Label,TextField,Slider,Switch,Image,ImageSource,Color,Utils,knownFolders,Folder,path,type Page,type View,Application} from '@nativescript/core';
 import {hyShowNativeOverlay} from '@haiyue/native/ui';
 import {NativeCanvasTextures} from '@haiyue/native/engine';
 import {nativeAction,pickNative} from './presentation';
 import {shaderTheme} from '../../../shared/dist/views/presentation.js';
-import {getLocale,localizeText} from '../../../shared/dist/views/i18n.js';
+import {getLocale,localizeText,t} from '../../../shared/dist/views/i18n.js';
 import type {ShaderApplication} from '../../../shared/dist/application/application.js';
 import {nextParameter,type ShaderParameter,type ParameterPreset} from '../../../shared/dist/domain/parameters.js';
 import {encodeShare,exportSpec,FrameArchive,type ExportShape} from '../../../shared/dist/domain/sharing.js';
 import {passDependencies,inspectPixel} from '../../../shared/dist/domain/inspection.js';
+import {createExampleContribution,EXAMPLE_CATALOG_LIMITS,OFFICIAL_EXAMPLE_FOLDER,OFFICIAL_EXAMPLE_REPOSITORY_URL} from '../../../shared/dist/domain/exampleCatalog.js';
 import type {ShaderProject,PassId} from '../project';
 import type {NativeShaderRuntime} from '../gpu-runtime';
 import {writeBytes,shareFile} from '../files';
@@ -19,6 +20,35 @@ function field(host:StackLayout,name:string,value:string){host.addChild(text(nam
 function action(host:StackLayout,name:string,run:()=>unknown,error:Label,id?:string){const b=nativeAction(name);if(id)b.id=b.accessibilityIdentifier=id;b.on('tap',()=>{if(!b.isEnabled)return;b.isEnabled=false;void Promise.resolve().then(run).catch(e=>error.text=String(e instanceof Error?e.message:e)).finally(()=>b.isEnabled=true);});host.addChild(b);return b;}
 function panel(page:Page,title:string,content:StackLayout,closed?:()=>void){const modal=hyShowNativeOverlay(page,{title,content,theme:shaderTheme,kind:'drawer',width:700,closeLabel:L('关闭','Close'),onClosed:closed});const leave=()=>modal.close();page.on('navigatingFrom',leave);void modal.closed.finally(()=>page.off('navigatingFrom',leave));return modal;}
 export interface NativeProductPorts{page:Page;app:ShaderApplication;runtime():NativeShaderRuntime|undefined;compile():Promise<void>;changed():void;flush():void;fullscreen():void}
+export function nativeExampleContribution(page:Page,project:ShaderProject) {
+ const content=body(),error=text(''),status=text('','muted'),date=new Date().toISOString().slice(0,10);
+ const modal=panel(page,t('投稿官方示例'),content);
+ modal.page.accessibilityIdentifier='example-contribution-dialog';
+ content.addChild(text(project.name,'section'));
+ const author=field(content,t('作者名称'),'');author.maxLength=EXAMPLE_CATALOG_LIMITS.authorLength;
+ author.id=author.accessibilityIdentifier='contribution-author';
+ const category=field(content,t('示例分类（可选）'),'');category.maxLength=EXAMPLE_CATALOG_LIMITS.categoryLength;
+ content.addChild(text(t('更新于 {date}',{date}),'muted'));
+ content.addChild(text(t('投稿文件包含源码与素材，请确认可以公开发布。'),'muted'));
+ action(content,t('导出投稿文件'),async()=>{
+   error.text=status.text='';author.dismissSoftInput();category.dismissSoftInput();
+   const file=createExampleContribution(project,{author:author.text??'',category:category.text??'',updatedAt:date});
+   const folder=Folder.fromPath(path.join(knownFolders.temp().path,'shaderlab-example-'+crypto.randomUUID()));
+   const output=folder.getFile(file.filename);
+   try {
+     await output.writeText(file.text);
+     await shareFile(output.path);
+     status.text=t('请在 GitHub Fork 的 {folder} 中添加 {file}，再创建 Pull Request。',{folder:OFFICIAL_EXAMPLE_FOLDER,file:file.filename});
+   } finally {await folder.remove().catch(()=>{});}
+ },error,'download-contribution');
+ content.addChild(status);content.addChild(error);
+ for(const [label,url] of [['Fork 官方仓库','/fork'],['打开 GitHub PR 页面','/compare']]){
+   action(content,t(label),async()=>{
+     if(!await Utils.openUrlAsync(OFFICIAL_EXAMPLE_REPOSITORY_URL+url))throw Error(t('无法打开 GitHub。'));
+   },error);
+ }
+ return modal;
+}
 export function nativeParameters(p:NativeProductPorts){p.flush();const owner=p.app.state.session,content=body(),error=text('');content.addChild(error);const modal=panel(p.page,L('参数与预设','Parameters & presets'),content);modal.page.accessibilityIdentifier='parameters-panel';
  const update=(values:ShaderParameter[],presets:ParameterPreset[]=[...(p.app.state.project.parameterPresets??[])])=>{try{if(owner!==p.app.state.session)throw Error('Project changed');p.app.configureParameters(values,presets);p.runtime()?.setParameters(values);p.changed();error.text='';}catch(e){error.text=String(e);}};
  const draw=()=>{content.removeChildren();content.addChild(error);content.addChild(text(L('数值/开关：iParams[槽位].x；颜色：iParams[槽位].rgb。调整立即生效，无需编译。','Number/switch: iParams[slot].x; color: iParams[slot].rgb. Adjustments update without compilation.'),'muted'));

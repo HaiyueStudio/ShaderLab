@@ -2,9 +2,10 @@ import {localizeText} from '../../shared/dist/views/i18n.js';
 import {CREATION_KINDS,filterCreations,insertCreationFunction,applyCreationPreset,instantiateTemplate,type CreationKind,type CreationItem} from '../../shared/dist/domain/creationLibrary.js';
 import {BUILTIN_CREATIONS} from '../../shared/dist/domain/creationSeeds.js';
 import {languageOf,sourceOf} from './sourceLanguage.js';
-import {engineExportIssues,effectArchive} from '../../shared/dist/domain/engineExport.js';
+import {ENGINE_TARGETS, ENGINE_TARGET_NAMES, effectArchive, type EngineTarget} from '../../shared/dist/domain/engineExport.js';
+import {engineExportDescription, engineExportMessages} from '../../shared/dist/views/engineExport.js';
 import type {CreationLibrary} from '../../shared/dist/application/creation-library.js';
-import {getLocale} from '../../shared/dist/views/i18n.js';
+import {t} from '../../shared/dist/views/i18n.js';
 import {productDialog,productElement as el,type ProductPorts} from './productTools.js';
 import {createEnginePackage} from './enginePackage.js';
 import {translateHlsl} from './hlsl.js';
@@ -33,6 +34,71 @@ export function installCreationTools(p:CreationPorts){
   transfer.append(run(L('导入素材包','Import library'),()=>{const file=el('input');file.type='file';file.accept='.hylib,application/json';file.onchange=()=>{void(async()=>{try{const selected=file.files?.[0];if(!selected)return;if(selected.size>64*1024*1024)throw Error('Library exceeds 64 MB');const result=await p.library.import(await selected.text());await reload();view.error.textContent=L('导入完成','Imported')+` · +${result.added} / ${result.skipped} skipped / ${result.conflicts} copies`;}catch(e){view.error.textContent=String(e);}})();};file.click();}),run(L('导出素材库','Export library'),async()=>p.download(await p.library.export(),'ShaderLab-library.hylib','application/json'),'creation-export'));
   view.body.append(tabs,filters,list,save,transfer);draw();return view;
  }
- function engineExport(){p.flush();const view=productDialog(L('导出 Haiyue 效果组件','Export Haiyue effect component'));view.root.id='engine-export';const issues=engineExportIssues(p.app.state.project);view.body.append(el('p',L('输出可直接接入 Haiyue 的纹理效果组件，包含 Image、Buffer、Common、静态素材与参数。支持 ECS 更新、调整尺寸及资源释放。','Exports a Haiyue texture component with Image, Buffers, Common, static assets and parameters. Includes ECS updates, resizing and resource disposal.')));view.body.append(el('p',L('实时输入与 Sound 需宿主另行接入；Buffer 使用 rgba16float。导出不包含网页或 App 的 UI。','Live inputs and Sound require host integration. Buffers use rgba16float. UI is not included.'),'muted'));const status=el('p',issues.join('\n'),'recovery-error'),button=el('button',L('导出组件 ZIP','Export component ZIP'),'primary');button.id='engine-export-download';button.disabled=issues.length>0;button.onclick=()=>{button.disabled=true;void(async()=>{try{p.flush();const owner=p.app.state.session,revision=p.app.state.revision,snapshot=p.app.snapshot();status.textContent=L('编译并打包…','Compiling & packing…');await p.compile();if(owner!==p.app.state.session||revision!==p.app.state.revision)throw Error('Project changed');if(p.app.state.compile.status!=='ready')throw Error(L('请先修复编译错误','Fix compilation errors first'));const result=await createEnginePackage(snapshot,translateHlsl,translateWgsl,async id=>{const response=await fetch(builtinTexture(id).url);if(!response.ok)throw Error('Missing built-in texture');return await new Promise<string>((resolve,reject)=>{void response.blob().then(blob=>{const reader=new FileReader();reader.onload=()=>resolve(String(reader.result));reader.onerror=reject;reader.readAsDataURL(blob);},reject);});});if(owner!==p.app.state.session||revision!==p.app.state.revision||!view.root.isConnected)throw Error('Export cancelled');p.download(effectArchive(result.files),'ShaderLab-effect.zip','application/zip');status.textContent=L('组件已导出，接入示例见包内 README.md','Exported. See README.md in the ZIP.');}catch(e){status.textContent=String(e);}finally{button.disabled=false;}})();};view.body.append(status,button);return view;}
+ function engineExport() {
+  p.flush();
+  const view = productDialog(t('导出到引擎'));
+  view.root.id = 'engine-export';
+  const select = el('select');
+  select.id = 'engine-export-target';
+  for (const target of ENGINE_TARGETS) {
+   const option = el('option', ENGINE_TARGET_NAMES[target]);
+   option.value = target;
+   select.append(option);
+  }
+  const description = el('p', '', 'muted');
+  const button = el('button', t('导出引擎 ZIP'), 'primary');
+  button.id = 'engine-export-download';
+  view.error.setAttribute('role', 'status');
+  const currentTarget = () => select.value as EngineTarget;
+  function update() {
+   const target = currentTarget();
+   description.textContent = engineExportDescription(target);
+   const issues = engineExportMessages(p.app.state.project, target);
+   view.error.textContent = issues.join('\n');
+   button.disabled = issues.length > 0;
+  }
+  select.onchange = update;
+  button.onclick = async () => {
+   p.flush();
+   update();
+   if (button.disabled) return;
+   const target = currentTarget();
+   const {session, revision} = p.app.state;
+   const snapshot = p.app.snapshot();
+   const matches = () => p.app.state.session === session && p.app.state.revision === revision && view.root.isConnected;
+   select.disabled = button.disabled = true;
+   view.error.textContent = t('正在编译并打包…');
+   try {
+    await p.compile();
+    if (!matches()) throw Error(t('作品已修改，已取消导出'));
+    if (p.app.state.compile.status !== 'ready') throw Error(t('请先修复编译错误'));
+    const result = await createEnginePackage(snapshot, translateHlsl, translateWgsl, async id => {
+     const response = await fetch(builtinTexture(id).url);
+     if (!response.ok) throw Error('Missing built-in texture: ' + id);
+     const blob = await response.blob();
+     return new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = reject;
+      reader.readAsDataURL(blob);
+     });
+    }, target);
+    if (!matches()) throw Error(t('作品已修改，已取消导出'));
+    const filename = target === 'haiyue' ? 'ShaderLab-effect.zip' : 'ShaderLab-' + target + '.zip';
+    p.download(effectArchive(result.files), filename, 'application/zip');
+    view.error.textContent = t('导出完成，接入步骤见包内 README.md');
+   } catch (error) {
+    view.error.textContent = String(error instanceof Error ? error.message : error);
+   } finally {
+    select.disabled = false;
+    button.disabled = engineExportMessages(p.app.state.project, target).length > 0;
+   }
+  };
+  const field = el('label', t('目标引擎'));
+  field.htmlFor = select.id;
+  view.body.append(field, select, description, button);
+  update();
+  return view;
+ }
  return{show,engineExport};
 }

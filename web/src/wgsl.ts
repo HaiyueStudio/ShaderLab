@@ -11,6 +11,8 @@ import { restoreGlslForLoops } from './glslLoops.js';
 import {simplifyGlslParentheses} from './glslParentheses.js';
 
 export interface WgslTranslationOptions {
+  /** Validate an already wrapped runtime shader without rewriting its ABI. */
+  validateModule?: boolean;
   entryPoint?: 'image' | 'sound' | 'common';
   /** Authoring output for the editor; the native bridge uses the same writer. */
   target?: 'glsl' | 'hlsl' | 'typescript';
@@ -21,6 +23,8 @@ export interface WgslTranslationOptions {
   commonMode?: 'separate';
   /** Reproduce historical output only to verify a saved legacy language pair. */
   legacyEntryWrapper?: boolean;
+  /** Godot samples 2D textures with a top-left origin, like the WGSL runtime. */
+  glslDialect?: 'godot';
   /** Keep the external Common ABI compatible with a Pass that writes a builtin. */
   preserveBuiltinAliases?: string[];
 }
@@ -84,6 +88,19 @@ function inlineUniformLoads(code: string, uniforms: ReadonlySet<string>) {
 /** Export authoring WGSL, not arbitrary WebGPU pipelines, as a self-contained
  * Shadertoy pass. Common is linked just as in the renderer. */
 export async function translateWgsl(source: string, options: WgslTranslationOptions = {}): Promise<WgslTranslationResult> {
+  if (options.validateModule) {
+    let module:Module|undefined, info:ModuleInfo|undefined;
+    try {
+      const compiler=await loadCompiler();
+      module=compiler.parseWgsl(source);
+      info=compiler.validate(module);
+      return {code:source,diagnostics:[],warnings:[]};
+    } catch (error) {
+      const message=error instanceof Error?error.message:String(error);
+      const location=/wgsl:(\d+):(\d+)/.exec(message);
+      return {code:null,diagnostics:[{line:Number(location?.[1]??1),column:Number(location?.[2]??1),message}],warnings:[]};
+    } finally {info?.free();module?.free();}
+  }
   if(options.sourceLanguage==='typescript'||options.target==='typescript'){
     let module:Module|undefined,info:ModuleInfo|undefined;
     try{
@@ -178,7 +195,8 @@ export async function translateWgsl(source: string, options: WgslTranslationOpti
     // Raw WebGPU samples use a top-left texture origin. Shadertoy textures use
     // bottom-left. Flip raw reads; channelN already flips once in its WGSL body.
     const helpers: string[] = [];
-    if (separate || /\btexture(?:Lod)?\s*\(/.test(code)) {
+    const flipTextureY = options.glslDialect !== 'godot';
+    if (flipTextureY && (separate || /\btexture(?:Lod)?\s*\(/.test(code))) {
       map.textureLod = prefix + 'TextureLod'; map.texture = prefix + 'Texture';
       helpers.push(`vec4 ${prefix}TextureLod(sampler2D t, vec2 p, float l) { return textureLod(t, vec2(p.x, 1.0-p.y), l); }`,
         `vec4 ${prefix}TextureLod(samplerCube t, vec3 p, float l) { return textureLod(t, p, l); }`,
@@ -187,18 +205,18 @@ export async function translateWgsl(source: string, options: WgslTranslationOpti
         `vec4 ${prefix}Texture(sampler2D t, vec2 p, float b) { return texture(t, vec2(p.x, 1.0-p.y), b); }`,
         `vec4 ${prefix}Texture(samplerCube t, vec3 p, float b) { return texture(t, p, b); }`);
     }
-    if (separate || /\btexelFetch\s*\(/.test(code)) {
+    if (flipTextureY && (separate || /\btexelFetch\s*\(/.test(code))) {
       map.texelFetch = prefix + 'Texel';
       helpers.push(`vec4 ${prefix}Texel(sampler2D t, ivec2 p, int l) { return texelFetch(t, ivec2(p.x, textureSize(t,l).y-1-p.y), l); }`);
     }
-    if (/\btextureGrad\s*\(/.test(code)) {
+    if (flipTextureY && /\btextureGrad\s*\(/.test(code)) {
       map.textureGrad = prefix + 'TextureGrad';
       helpers.push(`vec4 ${prefix}TextureGrad(sampler2D t, vec2 p, vec2 x, vec2 y) { return textureGrad(t, vec2(p.x,1.0-p.y), x*vec2(1,-1), y*vec2(1,-1)); }`,
         `vec4 ${prefix}TextureGrad(samplerCube t, vec3 p, vec3 x, vec3 y) { return textureGrad(t,p,x,y); }`);
     }
     if (/\b(?:texture\w*Offset|textureGather\w*)\s*\(/.test(code)) throw new Error('带 offset 的纹理采样与 textureGather 暂不能导出到 Shadertoy。');
     // Screen-space y derivatives in WGSL point down, GL derivatives point up.
-    if (separate || /\bdFdy\s*\(/.test(code)) {
+    if (flipTextureY && (separate || /\bdFdy\s*\(/.test(code))) {
       map.dFdy = prefix + 'Dy';
       for (const type of ['float', 'vec2', 'vec3', 'vec4']) helpers.push(`${type} ${prefix}Dy(${type} p) { return -dFdy(p); }`);
     }

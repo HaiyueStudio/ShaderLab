@@ -28,6 +28,8 @@ export class MobileProjects {
   })().catch(error=>{this.migration=undefined;throw error;});}
   async list(){await this.ready();return(await this.archive.list()).map(item=>item.project);}
   async listWorks(){await this.ready();return this.archive.list();}
+  async listSummaries(){await this.ready();return this.archive.listSummaries();}
+  async loadWork(id:string){await this.ready();return this.archive.loadWork(id);}
   async save(project:ShaderProject,thumbnail?:string){await this.ready();await this.archive.save(project,thumbnail);}
   async updateThumbnail(project:ShaderProject,thumbnail:string){await this.ready();return this.archive.updateThumbnail(project,thumbnail);}
   async remove(id:string){await this.ready();await this.archive.remove(id);}

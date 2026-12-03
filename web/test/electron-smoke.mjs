@@ -44,7 +44,11 @@ try {
   const project=createProject('IPC pixel test');passOf(project,'image').code='fn mainImage(p: vec2f) -> vec4f { return vec4f(0.0, 1.0, 0.0, 1.0); }';
   const input=await client.upload(Buffer.from(JSON.stringify(project)));
   await call('shader.project.open',{resourceId:input.resourceId});await client.release(input.resourceId);
-  await wait(async()=>(await call('shader.query')).runtime?.ready,'GPU initialized from IPC open');
+  await wait(async()=>{
+    const state=await call('shader.query');
+    assert.equal(state.project.id,project.id,'project opened through IPC retains ownership during startup');
+    return state.runtime?.ready;
+  },'GPU initialized from IPC open');
   assert.equal((await call('shader.compile')).compiled,true);
   await call('shader.playback.step');
   const image=await call('shader.image.read'), pixels=await client.download(image);await client.release(image.resourceId);
@@ -58,6 +62,9 @@ try {
   assert.equal(JSON.parse(bytes.toString('utf8')).name,'IPC pixel test');
   assert.equal(JSON.parse(bytes.toString('utf8')).editorLanguages.image,'hlsl');
   console.log('[shader-electron] sandboxed IPC discovery + authenticated local RPC + offline WGSL/HLSL compile/step/pixel readback/export passed.');
+} catch (error) {
+  console.error(logs.trim());
+  throw error;
 } finally {
   await client?.close().catch(()=>{});cdp?.close();if(child.exitCode===null)child.kill('SIGKILL');await exited;
   if(dirname(resolve(profile))!==parent||!basename(profile).startsWith('haiyue-shader-rpc-'))throw Error('Unsafe temporary cleanup path.');

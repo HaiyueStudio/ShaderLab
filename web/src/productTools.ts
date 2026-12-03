@@ -3,8 +3,9 @@ import type {ShaderApplication} from '../../shared/dist/application/application.
 import {nextParameter,type ShaderParameter,type ParameterValue} from '../../shared/dist/domain/parameters.js';
 import {encodeShare,exportSpec,FrameArchive,type ExportShape} from '../../shared/dist/domain/sharing.js';
 import {inspectPixel,passDependencies} from '../../shared/dist/domain/inspection.js';
-import {filterLibrary,duplicateProject,type LibraryFilter} from '../../shared/dist/domain/library.js';
-import {getLocale,onLocaleChange} from '../../shared/dist/views/i18n.js';
+import {filterLibrary,duplicateProject,type LibraryFilter,type LibraryProject} from '../../shared/dist/domain/library.js';
+import {getLocale,onLocaleChange,t} from '../../shared/dist/views/i18n.js';
+import {createExampleContribution,EXAMPLE_CATALOG_LIMITS,OFFICIAL_EXAMPLE_FOLDER,OFFICIAL_EXAMPLE_REPOSITORY_URL} from '../../shared/dist/domain/exampleCatalog.js';
 import {ShaderRuntime} from './runtime.js';
 import type {ShaderProject,PassId} from './model.js';
 const L=localizeText;
@@ -18,7 +19,8 @@ export function installProductTools(p:ProductPorts){
  const actions=productElement('div','','product-actions');document.querySelector('.project-bar')!.append(actions);
  const menu=action('⋯',()=>{const view=productDialog(L('创作工具','Creative tools'));for(const item of choices){const [id,zh,en,fn]=item;const b=action(L(zh,en),()=>{view.root.close();return fn();});b.id=id;view.body.append(b);}});menu.id='product-menu';menu.ariaLabel=L('创作工具','Creative tools');menu.title=menu.ariaLabel;actions.append(menu);const localeOff=onLocaleChange(()=>{menu.ariaLabel=menu.title=L('创作工具','Creative tools');});
  const choices=[
-  ['parameters-button','参数','Parameters',()=>parameters()],['creation-button','素材库','Creation library',()=>p.creations?.()],['engine-export-button','Haiyue 组件','Haiyue component',()=>p.engineExport?.()],['library-button','整理','Organize',()=>metadata()],['inspect-button','调试','Inspect',()=>inspection()],['share-button','分享','Share',()=>sharing()],
+  ['parameters-button','参数','Parameters',()=>parameters()],['creation-button','素材库','Creation library',()=>p.creations?.()],['engine-export-button','导出到引擎','Export to engine',()=>p.engineExport?.()],['library-button','整理','Organize',()=>metadata()],['inspect-button','调试','Inspect',()=>inspection()],['share-button','分享','Share',()=>sharing()],
+  ['contribute-example','投稿官方示例','Contribute an official example',()=>{p.flush();showExampleContribution(p.app.snapshot(),p.download);}],
  ] as const;
  const session=()=>p.app.state.session;
  function parameters(){p.flush();const owner=session(),view=productDialog(L('参数与预设','Parameters & presets'));view.root.id='parameters-dialog';
@@ -54,4 +56,33 @@ export function installProductTools(p:ProductPorts){
  return{parameters,metadata,inspection,sharing,dispose:localeOff};
 }
 export function installLibraryFilters(refresh:()=>void){const filter:LibraryFilter={sort:'updated'},bar=productElement('div','','library-filters'),folder=input(L('文件夹','Folder'),''),tag=input(L('标签','Tag'),''),sort=select(L('排序','Sort'),['updated','name','oldest'],'updated'),favorite=input(L('只看收藏','Favorites only'),'','checkbox');bar.append(folder.row,tag.row,sort.row,favorite.row);document.querySelector('.my-work .section-heading')!.after(bar);for(const field of [folder.field,tag.field,sort.field,favorite.field])field.oninput=()=>{filter.folder=folder.field.value;filter.tag=tag.field.value;filter.sort=sort.field.value as NonNullable<LibraryFilter['sort']>;filter.favorites=favorite.field.checked;refresh();};const localize=()=>{for(const[row,zh,en]of [[folder.row,'文件夹','Folder'],[tag.row,'标签','Tag'],[sort.row,'排序','Sort'],[favorite.row,'只看收藏','Favorites only']]as const){row.querySelector('span')!.textContent=L(zh,en);row.querySelector('input,select')!.setAttribute('aria-label',L(zh,en));}};const localeOff=onLocaleChange(localize);return{filter,select:filterLibrary,dispose:localeOff};}
-export function libraryCardActions(element:HTMLElement,project:ShaderProject,save:(project:ShaderProject)=>Promise<void>,copy:(project:ShaderProject)=>Promise<void>){const bar=productElement('div','','library-card-actions'),meta=productElement('span',[project.library?.folder,...project.library?.tags??[]].filter(Boolean).join(' · '),'muted');const star=action(project.library?.favorite?'★':'☆',()=>save({...project,library:{tags:project.library?.tags??[],folder:project.library?.folder??'',favorite:!project.library?.favorite}}));star.ariaLabel=L('收藏作品','Favorite project');bar.append(meta,star,action(L('复制','Copy'),()=>copy(duplicateProject(project,crypto.randomUUID(),new Date().toISOString()))));element.append(bar);}
+export function showExampleContribution(project:ShaderProject,download:ProductPorts['download']) {
+ const view=productDialog(t('投稿官方示例'));
+ view.root.id='example-contribution-dialog';
+ const author=input(t('作者名称'),''),category=input(t('示例分类（可选）'),'');
+ author.field.id='contribution-author';author.field.maxLength=EXAMPLE_CATALOG_LIMITS.authorLength;
+ category.field.maxLength=EXAMPLE_CATALOG_LIMITS.categoryLength;
+ const date=new Date().toISOString().slice(0,10),status=productElement('p','','muted'),links=productElement('div','','product-row');
+ status.id='contribution-status';status.setAttribute('role','status');
+ const save=action(t('下载投稿文件'),()=>{
+   view.error.textContent='';status.textContent='';
+   const file=createExampleContribution(project,{author:author.field.value,category:category.field.value,updatedAt:date});
+   download(file.text,file.filename,'application/json');
+   status.textContent=t('请在 GitHub Fork 的 {folder} 中添加 {file}，再创建 Pull Request。',{folder:OFFICIAL_EXAMPLE_FOLDER,file:file.filename});
+ });
+ save.id='download-contribution';
+ for(const [label,path] of [['Fork 官方仓库','/fork'],['打开 GitHub PR 页面','/compare']] as const){
+   const link=productElement('a',t(label),'secondary');link.href=OFFICIAL_EXAMPLE_REPOSITORY_URL+path;
+   link.target='_blank';link.rel='noopener noreferrer';links.append(link);
+ }
+ view.body.append(productElement('p',project.name),author.row,category.row,productElement('p',t('更新于 {date}',{date}),'muted'),
+  productElement('p',t('投稿文件包含源码与素材，请确认可以公开发布。'),'muted'),save,status,links);
+ author.field.focus();
+}
+export function libraryCardActions(element:HTMLElement,summary:LibraryProject,load:()=>Promise<ShaderProject>,save:(project:ShaderProject)=>Promise<void>,contribute:(project:ShaderProject)=>void){
+ const bar=productElement('div','','library-card-actions'),meta=productElement('span',[summary.library?.folder,...summary.library?.tags??[]].filter(Boolean).join(' · '),'muted');
+ const star=action(summary.library?.favorite?'★':'☆',async()=>{const project=await load();await save({...project,library:{tags:project.library?.tags??[],folder:project.library?.folder??'',favorite:!project.library?.favorite}});});
+ star.ariaLabel=L('收藏作品','Favorite project');
+ const submit=action(t('投稿'),async()=>contribute(await load()));submit.ariaLabel=t('投稿官方示例');submit.dataset.contribute=summary.id;
+ bar.append(meta,star,action(L('复制','Copy'),async()=>save(duplicateProject(await load(),crypto.randomUUID(),new Date().toISOString()))),submit);element.append(bar);
+}

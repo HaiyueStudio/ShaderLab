@@ -141,7 +141,10 @@ export class NativeShaderRuntime {
 
     constructor(readonly engine: HaiyueEngine, readonly requestFrame: () => void, private readonly orbitTarget: HTMLCanvasElement, private readonly hlsl?: HlslTranslator, private readonly embedded?: EmbeddedShaderPreview, private readonly wgsl?: WgslTranslator) { this.bufferFormat = engine.device.features.has('float32-filterable') ? 'rgba32float' : 'rgba16float'; }
     private get device() { return this.engine.device; }
+    private subscribed = false;
+    private readonly onUpdate = ({detail}:{detail:{delta:number}}) => this.render(detail.delta / 1000);
     async initialize() {
+        if (this.dead) return false;
         const d = this.device;
     this.profiler=new PassProfiler(d,false); // Native bridge timestamp sampling is opt-in only after device qualification.
         this.sampler = d.createSampler({ minFilter: 'linear', magFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat' });
@@ -155,14 +158,21 @@ export class NativeShaderRuntime {
             d.queue.writeTexture({ texture: this.cube.texture, origin: [0, 0, z] }, new Uint8Array([0, 0, 0, 255]), {}, [1, 1]);
         this.keys = this.texture(256, 3, 'rgba8unorm');
         const module = d.createShaderModule({ code: PRESENT });
-        this.presenter = await d.createRenderPipelineAsync({ layout: 'auto', vertex: { module, entryPoint: 'hy_vertex' }, fragment: { module, entryPoint: 'hy_present', targets: [{ format: this.engine.format }] }, primitive: { topology: 'triangle-list' } });
+        const presenter = await d.createRenderPipelineAsync({ layout: 'auto', vertex: { module, entryPoint: 'hy_vertex' }, fragment: { module, entryPoint: 'hy_present', targets: [{ format: this.engine.format }] }, primitive: { topology: 'triangle-list' } }).catch(error=>{
+            if (this.dead) return null;
+            throw error;
+        });
+        if (this.dead || !presenter) return false;
+        this.presenter = presenter;
         this.presentSize = d.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
         const camera = new Entity('ShaderLab camera').addComponent(this.camera).addComponent(new Camera3D({ near: .05, far: 100, fov: Math.PI / 4 }));
         this.scene = this.engine.createScene({ camera, render3D: true, render2D: false, gui: false, view: { clearColor: this.engine.clearColor } });
         this.mesh = new Mesh3D(this.geometry.sphere, this.material);
         this.scene.add(new Entity('ShaderLab material').addComponent(new CartesianTransform3D()).addComponent(this.mesh));
         this.engine.switchScene(null);
-        this.engine.on('update', ({ detail }) => this.render(detail.delta / 1000));
+        this.engine.on('update',this.onUpdate);
+        this.subscribed = true;
+        return true;
     }
     private texture(width: number, height: number, format: GPUTextureFormat, cube = false): Texture { const texture = this.device.createTexture({ size: [width, height, cube ? 6 : 1], format, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC }); return { texture, view: texture.createView({ dimension: cube ? 'cube' : '2d' }), width, height }; }
     private async image(source: string): Promise<{
@@ -185,14 +195,12 @@ export class NativeShaderRuntime {
         if (!width || !height || Math.max(width, height) > 4096)
             throw Error('无效图片尺寸，最大 4096 像素');
         const raster = new NativeCanvasTextures(this.device);
-        const canvas = raster.createCanvas2D(width, height);
-        const ctx = canvas.getContext('2d');
-        if (!ctx)
-            throw Error('原生图片读取不可用');
-        ctx.drawImage(image as unknown as CanvasImageSource, 0, 0);
-        const pixels = raster.readAtlasPixels(canvas).slice();
-        raster.dispose();
-        return { width, height, pixels };
+        try {
+            const canvas = raster.createCanvas2D(width,height),ctx=canvas.getContext('2d');
+            if(!ctx)throw Error('原生图片读取不可用');
+            ctx.drawImage(image as unknown as CanvasImageSource,0,0);
+            return {width,height,pixels:raster.readAtlasPixels(canvas).slice()};
+        } finally {raster.dispose();}
     }
     async prepare(project: ShaderProject): Promise<Prepared> {
         let snapshot: ShaderProject;
@@ -211,8 +219,11 @@ export class NativeShaderRuntime {
         try{return await this.prepareSnapshot(snapshot);}finally{this.pendingGpuWork--;this.requestFrame();}
     }
     private async prepareSnapshot(snapshot: ShaderProject): Promise<Prepared> {
+        const live=()=>{if(this.dead)throw Error('预览会话已失效。');};
+        live();
         const generation = ++this.generation;
         const next: Prepared = { generation, project: snapshot, passes: [], images: new Map(), videos: new Map(), diagnostics: await refreshProjectSources(snapshot, this.hlsl, this.wgsl) };
+        live();
         if (next.diagnostics.length)
             throw new NativeCompileError(next.diagnostics);
         try {
@@ -239,6 +250,7 @@ export class NativeShaderRuntime {
                 const module = this.device.createShaderModule({ label: 'ShaderLab.' + pass.id, code: wrapped.code });
                 const scope = this.device.popErrorScope();
                 const info = await module.getCompilationInfo(), error = await scope;
+                live();
                 next.diagnostics.push(...info.messages.map(m => ({ ...wrapped.sourceLocation(m.lineNum), column: m.linePos || 1, severity: m.type, message: m.message })));
                 if (error && !info.messages.some(m => m.type === 'error'))
                     next.diagnostics.push({ pass: pass.id, severity: 'error', line: 1, column: 1, message: error.message });
@@ -246,11 +258,13 @@ export class NativeShaderRuntime {
                     continue;
                 try {
                     const pipeline = await this.device.createRenderPipelineAsync({ layout: this.device.createPipelineLayout({ bindGroupLayouts: [this.frameLayout, this.emptyLayout, layout] }), vertex: { module, entryPoint: 'hy_vertex' }, fragment: { module, entryPoint: 'hy_fragment', targets: [{ format: pass.id === 'image' ? 'rgba8unorm' : this.bufferFormat }] }, primitive: { topology: 'triangle-list' } });
+                    live();
                     const uniform = this.device.createBuffer({ size: FRAME_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
                     next.passes.push({ pass, pipeline, layout, dimensions: binding.dimensions, uniform, group: this.device.createBindGroup({ layout: this.frameLayout, entries: [{ binding: 0, resource: { buffer: uniform } }] }) });
                     if (!this.dead && generation === this.generation) this.pipelineCache.set(pass.id, { code: pass.code, common: snapshot.common, dimensions: dimensionsKey, layout, pipeline, diagnostics: next.diagnostics.slice(diagnosticStart).map(d => ({ ...d })) });
                 }
                 catch (error) {
+                    if(this.dead)throw error;
                     next.diagnostics.push({ pass: pass.id, severity: 'error', line: 1, column: 1, message: String(error) });
                 }
             }
@@ -267,6 +281,7 @@ export class NativeShaderRuntime {
                     continue;
                 }
                 const faces = source.kind === 'cubemap' ? await Promise.all(CUBE_FACES.map(face => this.image(source.faces[face]))) : [await this.image(source.dataUrl)];
+                live();
                 const first = faces[0]!;
                 if (source.kind === 'cubemap' && first.width !== first.height)
                     throw Error('立方体贴图需为正方形');
@@ -279,11 +294,12 @@ export class NativeShaderRuntime {
                 const inputs = this.inputs(next, snapshot.sound, 0, resolveChannelBindings(snapshot.sound, snapshot.common).dimensions);
                 next.soundInputs = inputs;
                 next.sound = await createSoundRenderer(this.device, snapshot, inputs, this.sampler);
+                live();
             }
             return next;
         }
         catch (error) {
-            this.release(next);
+            this.release(next,this.dead);
             if (error instanceof SoundCompileError)
                 throw new NativeCompileError(error.diagnostics);
             throw error;
@@ -293,7 +309,7 @@ export class NativeShaderRuntime {
         if (this.dead || next.generation !== this.generation) throw Error('预览会话已失效。');
         const old = this.active;
         if (!old || cameraFacing(old.project) !== cameraFacing(next.project)) {
-            if (this.cameraTexture) { const texture = this.cameraTexture.texture; void this.device.queue.onSubmittedWorkDone().then(() => texture.destroy()); }
+            if(this.cameraTexture){const texture=this.cameraTexture.texture;this.releaseAfterGpu(()=>texture.destroy());}
             this.cameraTexture = undefined; this.cameraTime = 0;
         }
         this.active = next;this.parametersData=parameterData(next.project.parameters); this.reset(); this.setMode(next.project.preview.mode, next.project.preview.mesh);
@@ -351,7 +367,7 @@ export class NativeShaderRuntime {
                 const old = target;
                 target = this.texture(width, height, 'rgba8unorm');
                 if (old)
-                    void this.device.queue.onSubmittedWorkDone().then(() => old.texture.destroy());
+                    this.releaseAfterGpu(()=>old.texture.destroy());
             }
             this.device.queue.writeTexture({ texture: target.texture }, pixels, { bytesPerRow: width * 4 }, [width, height]);
             return target;
@@ -465,9 +481,12 @@ export class NativeShaderRuntime {
     setPlaying(value: boolean) { if(value!==this.playing)this.frameRate.reset();this.playing = value; this.syncCamera(); this.requestFrame(); }
     step() { this.setPlaying(false); this.stepPending = true; this.requestFrame(); }
     reset() { this.frameRate.reset();this.frame = 0; this.time = 0; this.keyboard.reset(); this.dirty = true; this.clearTargets(); this.requestFrame(); }
-    private clearTargets(immediate = false) { this.inputBindings = new WeakMap(); this.presentBindings = new WeakMap(); const old = [...this.targets.values()].flat().map(t => t.texture); this.targets.clear(); const release = () => old.forEach(t => t.destroy()); if (immediate) release(); else void this.device.queue.onSubmittedWorkDone().then(release); }
+    private releaseAfterGpu(release:()=>void) {
+        void this.device.queue.onSubmittedWorkDone().then(release,release).catch(error=>console.warn('ShaderLab GPU cleanup:',error));
+    }
+    private clearTargets(immediate = false) { this.inputBindings = new WeakMap(); this.presentBindings = new WeakMap(); const old = [...this.targets.values()].flat().map(t => t.texture); this.targets.clear(); const release = () => old.forEach(t => t.destroy()); if (immediate) release(); else this.releaseAfterGpu(release); }
     private release(prepared: Prepared, immediate = false) { prepared.sound?.dispose(); for (const video of prepared.videos.values())
-        video.dispose(); const buffers = prepared.passes.map(p => p.uniform), textures = [...prepared.images.values()].map(t => t.texture); const release = () => { buffers.forEach(b => b.destroy()); textures.forEach(t => t.destroy()); }; if (immediate) release(); else void this.device.queue.onSubmittedWorkDone().then(release); }
+        video.dispose(); const buffers = prepared.passes.map(p => p.uniform), textures = [...prepared.images.values()].map(t => t.texture); const release = () => { buffers.forEach(b => b.destroy()); textures.forEach(t => t.destroy()); }; if (immediate) release(); else this.releaseAfterGpu(release); }
     status() { return { ready: !!this.active, frame: this.frame, time: this.time, fps: this.frameRate.value, width: this.width, height: this.height, playing: this.playing, mode: this.mode, bufferFormat: this.bufferFormat,
         capture: { active: this.cameraInput.active, width: this.cameraTexture?.width ?? 0, height: this.cameraTexture?.height ?? 0, time: this.cameraTime } }; }
     async sound(start: number, count: number) { if (!this.active?.sound)
@@ -484,6 +503,7 @@ export class NativeShaderRuntime {
     dispose() {
         if (this.dead) return;
         this.dead = true; ++this.generation; this.orbit?.dispose();
+        if(this.subscribed){this.engine.off('update',this.onUpdate);this.subscribed=false;}
         // Host destroys the device immediately after this hook. Do not enqueue
         // a queue fence whose deferred callback would run on a destroyed device.
         // WebGPU resource destruction preserves already submitted GPU work.

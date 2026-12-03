@@ -15,6 +15,7 @@ export function wgslToTypescript(source:string,common=''):string {
     const value=match?.[0]??input[at]!;tokens.push(value);at+=value.length;if(at<=boundary)authoredCursor=tokens.length;
   }
   let cursor=0,loopId=0;const structs=new Set(tokens.flatMap((v,i)=>v==='struct'?[tokens[i+1]!]:[]));
+  const authoredNames = new Set(tokens.filter(token => /^[A-Za-z_]\w*$/.test(token)));
   const peek=()=>tokens[cursor]??'',take=()=>tokens[cursor++]??'',eat=(v:string)=>peek()===v?(cursor++,true):false;
   const require=(v:string)=>{if(!eat(v))throw Error('WGSL → TypeScript：预期 '+v+'，得到 '+(peek()||'文件末尾')+'。');};
   const name=()=>{const v=take();if(!/^[A-Za-z_]\w*$/.test(v))throw Error('WGSL → TypeScript：需要标识符。');return v;};
@@ -126,7 +127,8 @@ export function wgslToTypescript(source:string,common=''):string {
       if(!continuing)return 'while (true) {\n'+body.join('\n')+'\n}';
       // A for head runs the continuation after both fallthrough and continue.
       // Its first-iteration guard preserves loop entry behavior.
-      const key='hyTsFirst'+loopId++;
+      let key = 'hyTsFirst' + loopId++;
+      while (authoredNames.has(key)) key = 'hyTsFirst' + loopId++;
       const declared=body.join('\n').matchAll(/\b(?:let|const)\s+(\w+)/g);
       for(const m of declared)if(new RegExp('\\b'+m[1]+'\\b').test(continuing))throw Error('此 loop 的 continuing 引用了循环体局部变量；请先改为 for 循环。');
       return `for (let ${key}: boolean = true; ; ) {\nif (!${key}) ${continuing}\n${key} = false;\n${body.join('\n')}\n}`;

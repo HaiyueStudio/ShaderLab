@@ -7,12 +7,15 @@ import {uiRefreshReview} from './platform/ui-refresh-review';
 import {validateCreations,nativeCreationRequested} from './platform/creation-validation';
 import {nativeCreationLibrary,nativeEngineExport,type NativeCreationPorts} from './platform/creation-tools';
 import {createEnginePackage} from '../../web/src/enginePackage.js';
-import {nativeParameters,nativeMetadata,nativeInspection,nativeSharing,type NativeProductPorts} from './platform/product-tools';
+import {nativeExampleContribution,nativeParameters,nativeMetadata,nativeInspection,nativeSharing,type NativeProductPorts} from './platform/product-tools';
 import {filterLibrary,duplicateProject,receiveProject,type LibraryFilter} from '../../shared/dist/domain/library.js';
+import {type ArchivedWorkSummary} from '../../shared/dist/application/project-archive.js';
+import {captureThumbnail} from '../../shared/dist/application/project-thumbnail.js';
 import {practiceForChapter} from '../../shared/dist/domain/learning.js';
 import {HYNativeCardGrid,hyShowNativeOverlay} from '@haiyue/native/ui';
 import {HYNativeButton,nativeAction,nativeAssetIcon,nativeCardTarget,nativeTab,pickNative} from './platform/presentation';
 import {NativeGalleryPreviews,projectThumbnail} from './platform/gallery-previews';
+import {nativeGitHubExamples} from './platform/github-examples';
 import type {HYIconName} from '@haiyue/ui/core';
 import {practiceIndex} from './practice';
 import {NativeCodeChrome} from './platform/code-chrome';
@@ -48,7 +51,7 @@ import { Canvas } from '@nativescript/canvas';
 import { NativeRenderHost, NativeTouchInput, NativeCanvasTextures } from '@haiyue/native/engine';
 import { NativeDesktopInput } from '@haiyue/native/input/desktop';
 import { savePhoto } from '@haiyue/native/media';
-import { createProject, parseProject, passOf, PASS_IDS, PASS_LABELS, PREVIEW_SCALES, CUBE_FACES, CUBE_FACE_LABELS, codeOf, type CodeId, type ShaderLanguage, type ShaderProject, type Channel, type BufferId, type PassId } from './project';
+import { createProject, parseProject, passOf, PASS_IDS, PASS_LABELS, PREVIEW_SCALES, CUBE_FACES, CUBE_FACE_LABELS, cameraFacing, codeOf, type CodeId, type ShaderLanguage, type ShaderProject, type Channel, type BufferId, type PassId } from './project';
 import { examples } from '../../web/src/examples.js';
 import { BUILTIN_TEXTURES, builtinTexture } from '../../shared/dist/domain/builtinTextures.js';
 import { TUTORIAL_CHAPTERS } from '../../web/src/tutorialContent.js';
@@ -95,7 +98,19 @@ function page(title: string, back = true) { const p = new Page(); p.backgroundCo
     p.actionBar.navigationButton = nav;
 } return p; }
 function navigate(create: () => Page) { Frame.topmost().navigate({ create }); }
-async function imported() { const file = await pickFile('project'); return file ? receiveProject(parseProject(await File.fromPath(file).readText()),await projects.list(),crypto.randomUUID(),new Date().toISOString()) : null; }
+async function importWork(file:string) {
+    const incoming=parseProject(await File.fromPath(file).readText());
+    const existing=await projects.loadWork(incoming.id);
+    return receiveProject(incoming,existing?[existing.project]:[],crypto.randomUUID(),new Date().toISOString());
+}
+async function imported() { const file = await pickFile('project'); return file ? importWork(file) : null; }
+function githubExamplesPage() {
+    const p = page('官方示例');
+    const navigation = createPageNavigation(p, {current:()=>p.frame?.currentPage,navigate:create=>p.frame.navigate({create})});
+    p.on('navigatedTo',()=>navigation.returned());
+    p.content = scroll(nativeGitHubExamples(p, project => navigation.open(() => editorPage(project, true))));
+    return p;
+}
 export function galleryPage() {
     const p = page('ShaderLab', false), content = new StackLayout(),root=new GridLayout();p.id='gallery-page';root.rows='*,1,1';
     const navigation = createPageNavigation(p, {current:()=>p.frame?.currentPage,navigate:create=>p.frame.navigate({create})});
@@ -112,7 +127,9 @@ export function galleryPage() {
     }
     content.className = 'body';
     const galleryScroll=scroll(content);galleryScroll.id='gallery-scroll';root.addChild(galleryScroll);p.content=root;
-    let previews:NativeGalleryPreviews|undefined;const stopPreviews=()=>{previews?.dispose();previews=undefined;};p.on('navigatingFrom',stopPreviews);p.on('unloaded',stopPreviews);
+    let previews:NativeGalleryPreviews|undefined, galleryActive=false, refreshVersion=0, renderVersion=0;
+    const stopPreviews=()=>{galleryActive=false;++refreshVersion;++renderVersion;previews?.dispose();previews=undefined;};
+    p.on('navigatingFrom',stopPreviews);p.on('unloaded',stopPreviews);
     content.addChild(label('从灵感开始', 'title'));
     content.addChild(label('编写 WGSL / GLSL / HLSL / TypeScript / Slang，用原生 WebGPU 看见想法。', 'muted'));
     const shortcuts=new GridLayout();shortcuts.id='gallery-actions';shortcuts.columns='44,8,44,8,44,8,44,8,44,*';shortcuts.marginTop=12;shortcuts.marginBottom=4;
@@ -129,7 +146,10 @@ export function galleryPage() {
     shortcut('restore-draft','恢复草稿',()=>showNativeDrafts(p,projects,(project,pass)=>navigate(()=>editorPage(project,false,pass,true))));
     content.addChild(shortcuts);
     const samples = examples();
-    const examplesTitle=localizedNativeText(new Label(),'示例 · {count} 个 · 打开即可编辑',undefined,{count:samples.length});examplesTitle.className='section';examplesTitle.textWrap=true;content.addChild(examplesTitle);
+    const examplesHeading=new GridLayout();examplesHeading.columns='*,8,auto';
+    const examplesTitle=localizedNativeText(new Label(),'示例 · {count} 个 · 打开即可编辑',undefined,{count:samples.length});examplesTitle.className='section';examplesTitle.textWrap=true;examplesTitle.verticalAlignment='middle';examplesHeading.addChild(examplesTitle);
+    const github=button('官方示例',()=>navigate(githubExamplesPage));github.id=github.accessibilityIdentifier='gallery-github-examples';
+    GridLayout.setColumn(github,2);examplesHeading.addChild(github);content.addChild(examplesHeading);
     const cards = new HYNativeCardGrid({minCardWidth:260,maxColumns:3,gap:12});
     content.addChild(cards);
     const sampleViews = samples.map(sample => {
@@ -165,38 +185,80 @@ export function galleryPage() {
     search.backgroundImage='~/assets/gallery-actions/search.png';search.backgroundSize='18 18';search.backgroundPosition='12 center';search.backgroundRepeat='no-repeat';
     search.paddingLeft=40;search.paddingRight=12;search.style.placeholderColor=new Color(shaderAppearance.color.muted);search.autocorrect=false;search.autocapitalizationType='none';search.returnKeyType='search';search.on('returnPress',()=>search.dismissSoftInput());
     GridLayout.setColumn(search,2);worksHeading.addChild(search);content.addChild(worksHeading);
-    const filters=button('筛选与排序',async()=>{const choice=await pickNative(filters,'筛选与排序',[{value:'favorite',label:t('只看收藏')},{value:'updated',label:t('最近更新')},{value:'oldest',label:t('最早更新')},{value:'name',label:t('按名称')},{value:'folder',label:t('文件夹')},{value:'tag',label:t('标签')},{value:'clear',label:t('清除筛选')}]);if(choice==='favorite')filter.favorites=!filter.favorites;else if(choice==='folder'||choice==='tag'){const value=await Dialogs.prompt({title:t(choice==='folder'?'文件夹':'标签'),defaultText:filter[choice]??'',okButtonText:t('确定'),cancelButtonText:t('取消')});if(value.result)filter[choice]=value.text.trim();}else if(choice==='clear'){filter.favorites=false;filter.folder='';filter.tag='';search.text='';}else if(choice)filter.sort=choice as NonNullable<LibraryFilter['sort']>;await refresh();});content.addChild(filters);search.on('textChange',()=>{filter.query=search.text??'';void perform(refresh);});
+    const filters=button('筛选与排序',async()=>{const choice=await pickNative(filters,'筛选与排序',[{value:'favorite',label:t('只看收藏')},{value:'updated',label:t('最近更新')},{value:'oldest',label:t('最早更新')},{value:'name',label:t('按名称')},{value:'folder',label:t('文件夹')},{value:'tag',label:t('标签')},{value:'clear',label:t('清除筛选')}]);if(choice==='favorite')filter.favorites=!filter.favorites;else if(choice==='folder'||choice==='tag'){const value=await Dialogs.prompt({title:t(choice==='folder'?'文件夹':'标签'),defaultText:filter[choice]??'',okButtonText:t('确定'),cancelButtonText:t('取消')});if(value.result)filter[choice]=value.text.trim();}else if(choice==='clear'){filter.favorites=false;filter.folder='';filter.tag='';search.text='';}else if(choice)filter.sort=choice as NonNullable<LibraryFilter['sort']>;renderWorks();});content.addChild(filters);search.on('textChange',()=>{filter.query=search.text??'';renderWorks();});
     const works = new HYNativeCardGrid({minCardWidth:260,maxColumns:3,gap:12});works.id='gallery-works';
     content.addChild(works);
     const deleteProject=createGalleryDeleteAction({
         confirm:project=>confirmNative(p,{title:t('删除作品'),message:t('将“{name}”移到回收站？之后可以恢复。',{name:project.name}),accept:t('删除'),destructive:true}),
         remove:id=>projects.remove(id),refresh:()=>refresh(),
     });
-    let refreshVersion=0;const refresh = async () => { const version=++refreshVersion,items:View[]=[];const saved = filterLibrary(await projects.listWorks(),filter); if(version!==refreshVersion)return;if (!saved.length)
-        items.push(label('点击编辑器里的“保存”，作品才会出现在这里。', 'muted')); for (const {project,thumbnail} of saved) {
+    let worksCache:ArchivedWorkSummary[]=[], unreadableWorks=0;
+    async function refresh(){
+        if(!galleryActive)return;
+        const version=++refreshVersion;
+        const result=await projects.listSummaries();
+        if(!galleryActive||version!==refreshVersion)return;
+        worksCache=result.works;unreadableWorks=result.unreadable.length;renderWorks();
+    }
+    function renderWorks() {
+        if(!galleryActive)return;
+        const version=++renderVersion,items:View[]=[],saved=filterLibrary(worksCache,filter);
+        if(unreadableWorks)items.push(label(t('有 {count} 个作品暂时无法读取，原始数据已保留。',{count:unreadableWorks}),'muted',false));
+        if(!saved.length&&!unreadableWorks)items.push(label('点击编辑器里的“保存”，作品才会出现在这里。','muted'));
+        for(const work of saved) {
+        const {project,thumbnail}=work;
         const card = new GridLayout();
         card.className = 'card';card.padding=0;card.rows='160,auto';card.clipToBounds=true;
         const art=new GridLayout();art.backgroundColor=new Color(shaderAppearance.color.input);const image=new Image();image.stretch='aspectFill';image.accessibilityHidden=true;image.id='work-preview-'+project.id;art.addChild(image);
         const placeholder=label('正在生成预览…','muted');placeholder.textAlignment='center';placeholder.verticalAlignment='middle';art.addChild(placeholder);card.addChild(art);
         const show=(url:string)=>{try{const source=ImageSource.fromBase64Sync(url.slice(url.indexOf(',')+1));if(!source||source.width<=0)return false;image.imageSource=source;placeholder.visibility='collapse';return true;}catch{return false;}};
-        if(!thumbnail||!show(thumbnail)){if(!previews||previews.closed)previews=new NativeGalleryPreviews(root,projects);previews.enqueue(project,url=>{if(version===refreshVersion)show(url);},()=>{if(version===refreshVersion)placeholder.text=t('预览暂不可用');});}
+        if(work.usesCamera)placeholder.text=t('暂无预览');
+        else if(!thumbnail||!show(thumbnail)){
+            if(!previews||previews.closed)previews=new NativeGalleryPreviews(root,projects);
+            previews.enqueue(project.id,url=>{if(worksCache.includes(work))work.thumbnail=url;if(version===renderVersion)show(url);},
+                ()=>{if(version===renderVersion)placeholder.text=t('预览暂不可用');});
+        }
         const footer=new GridLayout();footer.columns='*,8,44,44';footer.padding=12;GridLayout.setRow(footer,1);card.addChild(footer);
         const details=new StackLayout();details.accessibilityHidden=true;const name=new Label();name.text=project.name;name.textWrap=false;name.fontSize=16;name.fontWeight='bold';name.maxLines=1;details.addChild(name);
-        const meta=[project.library?.folder,...project.library?.tags??[]].filter(Boolean).join(' · '),subtitle=new Label();subtitle.text=meta||LANGUAGE_LABELS[languageOf(project,'image')];subtitle.fontSize=12;subtitle.textWrap=true;subtitle.color=new Color(shaderAppearance.color.muted);details.addChild(subtitle);footer.addChild(details);
+        const meta=[project.library?.folder,...project.library?.tags??[]].filter(Boolean).join(' · '),subtitle=new Label();subtitle.text=meta||LANGUAGE_LABELS[work.imageLanguage];subtitle.fontSize=12;subtitle.textWrap=true;subtitle.color=new Color(shaderAppearance.color.muted);details.addChild(subtitle);footer.addChild(details);
         let opening=false;
-        const openWork=async()=>{if(opening||p.frame?.currentPage!==p)return;opening=true;try{const draft=await projects.restoreDraft(project.id);if(draft){const choice=await pickNative(open,'此作品有未保存草稿',[{value:'draft',label:t('恢复草稿')},{value:'saved',label:t('打开已保存版本')}]);if(choice==='draft')navigate(()=>editorPage(draft.project,false,draft.pass,true));else if(choice==='saved')navigate(()=>editorPage(project));}else navigate(()=>editorPage(project));}finally{opening=false;}};
+        const currentProject=async()=>{const loaded=await projects.loadWork(project.id);if(!loaded)throw Error(t('作品不存在。'));return loaded.project;};
+        const openWork=async()=>{
+            if(opening||!galleryActive)return;
+            opening=true;
+            try{
+                const draft=await projects.restoreDraft(project.id);
+                if(!galleryActive)return;
+                if(draft){
+                    const choice=await pickNative(open,'此作品有未保存草稿',[{value:'draft',label:t('恢复草稿')},{value:'saved',label:t('打开已保存版本')}]);
+                    if(!galleryActive||!choice)return;
+                    if(choice==='draft'){navigate(()=>editorPage(draft.project,false,draft.pass,true));return;}
+                }
+                const savedProject=await currentProject();
+                if(galleryActive)navigate(()=>editorPage(savedProject));
+            }finally{opening=false;}
+        };
         const open=button('',openWork,'example-card-target',false);open.accessibilityLabel=project.name;footer.addChild(open);
         const openArt=button('',openWork,'example-card-target',false);openArt.accessibilityHidden=true;art.addChild(openArt);
         const remove = imageButton('trash','删除作品',()=>deleteProject(project));
         remove.id=remove.accessibilityIdentifier='delete-project-'+project.id;
         open.id=open.accessibilityIdentifier='saved-project-'+project.id;
         remove.accessibilityLabel = t('删除作品')+' · '+project.name;
-        const organize=imageButton('more','作品操作',async()=>{const choice=await pickNative(organize,'作品操作',[{value:'metadata',label:t('整理作品')},{value:'copy',label:t('复制作品')},{value:'favorite',label:t(project.library?.favorite?'取消收藏':'收藏')}]);if(choice==='metadata')nativeMetadata(p,project,async value=>{value.updatedAt=new Date().toISOString();await projects.save(value);await refresh();});else if(choice==='copy'){await projects.save(duplicateProject(project,crypto.randomUUID(),new Date().toISOString()));await refresh();}else if(choice==='favorite'){await projects.save({...project,library:{folder:project.library?.folder??'',tags:project.library?.tags??[],favorite:!project.library?.favorite}});await refresh();}});organize.accessibilityIdentifier='organize-'+project.id;GridLayout.setColumn(organize,2);footer.addChild(organize);GridLayout.setColumn(remove,3);
+        const organize=imageButton('more','作品操作',async()=>{
+            const choice=await pickNative(organize,'作品操作',[{value:'metadata',label:t('整理作品')},{value:'copy',label:t('复制作品')},{value:'favorite',label:t(project.library?.favorite?'取消收藏':'收藏')},{value:'contribute',label:t('投稿官方示例')}]);
+            if(!choice||!galleryActive)return;
+            const savedProject=await currentProject();
+            if(!galleryActive)return;
+            if(choice==='metadata')nativeMetadata(p,savedProject,async value=>{value.updatedAt=new Date().toISOString();await projects.save(value);await refresh();});
+            else if(choice==='copy'){await projects.save(duplicateProject(savedProject,crypto.randomUUID(),new Date().toISOString()));await refresh();}
+            else if(choice==='favorite'){await projects.save({...savedProject,library:{folder:savedProject.library?.folder??'',tags:savedProject.library?.tags??[],favorite:!savedProject.library?.favorite}});await refresh();}
+            else if(choice==='contribute')nativeExampleContribution(p,savedProject);
+        });organize.accessibilityIdentifier='organize-'+project.id;GridLayout.setColumn(organize,2);footer.addChild(organize);GridLayout.setColumn(remove,3);
         footer.addChild(remove);
         items.push(card);
-    } works.setItems(items);};
+    } works.setItems(items);}
     const trash=button('回收站',()=>showNativeTrash(p,projects,refresh));trash.accessibilityIdentifier='gallery-trash';content.addChild(trash);
-    p.on('navigatedTo', () => void perform(refresh));
+    p.on('navigatedTo', () => {galleryActive=true;void perform(refresh);});
     return p;
 }
 function tutorialPorts():TutorialPorts{return{page,chapter:tutorialChapter,editor:id=>editorPage(tutorialProject(id),true),practice:id=>practiceIndex(project=>editorPage(project),practiceForChapter(id),tutorialChapter)};}
@@ -280,7 +342,7 @@ class MobileEditor {
     private foreground = true;
     private statsAt=0;private fullPreview=false;private previousPane?:MobilePane;private fullscreenButton?:HYNativeButton;private previewControls?:GridLayout;private previewOutput?:Button;private playbackBar?:GridLayout;
     private productPorts():NativeProductPorts{return{page:this.page,app:this.session.application,runtime:()=>this.runtime,compile:()=>this.compile(),changed:()=>this.draft(),flush:()=>this.shared?.controller.flushEdits(),fullscreen:()=>this.presentation()};}
-    private creationPorts():NativeCreationPorts{return{...this.productPorts(),library:projects.creations,selection:()=>{const r=nativeSelection(this.editor);return (this.editor.text??'').slice(r.start,r.end);},open:async project=>{if(this.session.dirty)await this.session.application.saveDraft();this.session.open(project);this.showSource();this.renderChannels();this.draft();await this.compile();},package:project=>createEnginePackage(project,(source,options)=>this.compiler.hlsl(source,options),this.wgslCompiler,async id=>dataUrl(path.join(knownFolders.currentApp().path,'assets',builtinTexture(id).file),'image/png'))};}
+    private creationPorts():NativeCreationPorts{return{...this.productPorts(),library:projects.creations,selection:()=>{const r=nativeSelection(this.editor);return (this.editor.text??'').slice(r.start,r.end);},open:async project=>{if(this.session.dirty)await this.session.application.saveDraft();this.session.open(project);this.showSource();this.renderChannels();this.draft();await this.compile();},package:(project,target)=>createEnginePackage(project,(source,options)=>this.compiler.hlsl(source,options),this.wgslCompiler,async id=>dataUrl(path.join(knownFolders.currentApp().path,'assets',builtinTexture(id).file),'image/png'),target)};}
     private presentation(){this.editor.dismissSoftInput();this.fullPreview=!this.fullPreview;if(this.fullPreview){this.previousPane=this.pane;this.select('preview');}else{this.select(this.previousPane??'preview');this.previousPane=undefined;}this.root.getChildAt(0).visibility=this.fullPreview?'collapse':'visible';this.status.visibility=this.fullPreview?'collapse':'visible';this.syncPreviewChrome();this.layout();}
     private syncPreviewChrome(){if(this.fullscreenButton){this.fullscreenButton.backgroundImage='~/assets/gallery-actions/'+(this.fullPreview?'fullscreen-exit':'fullscreen')+'.png';this.fullscreenButton.accessibilityLabel=t(this.fullPreview?'退出全屏':'全屏预览');}if(this.previewControls){this.previewControls.columns=this.fullPreview?'44':'110,8,44';this.previewControls.width=this.fullPreview?44:162;if(this.fullscreenButton)GridLayout.setColumn(this.fullscreenButton,this.fullPreview?0:2);}if(this.modeButton)this.modeButton.visibility=this.fullPreview?'collapse':'visible';if(this.previewOutput)this.previewOutput.visibility=this.fullPreview?'collapse':'visible';if(this.playbackBar)this.playbackBar.visibility=this.fullPreview?'collapse':'visible';this.preview.padding=this.fullPreview?0:8;}
 
@@ -290,8 +352,20 @@ class MobileEditor {
         this.canvas.id='editor-render-canvas';this.compileState.id='editor-compile-state';
         this.session.application.connect({
             projects: {
-                open: async context => { const file = await pickFile('project'); return file && !context.signal.aborted ? receiveProject(parseProject(await File.fromPath(file).readText()),await projects.list(),crypto.randomUUID(),new Date().toISOString()) : null; },
-                save: async (snapshot, context) => { if (context.signal.aborted) return 'cancelled';let thumbnail='';if(this.runtime&&this.session.application.state.compile.acceptedRevision===context.revision)try{thumbnail=await projectThumbnail(this.runtime);}catch{/* A preview failure must not prevent saving code. */}if(context.signal.aborted)return 'cancelled';await projects.save(snapshot as ShaderProject,thumbnail);return 'saved'; },
+                open: async context => { const file = await pickFile('project'); return file && !context.signal.aborted ? importWork(file) : null; },
+                save: async (snapshot, context) => {
+                    if(context.signal.aborted)return 'cancelled';
+                    const project=snapshot as ShaderProject,store=projects;
+                    await store.save(project);
+                    const state=this.session.application.state,runtime=this.runtime;
+                    if(runtime&&!this.disposed&&!context.signal.aborted&&!cameraFacing(project)
+                        &&state.session===context.session&&state.revision===context.revision&&state.compile.acceptedRevision===context.revision) {
+                        void captureThumbnail(()=>projectThumbnail(runtime),(ms,expire)=>{
+                            const timer=setTimeout(expire,ms);return()=>clearTimeout(timer);
+                        }).then(async url=>{if(url)await store.updateThumbnail(project,url);}).catch(()=>{});
+                    }
+                    return 'saved';
+                },
                 saveDraft: async (snapshot, context) => {if(context.signal.aborted)return;const state=this.session.application.state;if(context.session===state.session&&context.revision<=state.savedRevision){if(context.revision===state.revision){await projects.ready();await projects.archive.discardDraft(snapshot.id,context.session);}return;}await projects.draft(snapshot as ShaderProject,context.activePass,context.session);},
                 checkpoint:async(snapshot,context)=>{if(!context.signal.aborted)await projects.checkpoint(snapshot as ShaderProject,'before-conversion',context.activePass);},
             },
@@ -506,10 +580,10 @@ class MobileEditor {
         if(command==='undo')this.session.application.undoSource();else this.session.application.redoSource();this.showSource();this.draft();
     }
     private async codeTools(anchor:View){
-        const choices=['创作素材库','导出 Haiyue 组件','参数与预设','画面与 Pass 调试','撤销','重做','查找与替换','版本历史','粘贴','生成代码','声音','Shader 键盘'];
+        const choices=['创作素材库','导出到引擎','参数与预设','画面与 Pass 调试','撤销','重做','查找与替换','版本历史','粘贴','生成代码','声音','Shader 键盘'];
         const choice=await pickNative(anchor,'代码操作',choices.map(value=>({value,label:t(value)})));
         if(this.disposed)return;
-        if(choice==='创作素材库')await nativeCreationLibrary(this.creationPorts());else if(choice==='导出 Haiyue 组件')nativeEngineExport(this.creationPorts());else if(choice==='参数与预设')nativeParameters(this.productPorts());else if(choice==='画面与 Pass 调试')await nativeInspection(this.productPorts());else if(choice==='撤销')this.editorCommand('undo');else if(choice==='重做')this.editorCommand('redo');else if(choice==='查找与替换')this.editorCommand('find');else if(choice==='版本历史')await showNativeHistory(this.page,projects,this.session.application,()=>{this.showSource();this.renderChannels();this.draft();});
+        if(choice==='创作素材库')await nativeCreationLibrary(this.creationPorts());else if(choice==='导出到引擎')nativeEngineExport(this.creationPorts());else if(choice==='参数与预设')nativeParameters(this.productPorts());else if(choice==='画面与 Pass 调试')await nativeInspection(this.productPorts());else if(choice==='撤销')this.editorCommand('undo');else if(choice==='重做')this.editorCommand('redo');else if(choice==='查找与替换')this.editorCommand('find');else if(choice==='版本历史')await showNativeHistory(this.page,projects,this.session.application,()=>{this.showSource();this.renderChannels();this.draft();});
         else if(choice==='粘贴'){this.session.paste(await readClipboard());this.showSource();this.draft();}
         else if(choice==='生成代码')await this.generated();
         else if(choice==='声音'){if(this.audio?.playing)this.audio.pause();else this.startSound();}
@@ -581,7 +655,7 @@ class MobileEditor {
             return;
         } const size = this.canvas.getActualSize(); for (const point of event.points)
             this.runtime?.touch(event.action, point.id, point.x, point.y, size.width, size.height); }, { pinchZoom: true });
-        this.host = new NativeRenderHost(this.canvas, text => this.message(text), { diagnosticName: 'shaderlab', diagnosticIntervalFrames: 0, canvasInput: this.touch.target as unknown as HTMLCanvasElement, needsAnimationFrame: () => this.previewVisible && ((this.runtime?.playing ?? false)||!!this.runtime?.hasPendingGpuWork), prepareScene: async (engine) => { if(guiComparisonRequested())this.guiFrameProbe=installFrameProbe(engine); this.runtime = new NativeShaderRuntime(engine, () => this.host?.requestFrame(), (this.touch!.orbitTarget ?? this.touch!.target) as unknown as HTMLCanvasElement, (code, options) => this.compiler.hlsl(code, options), undefined, this.wgslCompiler); this.runtime.onCameraError = message => { this.message(message); this.shared?.controller.report(message); }; this.runtime.setCaptureVisible(this.foreground && this.previewVisible); configurePreviewExperiment(this.runtime, engine); await this.runtime.initialize();this.runtime.setMSAA(preferences().msaa); this.runtime.onFrame=()=>{const state=this.runtime!.status(),now=Date.now();if(state.playing&&now<this.statsAt)return;this.statsAt=now+250;const text=state.playing&&!state.fps?'— FPS':`${Math.round(state.fps)} FPS`;if(this.fps.text!==text)this.fps.text=text;const time=state.time.toFixed(2)+' s';if(this.time.text!==time)this.time.text=time;}; this.audio = new NativeSoundStream((start, count) => this.runtime!.sound(start, count), message => this.message(message)); try {
+        this.host = new NativeRenderHost(this.canvas, text => this.message(text), { diagnosticName: 'shaderlab', diagnosticIntervalFrames: 0, canvasInput: this.touch.target as unknown as HTMLCanvasElement, needsAnimationFrame: () => this.previewVisible && ((this.runtime?.playing ?? false)||!!this.runtime?.hasPendingGpuWork), prepareScene: async (engine) => { if(guiComparisonRequested())this.guiFrameProbe=installFrameProbe(engine); const runtime = this.runtime = new NativeShaderRuntime(engine, () => this.host?.requestFrame(), (this.touch!.orbitTarget ?? this.touch!.target) as unknown as HTMLCanvasElement, (code, options) => this.compiler.hlsl(code, options), undefined, this.wgslCompiler); this.runtime.onCameraError = message => { this.message(message); this.shared?.controller.report(message); }; this.runtime.setCaptureVisible(this.foreground && this.previewVisible); configurePreviewExperiment(this.runtime, engine); if(!await runtime.initialize()||this.disposed||this.runtime!==runtime)return;runtime.setMSAA(preferences().msaa); runtime.onFrame=()=>{const state=runtime.status(),now=Date.now();if(state.playing&&now<this.statsAt)return;this.statsAt=now+250;const text=state.playing&&!state.fps?'— FPS':`${Math.round(state.fps)} FPS`;if(this.fps.text!==text)this.fps.text=text;const time=state.time.toFixed(2)+' s';if(this.time.text!==time)this.time.text=time;}; this.audio = new NativeSoundStream((start, count) => runtime.sound(start, count), message => this.message(message)); try {
                 await this.compile();
             }
             catch (error) {
@@ -769,15 +843,16 @@ class MobileEditor {
         }
         line.setItems(keysViews);body.addChild(line);
     } hyShowNativeOverlay(this.page,{title:t('Shader 键盘'),content:body,theme:shaderTheme,kind:'sheet',height:600,closeLabel:t('关闭'),onClosed:()=>{if(!this.disposed){this.runtime?.releaseInput();this.host?.requestFrame();}}}); }
-    private async tools(anchor:View) { const choice=await pickNative(anchor,'作品操作',['创作素材库','导出 Haiyue 组件','参数与预设','整理作品','画面与 Pass 调试','分享与展示','重命名','导出作品','导入作品','保存截图到照片','分享截图','导出 Sound WAV'].map(value=>({value,label:t(value)}))); if (choice === '重命名') {
+    private async tools(anchor:View) { const choice=await pickNative(anchor,'作品操作',['创作素材库','导出到引擎','参数与预设','整理作品','画面与 Pass 调试','分享与展示','投稿官方示例','重命名','导出作品','导入作品','保存截图到照片','分享截图','导出 Sound WAV'].map(value=>({value,label:t(value)}))); if (choice === '重命名') {
         const result = await Dialogs.prompt({ title: t('作品名称'), defaultText: this.session.project.name, okButtonText: t('确定'), cancelButtonText: t('取消') });
         if (result.result) { this.session.application.dispatch({type:'project.rename',name:result.text.trim()||'Untitled shader'}); if(!this.shared)this.title.text=result.text; }
     }
     else if(choice==='创作素材库')await nativeCreationLibrary(this.creationPorts());
-    else if(choice==='导出 Haiyue 组件')nativeEngineExport(this.creationPorts());
+    else if(choice==='导出到引擎')nativeEngineExport(this.creationPorts());
     else if(choice==='参数与预设')nativeParameters(this.productPorts());
     else if(choice==='画面与 Pass 调试')await nativeInspection(this.productPorts());
     else if(choice==='分享与展示')nativeSharing(this.productPorts());
+    else if(choice==='投稿官方示例'&&!this.disposed){this.shared?.controller.flushEdits();nativeExampleContribution(this.page,this.session.application.snapshot());}
     else if(choice==='整理作品')nativeMetadata(this.page,this.session.application.snapshot(),async value=>{this.session.application.change(p=>{p.library=value.library;});this.draft();});
     else if (choice === '导出作品')
         await shareFile(await projects.export(this.session.project));

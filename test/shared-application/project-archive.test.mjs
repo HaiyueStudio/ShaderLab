@@ -32,3 +32,30 @@ test('asset revisions restore original bytes and reserved ids remain ordinary da
  assert.equal((await f.archive.loadVersion(p.id,first.id)).assets[0].name,'first');assert.equal((await f.archive.list())[0].project.assets[0].name,'second');
 });
 test('undoing to a clean state cannot discard another window recovery draft',async()=>{const f=fixture(),p=f.project();await f.archive.save(p);const original=structuredClone(p);p.name='other window';await f.archive.draft(p,'image','B');await f.archive.discardDraft(p.id,'A');assert.equal((await f.archive.restoreDraft(p.id)).project.name,'other window');await f.archive.draft(original,'image','A');assert.equal((await f.archive.restoreDraft(p.id)).project.name,'other window');});
+
+test('gallery summaries survive a missing blob and a broken record',async()=>{
+ const f=fixture(),broken=f.project(),healthy=f.project();
+ broken.assets=[{id:'image',name:'missing',dataUrl:'data:image/png;base64,iVBORw0KGgo='}];
+ await f.archive.save(broken);await f.archive.save(healthy,'preview');
+ f.values.delete([...f.values.keys()].find(key=>key.startsWith('blob:')));
+ f.values.set('record:corrupt',{format:0});
+ const {works,unreadable}=await f.archive.listSummaries();
+ assert.deepEqual(works.map(work=>work.project.id).sort(),[broken.id,healthy.id].sort());
+ assert.deepEqual(unreadable,['corrupt']);
+ await assert.rejects(f.archive.loadWork(broken.id),/素材缺失/);
+ assert.equal((await f.archive.loadWork(healthy.id)).thumbnail,'preview');
+});
+
+test('discard reclaims draft-only media and preserves blobs used by saved versions',async()=>{
+ const f=fixture(),saved=f.project();
+ saved.assets=[{id:'image',name:'saved',dataUrl:'data:image/png;base64,iVBORw0KGgo='}];
+ await f.archive.save(saved);
+ const edited=structuredClone(saved);
+ edited.assets[0].name='draft-only';
+ await f.archive.draft(edited,'image','owner');
+ assert.equal([...f.values.keys()].filter(key=>key.startsWith('blob:')).length,2);
+ await f.archive.discardDraft(saved.id,'owner');
+ assert.equal(await f.archive.restoreDraft(saved.id),null);
+ assert.deepEqual((await f.archive.loadWork(saved.id)).project.assets,saved.assets);
+ assert.equal([...f.values.keys()].filter(key=>key.startsWith('blob:')).length,1);
+});

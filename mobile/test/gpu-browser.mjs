@@ -9,6 +9,21 @@ await build({stdin:{resolveDir:root,loader:'ts',contents:
 }}]});
 writeFileSync(resolve(out,'index.html'),'<!doctype html><canvas width="320" height="180"></canvas><script type="module" src="test.js"></script>');
 const report=await runEditorBrowserScenario({root,route:'mobile/artifacts/gpu/index.html',downloadDirectory:out,failureScreenshotPath:resolve(out,'failure.png'),readinessExpression:'typeof nativeGraph!=="undefined"',scenario:async({evaluate,waitFor,assertNoBrowserErrors})=>{
+ const disposedDuringStart=await evaluate('('+(async function(g){
+  const device=g.engine.device;
+  const init={features:device.features,queue:device.queue};
+  for(const key of ['createSampler','createTexture','createBindGroupLayout','createBindGroup','createShaderModule'])init[key]=device[key].bind(device);
+  let finish, allocations=0;
+  init.createRenderPipelineAsync=()=>new Promise(resolve=>{finish=resolve;});
+  init.createBuffer=()=>{allocations++;throw Error('Allocated a buffer after disposal');};
+  const engine={device:init,format:g.engine.format};
+  const closing=new g.runtime.constructor(engine,()=>{},document.querySelector('canvas'));
+  const pending=closing.initialize();
+  closing.dispose();
+  finish({});
+  return {initialized:await pending,allocations};
+ }).toString()+')(nativeGraph)');
+ assert.deepEqual(disposedDuringStart,{initialized:false,allocations:0});
  const compile=async expression=>{await evaluate('(async()=>{await nativeGraph.compile('+expression+');nativeGraph.engine.run();})()');await waitFor(()=>evaluate('nativeGraph.runtime.status().frame>2'),'mobile graph renders');await evaluate('nativeGraph.runtime.setPlaying(false)');};
  await compile('nativeGraph.createProject()');let stats=await evaluate('(async()=>{const r=await nativeGraph.runtime.readImage();return {width:r.width,height:r.height,center:Array.from(r.pixels.slice((Math.floor(r.height/2)*r.width+Math.floor(r.width/2))*4,(Math.floor(r.height/2)*r.width+Math.floor(r.width/2))*4+4))};})()');assert.ok(stats.width>0&&stats.height>0);assert.equal(stats.center[3],255);
  const samples=await evaluate('nativeGraph.examples().map(e=>({id:e.id,name:e.project.name}))');assert.equal(samples.length,8);

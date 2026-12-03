@@ -1,32 +1,24 @@
-# Simple workflow for deploying static content to GitHub Pages
-name: Deploy static content to Pages
+name: Verify and deploy Web
 
 on:
   # Runs on pushes targeting the default branch
   push:
     branches: ["main"]
+  pull_request:
+    branches: ["main"]
 
   # Allows you to run this workflow manually from the Actions tab
   workflow_dispatch:
 
-# Sets permissions of the GITHUB_TOKEN to allow deployment to GitHub Pages
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
-# Allow only one concurrent deployment, skipping runs queued between the run in-progress and latest queued.
-# However, do NOT cancel in-progress runs as we want to allow these production deployments to complete.
 concurrency:
-  group: "pages"
-  cancel-in-progress: false
+  group: ${{ github.event_name == 'pull_request' && format('shaderlab-pr-{0}', github.event.pull_request.number) || 'shaderlab-pages' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Single deploy job since we're just deploying
-  deploy:
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+  verify:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -38,14 +30,38 @@ jobs:
           cache: npm
       - name: Install dependencies
         run: npm ci
+      - name: Check project boundaries
+        run: npm run check:boundaries
+      - name: Type check
+        run: npm run typecheck
+      - name: Run tests
+        run: npm test
       - name: Build web app
         run: npm run build
-      - name: Setup Pages
-        uses: actions/configure-pages@v5
+      - name: Stage and check the published example catalog
+        working-directory: web
+        run: node ../scripts/run-editor-app-kit.mjs stage-pages
+      - name: Check the example gallery in Chrome
+        env:
+          WEBGPU_ANGLE_BACKEND: swiftshader
+        run: node web/test/example-catalog-browser.mjs
       - name: Upload artifact
+        if: github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@v3
         with:
-          path: web/app-dist
+          path: web/pages-dist
+
+  deploy:
+    if: github.event_name != 'pull_request'
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v5

@@ -153,10 +153,10 @@ export function parseProject(text: string): ShaderProject {
   assert(utf8Length(text) <= LIMITS.projectBytes, '工程不能超过 48 MB。');
   return validateProject(JSON.parse(text));
 }
-export function passOf(project: ShaderProject, id: PassId): ShaderPass;
-export function passOf(project: ShaderProject, id: 'sound'): SoundPass;
-export function passOf(project: ShaderProject, id: RenderPassId): RenderPass;
-export function passOf(project: ShaderProject, id: RenderPassId): RenderPass {
+export function passOf(project: Pick<ShaderProject,'passes'|'sound'>, id: PassId): ShaderPass;
+export function passOf(project: Pick<ShaderProject,'passes'|'sound'>, id: 'sound'): SoundPass;
+export function passOf(project: Pick<ShaderProject,'passes'|'sound'>, id: RenderPassId): RenderPass;
+export function passOf(project: Pick<ShaderProject,'passes'|'sound'>, id: RenderPassId): RenderPass {
   if (id === 'sound') return project.sound;
   const pass = project.passes.find(p => p.id === id); if (!pass) throw new Error('Pass 不存在。'); return pass;
 }

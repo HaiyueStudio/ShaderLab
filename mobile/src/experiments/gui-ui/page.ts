@@ -294,7 +294,7 @@ export class GuiExperimentPage {
             (code, options) => this.compiler.translate(code, options),
           );
           configurePreviewExperiment(this.runtime, engine);
-          await this.runtime.initialize();
+          if (!await this.runtime.initialize()) return;
           this.raster = new NativeCanvasTextures(engine.device);
           this.scene = engine.createScene({
             name: "ShaderLab engine GUI experiment",

@@ -8,4 +8,5 @@ export interface ArchiveTransaction {
 }
 export interface ArchiveBackend {
   run<T>(operation:(transaction:ArchiveTransaction)=>Promise<T>):Promise<T>;
+  read?<T>(operation:(transaction:Pick<ArchiveTransaction,'get'|'keys'>)=>Promise<T>):Promise<T>;
 }

@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 const require = createRequire(import.meta.url);
-test('controlled GUI patch retains baseline and identical shape/text pixels', { skip: !existsSync(resolve(import.meta.dirname, '../../../Engine/engine/src/gui/rendering/GuiCommandCache.ts')) }, async () => {
+test('controlled GUI patch retains baseline and identical shape/text pixels', { skip: !existsSync(resolve(import.meta.dirname, '../../../Engine/.git')) && 'The opt-in experiment requires a sibling Engine checkout' }, async () => {
   const root = resolve(import.meta.dirname, '../..');
   const dir = mkdtempSync(join(tmpdir(), 'shaderlab-gui-patch-'));
   try {

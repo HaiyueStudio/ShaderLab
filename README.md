@@ -68,13 +68,67 @@ Web 编辑器「⋯ → 素材库」和 App「⋯ → 创作素材库」包含�
 - **参数预设**：保存参数定义与当前值，可跨作品复用。已有参数按「名称 + 类型」匹配，支持不同槽位；缺失、重名或超出当前范围时整次拒绝应用。空参数工程采用预设的槽位和定义。工程内的多组参数预设仍在 P1 参数面板管理。
 - **迁移**：导出 / 导入 `.hylib` 素材包，最多 200 项、64 MB。相同 ID 的不同内容另存为 `Imported` 副本，不覆盖本机素材。素材库保存在本机，与已保存作品、草稿、历史及回收站使用独立键空间；无需账号。
 
-「⋯ → Haiyue 组件」（Web）或「⋯ → 导出 Haiyue 组件」（App）导出 ZIP，包含可执行 `effect.mjs`、类型声明、WGSL、资源清单、原始 `.hyshader` 与接入说明。WGSL / GLSL / HLSL 都先在分离快照上生成完整 WGSL，不替换编辑器原文；导出前要求工程编译成功。
+Web 和 App 编辑器均可从「⋯ → 导出到引擎」选择目标并导出 ZIP。每个包都包含原始 `.hyshader`、资源清单和接入说明；导出使用当前作品的快照，不会改写编辑器源码。
+
+| 目标 | 使用方式 |
+| --- | --- |
+| Haiyue | 导入 `effect.mjs`，将组件加入宿主 ECS。包内还包含 WGSL 与类型声明。 |
+| Three.js（WebGL 2） | 通过静态 HTTP 服务打开 `index.html`，或从 `effect.mjs` 导入 `loadShaderLabEffect()`。可以直接输出到 Three.js 的渲染目标。 |
+| Unity 6 URP | 合并 `Assets`，再用 `GameObject → ShaderLab` 下的命令创建预览平面、材质和通道绑定。 |
+| Godot 4 | 将 `shaderlab` 复制到项目根目录，打开或实例化包内的 `effect.tscn`。 |
+| PlayCanvas（WebGL 2） | 通过静态 HTTP 服务打开 `index.html`，或将 `effect.mjs` 接入现有 `GraphicsDevice`。支持输出到 `RenderTarget`。 |
+| Babylon.js（WebGL 2） | 通过静态 HTTP 服务打开 `index.html`，或将 `effect.mjs` 接入现有 `Scene`。支持输出到 `RenderTargetTexture`。 |
+
+Three.js、Unity、Godot、PlayCanvas 和 Babylon.js 支持单个 Image Pass、Common、二维静态纹理、内置素材和八个参数槽。五个目标均支持 PNG 和 JPEG，Unity 以外的目标也支持 WebP。带有 Buffer、Sound、Cubemap 或实时通道的项目会在导出前指出对应的 Pass 和通道。
 
 组件使用公开的 `@haiyue/engine/ecs` API，要求 Haiyue Engine 0.2.0，输出可供 `BasicMaterial.texture` 使用的纹理。支持 Image / Buffer A–D / Common、静态图片 / 立方体贴图 / 内置素材、8 槽参数与工程预设、鼠标输入、ECS 动画、暂停、重置、调整尺寸及释放资源。反馈 Buffer 保留当前/上一帧语义，格式为 `rgba16float`；与 Web 的 `rgba32float` 路径可能有精度差异。每帧在 `onTexture` 中更新材质纹理，避免持有交换前的旧纹理。
 
 浏览器默认解码包内静态图片；Native 宿主注入 `loadTexture(device, asset)`，返回同设备的 `{texture,width,height,cube,owned}`。相机、视频、键盘实时纹理及 Sound 需要宿主接入，当前会在导出面板指出具体 Pass / Channel 并阻止导出；2D/3D 预览外壳和 MSAA 属于宿主。设备丢失后需重新创建组件。具体生命周期和单位见包内 README。
 
 回归：`node web/test/product-p2-browser.mjs` 验证真实界面、HLSL 导出 ZIP、公开引擎 ECS、GPU 像素、反馈、立方体贴图及持久化；iPad 可用隔离验收参数 `--shaderlab-ui-check --shaderlab-p2-check`，报告写入 `Documents/shaderlab-p2.json`，普通启动不会运行测试。
+
+## 官方示例
+
+GitHub 示例在 Web 和 App 中显示为「官方示例」，并展示作者、更新日期及可选分类。打开后是可编辑副本，保存后进入「我的作品」。
+
+1. 在「我的作品」或编辑页的作品操作中选择「投稿官方示例」，填写作者名称和可选分类。导出的 `*.example.json` 包含公开用的工程、素材、作者和导出当天的更新日期。
+2. Fork `HaiyueStudio/ShaderLab`，把这一个文件加入 Fork 的 `web/examples/contributions/`，然后向官方仓库的 `main` 分支创建 Pull Request。更新已有示例时，替换仓库中对应的投稿文件以保留示例 ID。[GitHub Fork PR 指南](https://docs.github.com/en/pull-requests/how-tos/create-pull-requests/creating-a-pull-request-from-a-fork)
+3. PR 合并后，GitHub Pages 发布会生成示例清单，App 下次同步时会从同一个 Git 提交收录投稿。两端都沿用文件中的署名和更新日期。
+
+### 自定义公开仓库
+
+App 首次打开官方示例页时预填官方仓库，默认清单为 `web/examples/index.json`。可以在来源设置中输入其他公开仓库、分支、标签或提交号。其他仓库默认使用 `examples/index.json`。网络中断或新提交中有无效示例时，App 继续使用上一次的完整离线副本。
+
+也可以用手工清单组织 `.hyshader` 文件。以下目录可同时用于 App 同步和网页加载。
+
+```text
+examples/
+  index.json
+  patterns/
+    waves.hyshader
+```
+
+`examples/index.json`：
+
+```json
+{
+  "format": "shaderlab-examples",
+  "version": 1,
+  "examples": [
+    {
+      "id": "waves",
+      "path": "patterns/waves.hyshader",
+      "category": "Patterns",
+      "author": "Example Author",
+      "updatedAt": "2026-05-12"
+    }
+  ]
+}
+```
+
+- `id` 和 `path` 必须各自唯一，`path` 相对清单目录。`author`、`updatedAt` 和 `category` 可省略，旧记录会显示「未署名」及工程原有的更新日期。
+- 已启用投稿的仓库在清单中填写 `"contributions": "contributions"`，并建立同名目录。手工条目与投稿合计最多 32 个示例，单文件上限 8 MiB，总计 24 MiB。
+- Web 发布输出为 `web/pages-dist/`。本地运行 `npm run build` 后，在 `web/` 执行 `node ../scripts/run-editor-app-kit.mjs stage-pages` 生成站点清单和可编辑工程。浏览器默认加载相对站点路径的 `./examples/index.json`。
 
 ## GPU 绘画练习场
 
