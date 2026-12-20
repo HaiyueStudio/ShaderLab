@@ -12,7 +12,7 @@
     "mobile"
   ],
   "scripts": {
-    "build": "npm run build:app -w ./web",
+    "build": "node scripts/build.mjs app",
     "typecheck": "npm run build:types -w ./web && npm run typecheck -w ./web && npm run typecheck -w ./mobile",
     "test": "npm run test:shared && npm run test:shared-ui && npm test -w ./web && npm test -w ./mobile",
     "preview": "npm run preview -w ./web",
@@ -22,7 +22,7 @@
     "bundle:android": "npm run bundle:android -w ./mobile",
     "bundle:ios": "npm run bundle:ios -w ./mobile",
     "check:boundaries": "node scripts/check-boundaries.mjs",
-    "build:shared": "tsc -p shared/tsconfig.json && tsc -p shared/tsconfig.views.json && node scripts/build-presentation.mjs",
+    "build:shared": "node scripts/build.mjs shared",
     "test:shared": "npm run build:shared && node --test test/shared-application/*.test.mjs",
     "test:shared:fresh": "node test/shared-application/fresh-build.mjs",
     "test:shared-ui": "npm run build:shared && node --test test/shared-ui/*.test.mjs",

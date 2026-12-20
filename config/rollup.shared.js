@@ -6,6 +6,7 @@ import commonjs from '@rollup/plugin-commonjs';
 import typescript from '@rollup/plugin-typescript';
 import terser from '@rollup/plugin-terser';
 import { wgslRaw } from '../scripts/rollup-plugin-wgsl.js';
+import { checkWorkerUrls } from '../scripts/worker-urls.mjs';
 
 /** Shared Rollup policy for every Haiyue TypeScript/WebGPU bundle. */
 export function haiyuePlugins({
@@ -44,10 +45,7 @@ export function workerModuleUrlPolicy() {
   return {
     name: 'haiyue-worker-module-url-policy',
     transform(code, id) {
-      if (!/\.[cm]?[jt]sx?$/.test(id) || !/new\s+Worker\s*\(/.test(code)) return null;
-      if (/new\s+Worker\s*\(\s*['"`]/.test(code)) {
-        this.error('Worker entry must use new URL(path, import.meta.url) or an injected Worker instance.');
-      }
+      if (/\.[cm]?[jt]sx?$/.test(id)) checkWorkerUrls(code);
       return null;
     },
   };

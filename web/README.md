@@ -6,7 +6,7 @@
 
 网页操作图标使用 `@haiyue/ui/icon` 的 `hy-icon`。由于 npm 上的 0.5.0 尚未包含该入口，项目将带图标的 Haiyue UI 本地构建固定在 `vendor/haiyue-ui-0.5.0-icons.tgz`。升级图标后，在项目根目录先运行 `npm run build`，再运行 `npm run snapshots:icons -w ./mobile`，将原生端需要的 SVG 和 PNG 同步到 `mobile/resources/gallery-actions`。
 
-Rollup 构建默认超时为 5 分钟；产物包含本地 Shader 编译工具，压缩阶段可能超过 2 分钟。可通过 `ROLLUP_BUILD_TIMEOUT_MS`（正整数毫秒）调整期限，真实编译错误仍立即导致构建失败。
+默认构建先用 tsc 增量检查类型并生成 JavaScript，再由 esbuild 分包和压缩。增量缓存随编译产物保存在 shared/dist 和 web/dist 中。TypeScript、Naga 和 Slang 编译器仍按需加载。打包默认超时为 5 分钟，沿用环境变量 `ROLLUP_BUILD_TIMEOUT_MS`（正整数毫秒）。需要和原构建对照时，在仓库根目录运行 `npm run build:rollup -w ./web`，该命令只生成浏览器文件，不组装 App。
 
 ## 启动
 

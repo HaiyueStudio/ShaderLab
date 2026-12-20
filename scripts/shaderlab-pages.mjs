@@ -4,12 +4,13 @@ import { dirname, resolve } from 'node:path';
 import { gzipSync } from 'node:zlib';
 
 const corePaths = new Set([
-  'index.html', 'styles.css', 'manifest.webmanifest', 'pwa/register.js', 'web/main.js',
+  'index.html', 'styles.css', 'workbench.css', 'manifest.webmanifest', 'pwa/register.js', 'web/main.js',
   'assets/favicon.png', 'assets/icon-192.png', 'assets/icon-512.png',
 ]);
 
 export function shaderLabWorkerSource(namespace, buildHash, files) {
-  const core = files.filter(path => corePaths.has(path));
+  // esbuild splits static imports into shared chunks. Named compiler entries stay lazy.
+  const core = files.filter(path => corePaths.has(path) || path.startsWith('web/chunks/chunk-'));
   return `const SCOPE = self.registration.scope;
 const PREFIX = ${JSON.stringify(namespace + ':')} + encodeURIComponent(SCOPE) + ':';
 const CACHE = PREFIX + ${JSON.stringify(buildHash)};
