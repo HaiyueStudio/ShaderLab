@@ -1,3 +1,4 @@
+import { icon, withIcon } from './icons.js';
 import {practiceForChapter,parseLearning,LEARNING_STORAGE} from '../../shared/dist/domain/learning.js';
 import {getLocale} from '../../shared/dist/views/i18n.js';
 import { TUTORIAL_CHAPTERS, TUTORIAL_STAGES, TUTORIAL_REFERENCES, findTutorial, searchTutorials } from './tutorialContent.js';
@@ -56,7 +57,8 @@ export class TutorialPage {
       for (const chapter of chapters) {
         const index = TUTORIAL_CHAPTERS.indexOf(chapter);
         const learned=learnedChapters().chapters.includes(chapter.id);
-        const link = this.link(chapter.id, (learned?'✓ ':'')+String(index + 1).padStart(2, '0') + '  ' + chapter.title);
+        const link = this.link(chapter.id, String(index + 1).padStart(2, '0') + '  ' + chapter.title);
+        if (learned) link.prepend(icon('check', 14));
         if (chapter.id === this.current.id) link.setAttribute('aria-current', 'page');
         section.append(link);
       }
@@ -92,7 +94,8 @@ export class TutorialPage {
     const learning=element('div','product-row'),mark=element('button','secondary',getLocale()==='en'?'Mark learned & practice':'学完本章，进入练习');mark.id='tutorial-practice';mark.onclick=()=>{const progress=learnedChapters();if(!progress.chapters.includes(chapter.id))progress.chapters.push(chapter.id);try{localStorage.setItem(LEARNING_STORAGE,JSON.stringify(progress));}catch{window.dispatchEvent(new CustomEvent('shaderlab-recovery-error',{detail:getLocale()==='en'?'Could not save learning progress.':'无法保存学习进度。'}));}this.practice(practiceForChapter(chapter.id));};learning.append(mark);this.article.append(learning);
     const labHeader = element('div', 'tutorial-lab-header'), label = element('div');
     label.append(element('h3', '', '本章完整工程'),element('p', 'muted', '已实现本章步骤。点击保存后才加入我的作品。'));
-    const launch = element('button', 'primary compact', '打开练习 · 新草稿 ↗');
+    const launch = element('button', 'primary compact', '打开练习 · 新草稿');
+    launch.append(icon('arrow-up-right', 15));
     launch.id = 'tutorial-open-lab'; launch.onclick = () => this.open(tutorialProject(lab.id));
     labHeader.append(label, launch);
     this.article.append(labHeader,element('p','tutorial-expected','运行后应该看到：'+chapter.expected));
@@ -122,15 +125,16 @@ export class TutorialPage {
     if (chapter.references.length) {
       const references = element('ul', 'tutorial-references');
       for (const id of chapter.references) {
-        const source = TUTORIAL_REFERENCES[id]!, item = element('li'), link = element('a', '', source.title + ' ↗');
+        const source = TUTORIAL_REFERENCES[id]!, item = element('li'), link = element('a', '', source.title);
+        link.append(icon('external-link', 14));
         link.href = source.url; link.target = '_blank'; link.rel = 'noopener noreferrer';
         item.append(link, element('small', '', source.author)); references.append(item);
       }
       this.article.append(element('h3', '', '延伸阅读 · 作者原文'), references);
     }
     const nav = element('nav', 'tutorial-pagination'); nav.setAttribute('aria-label', '章节导航');
-    if (index > 0) nav.append(this.link(TUTORIAL_CHAPTERS[index - 1]!.id, '← ' + TUTORIAL_CHAPTERS[index - 1]!.title));
-    if (index + 1 < TUTORIAL_CHAPTERS.length) nav.append(this.link(TUTORIAL_CHAPTERS[index + 1]!.id, TUTORIAL_CHAPTERS[index + 1]!.title + ' →'));
+    if (index > 0) nav.append(withIcon(this.link(TUTORIAL_CHAPTERS[index - 1]!.id, TUTORIAL_CHAPTERS[index - 1]!.title), 'arrow-left'));
+    if (index + 1 < TUTORIAL_CHAPTERS.length) nav.append(withIcon(this.link(TUTORIAL_CHAPTERS[index + 1]!.id, TUTORIAL_CHAPTERS[index + 1]!.title), 'arrow-right', true));
     this.article.append(nav);
   }
   dispose() { this.preview?.destroy(); }

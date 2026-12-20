@@ -1,0 +1,42 @@
+import type {Camera3D, Geometry3D, SphericalTransform3D} from '@haiyue/engine';
+
+/** Return bottom-left shader UVs for the visible surface of the preview mesh.
+ * The preview object has an identity transform and the camera has no parent.
+ * Use the actual triangles, including separate UVs at cube edges and seams. */
+export function sceneUV(geometry: Geometry3D, camera: SphericalTransform3D, lens: Camera3D,
+  aspect: number, x: number, y: number): [number, number] | undefined {
+  const {positions: p, indices, textureCoordinates, textureCoordinateLayout} = geometry;
+  const uv = textureCoordinates.get(textureCoordinateLayout[0] ?? 0);
+  if (!indices || !uv || !(aspect > 0)) return;
+  // Perspective ray, with t measured along the camera's forward axis.
+  const m = camera.localMatrix, halfHeight = Math.tan(lens.fov / 2);
+  const sx = (2 * x - 1) * aspect * halfHeight, sy = (2 * y - 1) * halfHeight;
+  const dx = m[0]! * sx + m[4]! * sy - m[8]!;
+  const dy = m[1]! * sx + m[5]! * sy - m[9]!;
+  const dz = m[2]! * sx + m[6]! * sy - m[10]!;
+  let nearest = lens.far, result: [number, number] | undefined;
+  // Möller–Trumbore. The engine's RayHit omits the triangle and barycentric
+  // weights needed for interpolation. Only run this loop on pointer input.
+  for (let i = 0; i < indices.length; i += 3) {
+    const a = indices[i]!, b = indices[i + 1]!, c = indices[i + 2]!;
+    const ax = p[3*a]!, ay = p[3*a+1]!, az = p[3*a+2]!;
+    const ex = p[3*b]! - ax, ey = p[3*b+1]! - ay, ez = p[3*b+2]! - az;
+    const fx = p[3*c]! - ax, fy = p[3*c+1]! - ay, fz = p[3*c+2]! - az;
+    const px = dy*fz - dz*fy, py = dz*fx - dx*fz, pz = dx*fy - dy*fx;
+    const det = ex*px + ey*py + ez*pz;
+    if (det <= 1e-9) continue;
+    const tx = m[12]! - ax, ty = m[13]! - ay, tz = m[14]! - az;
+    const u = (tx*px + ty*py + tz*pz) / det;
+    if (u < -1e-7 || u > 1.0000001) continue;
+    const qx = ty*ez - tz*ey, qy = tz*ex - tx*ez, qz = tx*ey - ty*ex;
+    const v = (dx*qx + dy*qy + dz*qz) / det;
+    if (v < -1e-7 || u + v > 1.0000001) continue;
+    const t = (fx*qx + fy*qy + fz*qz) / det;
+    if (t < lens.near || t >= nearest) continue;
+    nearest = t;
+    const w = 1 - u - v;
+    result = [w*uv[2*a]! + u*uv[2*b]! + v*uv[2*c]!,
+      1 - (w*uv[2*a+1]! + u*uv[2*b+1]! + v*uv[2*c+1]!)];
+  }
+  return result;
+}

@@ -22,9 +22,9 @@ export function channelChoices(project:Readonly<ShaderProject>,pass:RenderPassId
   if(category==='builtin')return BUILTIN_TEXTURES.map(asset=>({id:'builtin:'+asset.id,name:asset.name,detail:'内置纹理',channel:{kind:'builtin',texture:asset.id},image:'./assets/'+asset.file}));
   if(category==='buffer')return PASS_IDS.filter(id=>id!=='image').map(id=>({id,name:PASS_LABELS[id],detail:id===pass?'当前 Buffer · 上一帧反馈':project.passes.find(p=>p.id===id)?.enabled?'实时渲染输出':'绑定后启用此 Buffer',channel:{kind:'buffer',pass:id},symbol:id.at(-1)!.toUpperCase()}));
   if(category==='device')return [
-    {id:'keyboard',name:'键盘',detail:'256 × 3 · 按下 / 持续 / 切换状态',channel:{kind:'keyboard'},symbol:'⌨'},
-    {id:'camera:environment',name:'后置相机',detail:'绑定后请求相机权限并输入实时视频',channel:{kind:'camera',facing:'environment'},symbol:'◉'},
-    {id:'camera:user',name:'前置相机',detail:'绑定后请求相机权限并输入实时视频',channel:{kind:'camera',facing:'user'},symbol:'◉'},
+    {id:'keyboard',name:'键盘',detail:'256 × 3 · 按下 / 持续 / 切换状态',channel:{kind:'keyboard'}},
+    {id:'camera:environment',name:'后置相机',detail:'绑定后请求相机权限并输入实时视频',channel:{kind:'camera',facing:'environment'}},
+    {id:'camera:user',name:'前置相机',detail:'绑定后请求相机权限并输入实时视频',channel:{kind:'camera',facing:'user'}},
   ];
   return project.assets.flatMap((asset):ChannelChoice[]=>{
     if((asset.kind??'image')!==category)return [];

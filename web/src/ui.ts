@@ -1,9 +1,11 @@
 import { defineContextMenuComponents, defineSelectComponents, defineSplitComponents, defineCheckboxComponents, defineDropdownComponents, defineNotificationComponents, type HYSplit } from '@haiyue/ui';
 import { shaderReference } from '../../shared/dist/views/shader-reference.js';
 import { localizeStaticUI } from './settings.js';
+import { defineIconComponents } from '@haiyue/ui/icon';
 
 /** Use the installed UI package's public components and theme tokens. */
 export function initializeUI(): () => void {
+  defineIconComponents();
   defineContextMenuComponents(); defineSelectComponents(); defineSplitComponents(); defineCheckboxComponents(); defineDropdownComponents();
   defineNotificationComponents();
   const reference=document.getElementById('builtin-variables')!,referenceButton=document.getElementById('builtin-variables-button')!,list=reference.querySelector('dl')!;

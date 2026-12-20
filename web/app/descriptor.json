@@ -12,6 +12,7 @@
   ],
   "staticFiles": [
     "styles.css",
+    "workbench.css",
     "assets/icon.png",
     "assets/favicon.png",
     "assets/icon-192.png",
@@ -31,7 +32,7 @@
   "electronRendererDirectory": "electron/app-dist",
   "budget": {
     "maxRawBytes": 43000000,
-    "maxGzipBytes": 20024000
+    "maxGzipBytes": 20060000
   },
   "pwa": {
     "enabled": true,

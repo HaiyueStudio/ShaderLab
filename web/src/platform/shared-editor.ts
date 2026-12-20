@@ -5,6 +5,13 @@ import { mountShaderEditorPart, shaderTheme, type ShaderEditorPart } from '../..
 import type { ShaderApplication } from '../../../shared/dist/application/application.js';
 import { t, onLocaleChange } from '../../../shared/dist/views/i18n.js';
 
+// The browser workbench has its own appearance; native hosts retain the shared theme.
+const webTheme = {...shaderTheme, color: {...shaderTheme.color,
+  text:'#e3edf5', muted:'#8da2b5', surface:'#101922', input:'#0b141e', accent:'#6ee7d3',
+  border:'#253748', focus:'#8bf7e1', selected:'#153f3c', pressed:'#1b303c',
+  disabled:'#627687', elevated:'#15212d', onAccent:'#06201d',
+}};
+
 export function mountWebSharedEditor(application: ShaderApplication, ports: ShaderEditorPorts, special: {
   canvas: HTMLCanvasElement; editor: HTMLElement; focusEditor():void; measureEditor():void; previewVisible(value:boolean):void;
 }) {
@@ -20,19 +27,19 @@ export function mountWebSharedEditor(application: ShaderApplication, ports: Shad
       focus() { if(kind==='editor')special.focusEditor();else special.canvas.focus(); },
       dispose() { (kind==='preview'?special.canvas:special.editor).remove(); },
     });
-    const renderer=new HYWebRenderer(host,{environment:{theme:shaderTheme},platformViews:{'gpu-preview':element=>slot(element,'preview'),'code-editor':element=>slot(element,'editor')},onError:error=>controller.report(error.message)});
+    const renderer=new HYWebRenderer(host,{environment:{theme:webTheme},platformViews:{'gpu-preview':element=>slot(element,'preview'),'code-editor':element=>slot(element,'editor')},onError:error=>controller.report(error.message)});
     const page=mountShaderEditorPart(renderer,controller,part);owned.push({renderer,page,host});
   };
   const project=document.createElement('div');project.className='shared-project';
   document.querySelector('.project-bar')!.prepend(project);mount('project',project);
-  const back=document.getElementById('back-gallery');if(back)project.querySelector('[data-hy-key="/shader-project/actions"]')!.prepend(back);
+  const back=document.getElementById('back-gallery');if(back)project.before(back);
   const toolbar=document.createElement('div');toolbar.className='shared-toolbar';
   document.getElementById('time-label')!.before(toolbar);mount('toolbar',toolbar);
   for(const control of toolbar.querySelectorAll<HTMLElement>('[data-hy-kind="Button"], [data-hy-kind="Select"]'))control.shadowRoot?.querySelector('button,select')?.setAttribute('part','playback-control');
   const preview=document.createElement('div');preview.className='shared-preview-slot';
   special.canvas.before(preview);mount('preview',preview);
   const editor=document.getElementById('code-editor')!;mount('editor',editor);
-  for(const id of ['project-name','project-name-label','save-state','save-project','export-project','compile','play-pause','reset-time','step-frame','preview-scale','mode-canvas','mode-scene','mesh-select'])document.getElementById(id)!.hidden=true;
+  for(const id of ['project-name','project-name-label','save-state','save-project','export-project','play-pause','reset-time','step-frame','preview-scale','mode-canvas','mode-scene','mesh-select'])document.getElementById(id)!.hidden=true;
   const titles=()=>{for(const host of [project,toolbar])for(const button of host.querySelectorAll<HTMLElement>('[data-hy-kind="Button"]'))button.title=button.dataset.hyKey?.endsWith('/play')?t('暂停 / 播放'):button.getAttribute('aria-label')??'';};titles();const localeOff=onLocaleChange(titles);
   document.getElementById('workspace')!.classList.add('shared-editor');
   let visible=true;

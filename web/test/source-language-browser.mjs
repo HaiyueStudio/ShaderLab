@@ -8,7 +8,7 @@ const wgsl='// Author palette note\nfn mainImage(p: vec2f) -> vec4f {\n  return 
 const report=await runEditorBrowserScenario({root,route:'web/app-dist/index.html#editor',downloadDirectory:out,failureScreenshotPath:resolve(out,'failure.png'),timeoutMs:60000,
 readinessExpression:'shaderEditor.getStatus()?.ready && shaderEditor.getApplicationState().compile.status==="ready"',
 scenario:async({evaluate,click:rawClick,waitFor,cdp,nextPaint})=>{
- const runButton=process.env.SHADERLAB_TEST_UI==='legacy'?'document.getElementById("compile")':`document.querySelector('[data-hy-key="/shader-toolbar/controls/run"]')`;
+ const runButton='document.getElementById("compile")';
  const click=async expression=>{await evaluate(`(${expression}).scrollIntoView({block:"center",inline:"nearest"})`);await nextPaint();await rawClick(expression);};
  const call=async(operation,params={})=>{
   const r=await evaluate('(async()=>{const d=haiyueEditor.listDocuments().documents[0];return haiyueEditor.execute({apiVersion:"1",requestId:crypto.randomUUID(),documentId:d.identity.id,expectedRevision:d.revision,operation:'+JSON.stringify(operation)+',params:'+JSON.stringify(params)+'});})()');
@@ -90,9 +90,11 @@ scenario:async({evaluate,click:rawClick,waitFor,cdp,nextPaint})=>{
  await click('document.querySelector("#generated-dialog button")');
  await paste(wgsl);assert.equal(await language(),'wgsl');
  // Disabled auto-detection leaves the explicit choice intact even for recognized input.
+ await click('document.getElementById("code-options")');
  await click('document.getElementById("detect-language").shadowRoot.querySelector("label")');
  await paste(glsl);assert.equal(await language(),'wgsl');
  await key('z','KeyZ',90,mod);assert.ok((await code()).includes('0.8'));
+ await click('document.getElementById("code-options")');
  await click('document.getElementById("detect-language").shadowRoot.querySelector("label")');
  await paste(glsl);assert.equal(await language(),'glsl');
  await paste(wgsl);assert.equal(await language(),'wgsl');

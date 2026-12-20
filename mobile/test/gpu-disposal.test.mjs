@@ -1,15 +1,17 @@
+import {orientPreviewSphere} from '../../shared/dist/domain/previewGeometry.js';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
 import {FrameRate} from '../../shared/dist/views/frame-rate.js';
+const sphereFixture={orientPreviewSphere,createSphere3D:()=>({getTextureCoordinatesForChannel:()=>null})};
 
 test('final GPU disposal destroys resources before the host destroys the device, without a deferred fence',()=>{
  const destroyed=[],exports={};let fences=0;
  const noop=class{};
  const fake={SphericalTransform3D:noop,BasicMaterial:noop,KeyboardState:noop,
-  createSphere3D:()=>({}),createBox3D:()=>({}),createTorus3D:()=>({}),
+  ...sphereFixture,createBox3D:()=>({}),createTorus3D:()=>({}),
   LiveCamera:class{dispose(){destroyed.push('camera');}}};
  const js=ts.transpileModule(readFileSync(new URL('../src/gpu-runtime.ts',import.meta.url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
  vm.runInNewContext(js,{exports,require:name=>name.endsWith('/frame-rate.js')?{FrameRate}:fake});
@@ -32,7 +34,7 @@ test('prepare owns a validated snapshot before asynchronous source translation m
  const source=createProject('Owned input',{ids:{next:()=> 'owned'},clock:{nowISO:()=> '2026-10-18T00:00:00Z'}}),before=JSON.stringify(source),exports={},noop=class{};
  let translated;
  const fake={SphericalTransform3D:noop,BasicMaterial:noop,KeyboardState:noop,LiveCamera:noop,
-  createSphere3D:()=>({}),createBox3D:()=>({}),createTorus3D:()=>({}),validateProject,
+  ...sphereFixture,createBox3D:()=>({}),createTorus3D:()=>({}),validateProject,
   refreshProjectSources:async snapshot=>{translated=snapshot;assert.notEqual(snapshot,source);snapshot.passes[0].code='translated';await Promise.resolve();return [{severity:'error',message:'stop before GPU allocation',pass:'image',line:1,column:1}];}};
  const js=ts.transpileModule(readFileSync(new URL('../src/gpu-runtime.ts',import.meta.url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
  // This JSON path must not need an additional platform structuredClone.
@@ -45,7 +47,7 @@ test('prepare owns a validated snapshot before asynchronous source translation m
 test('frame bindings are reused for both feedback slots and invalidated on texture replacement or reset',()=>{
  const exports={},noop=class{},groups=[];
  const fake={SphericalTransform3D:noop,BasicMaterial:noop,KeyboardState:noop,LiveCamera:noop,
-  createSphere3D:()=>({}),createBox3D:()=>({}),createTorus3D:()=>({})};
+  ...sphereFixture,createBox3D:()=>({}),createTorus3D:()=>({})};
  const js=ts.transpileModule(readFileSync(new URL('../src/gpu-runtime.ts',import.meta.url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
  vm.runInNewContext(js,{exports,require:name=>name.endsWith('/frame-rate.js')?{FrameRate}:fake});
  const device={features:new Set(),createBindGroup:descriptor=>{const group={descriptor};groups.push(group);return group;}};
@@ -68,7 +70,7 @@ test('pipeline reuse preserves warnings, owns uniforms and invalidates source, C
  const source=createProject('Pipeline',{ids:{next:()=> 'pipeline'},clock:{nowISO:()=> '2026-10-18T00:00:00Z'}}),exports={},noop=class{};
  let modules=0,pipelines=0,fail=false,destroyed=0;
  const fake={SphericalTransform3D:noop,BasicMaterial:noop,KeyboardState:noop,LiveCamera:class{dispose(){}},
-  createSphere3D:()=>({}),createBox3D:()=>({}),createTorus3D:()=>({}),validateProject:project=>{if(!project)throw Error('invalid project');return structuredClone(project);},
+  ...sphereFixture,createBox3D:()=>({}),createTorus3D:()=>({}),validateProject:project=>{if(!project)throw Error('invalid project');return structuredClone(project);},
   refreshProjectSources:async()=>[],resolveChannelBindings:pass=>({dimensions:pass.channels.map(c=>c.kind==='cubemap'?'cube':'2d'),diagnostics:[]}),
   wrapShader:pass=>({code:pass.code,sourceLocation:()=>({pass:pass.id,line:1})})};
  const device={features:new Set(),queue:{onSubmittedWorkDone:async()=>{}},createBindGroupLayout:()=>({}),createPipelineLayout:()=>({}),
@@ -99,7 +101,7 @@ test('application compile hands off an independent snapshot without validating o
  const app=new ShaderApplication({ids:{next:()=> 'transfer'},clock:{nowISO:()=> '2026-10-18T00:00:00Z'}}),before=JSON.stringify(app.state.project),exports={},noop=class{};
  let handed,translated,validations=0;
  const fake={SphericalTransform3D:noop,BasicMaterial:noop,KeyboardState:noop,LiveCamera:noop,
-  createSphere3D:()=>({}),createBox3D:()=>({}),createTorus3D:()=>({}),validateProject:()=>{validations++;throw Error('unexpected repeated validation');},
+  ...sphereFixture,createBox3D:()=>({}),createTorus3D:()=>({}),validateProject:()=>{validations++;throw Error('unexpected repeated validation');},
   refreshProjectSources:async snapshot=>{translated=snapshot;snapshot.passes[0].code='generated';await Promise.resolve();return [{severity:'error',message:'stop before GPU allocation',pass:'image',line:1,column:1}];}};
  const js=ts.transpileModule(readFileSync(new URL('../src/gpu-runtime.ts',import.meta.url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
  vm.runInNewContext(js,{exports,require:name=>name.endsWith('/frame-rate.js')?{FrameRate}:fake});
@@ -112,7 +114,7 @@ test('application compile hands off an independent snapshot without validating o
 
 test('embedded preview compilation leaves the caller GUI scene active; standalone keeps scene selection',()=>{
  const exports={},noop=class{},switches=[],fake={SphericalTransform3D:noop,BasicMaterial:noop,KeyboardState:noop,LiveCamera:noop,OrbitControl:noop,
-  createSphere3D:()=>({}),createBox3D:()=>({}),createTorus3D:()=>({})};
+  ...sphereFixture,createBox3D:()=>({}),createTorus3D:()=>({})};
  const js=ts.transpileModule(readFileSync(new URL('../src/gpu-runtime.ts',import.meta.url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
  vm.runInNewContext(js,{exports,require:name=>name.endsWith('/frame-rate.js')?{FrameRate}:fake});
  const engine={device:{features:new Set()},switchScene:scene=>switches.push(scene)};

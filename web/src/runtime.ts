@@ -20,6 +20,8 @@ import { shaderGpuProvider, feedbackFormat } from './gpuPrecision.js';
 import { createSoundRenderer, SOUND_BLOCK, SOUND_RATE, SoundCompileError, encodeWave, type StereoSound, type SoundRenderer } from './sound.js';
 import { SoundPlayer } from './soundPlayer.js';
 import { BufferPreviews, type BufferPreview } from './bufferPreviews.js';
+import { sceneUV } from './scenePointer.js';
+import { orientPreviewSphere } from '../../shared/dist/domain/previewGeometry.js';
 
 type Texture = { texture: GPUTexture; view: GPUTextureView; width: number; height: number };
 type CompiledPass = { channelDimensions: ('2d' | 'cube')[]; channelLayout: GPUBindGroupLayout; pass: ShaderPass; pipeline: GPURenderPipeline; uniform: GPUBuffer; group: GPUBindGroup };
@@ -61,9 +63,14 @@ export class ShaderRuntime {
   private gpu: GPUDevice | undefined;
   private orbit: OrbitControl | undefined;
   private camera = new SphericalTransform3D({ radius: 3.6, theta: 0.45, phi: 1.25 });
+  private lens = new Camera3D({ near: 0.05, far: 100, fov: Math.PI / 4 });
   private material = new BasicMaterial({ blending: 'none' });
   private mesh!: Mesh3D;
-  private geometries = { sphere: createSphere3D({ radius: 1, widthSegments: 64, heightSegments: 40 }), box: createBox3D({ width: 1.6, height: 1.6, depth: 1.6 }), torus: createTorus3D({ radius: 0.85, tube: 0.32, radialSegments: 32, tubularSegments: 64 }) };
+  private geometries = {
+    sphere: orientPreviewSphere(createSphere3D({ radius: 1, widthSegments: 64, heightSegments: 40 })),
+    box: createBox3D({ width: 1.6, height: 1.6, depth: 1.6 }),
+    torus: createTorus3D({ radius: 0.85, tube: 0.32, radialSegments: 32, tubularSegments: 64 }),
+  };
   private active: PreparedShader | undefined;
   private cameraTexture: Texture | undefined;
   private cameraTime = 0;
@@ -98,8 +105,9 @@ export class ShaderRuntime {
   private height = 0;
   private dirty = true;
   private mouse = [0, 0, 0, 0];
-  private pressed = false;
-  private pointer = -1;
+  private cancelPointer = () => {};
+  private releaseAfterFrame = false;
+  private pressRendered = false;
   private lifecycle = new AbortController();
   private errorListener: ((event: GPUUncapturedErrorEvent) => void) | undefined;
   onFrame: ((state: ReturnType<ShaderRuntime['status']>) => void) | undefined;
@@ -128,8 +136,8 @@ export class ShaderRuntime {
     this.presenter = await device.createRenderPipelineAsync({ layout: 'auto', vertex: { module, entryPoint: 'hy_vertex' }, fragment: { module, entryPoint: 'hy_present', targets: [{ format: this.engine.format }] }, primitive: { topology: 'triangle-list' } });
     this.bufferPreviews = new BufferPreviews(device, this.engine.format, this.presenter, this.sampler);
     this.presentSize = device.createBuffer({ label: 'ShaderEditor.presentSize', size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-    const cameraEntity = new Entity('Shader camera').addComponent(this.camera).addComponent(new Camera3D({ near: 0.05, far: 100, fov: Math.PI / 4 }));
-    this.scene = this.engine.createScene({ camera: cameraEntity, render3D: true, render2D: false, gui: false, view: { clearColor: this.engine.clearColor } });
+    const cameraEntity = new Entity('Shader camera').addComponent(this.camera).addComponent(this.lens);
+    this.scene = this.engine.createScene({ camera: cameraEntity, render3D: { toneMapping: 'none' }, render2D: false, gui: false, view: { clearColor: this.engine.clearColor } });
     this.mesh = new Mesh3D(this.geometries.sphere, this.material);
     this.scene.add(new Entity('Shader material preview').addComponent(new CartesianTransform3D()).addComponent(this.mesh));
     this.engine.switchScene(null);
@@ -267,11 +275,15 @@ export class ShaderRuntime {
   }
   invalidate() { ++this.generation; }
   setMode(mode: PreviewMode) {
+    this.cancelPointer();
     this.mode = mode; this.orbit?.dispose(); this.orbit = undefined;
     this.engine.switchScene(mode === 'scene' ? this.scene : null);
     if (mode === 'scene') this.orbit = new OrbitControl(this.canvas, this.camera, { minRadius: 1.8, maxRadius: 12 });
   }
-  setMesh(mesh: PreviewMesh) { this.mesh.geometry = this.geometries[mesh]; }
+  setMesh(mesh: PreviewMesh) {
+    if (this.mesh.geometry !== this.geometries[mesh]) this.cancelPointer();
+    this.mesh.geometry = this.geometries[mesh];
+  }
   setMSAA(enabled:boolean) {
     const samples=enabled?4:1;
     this.engine.msaaSamples=samples;
@@ -286,16 +298,19 @@ export class ShaderRuntime {
     this.cameraInput.configure(this.active ? cameraFacing(this.active.project) : null, enabled);
   }
   setPlaying(value: boolean) { if(value!==this.playing)this.frameRate.reset();this.playing = value; this.syncSound(); this.syncVideos(); }
-  setVisible(value: boolean) { if(value!==this.visible)this.frameRate.reset();this.visible = value; this.syncSound(); if (!value) { this.keyboard.release(); this.dirty = true; } this.syncVideos(); if (value && !this.failed) this.engine.run(); else this.engine.stop(); }
+  setVisible(value: boolean) { if(value!==this.visible)this.frameRate.reset();this.visible = value; this.syncSound(); if (!value) { this.cancelPointer(); this.keyboard.release(); this.dirty = true; } this.syncVideos(); if (value && !this.failed) this.engine.run(); else this.engine.stop(); }
   setBufferPreviews(projectId: string, previews: readonly BufferPreview[]) { this.bufferPreviewProject = projectId; this.bufferPreviews?.set(previews); }
   reset() { this.frameRate.reset();this.keyboard.reset(); this.active?.videos.forEach(source => source.reset()); this.syncVideos(); this.bufferPreviews?.invalidate(); this.time = 0; this.sound.pause(); this.syncSound(); this.frame = 0; this.delta = 0; this.clearTargets(); this.dirty = true; }
   // Offscreen passes can advance immediately; the surface is presented only inside Haiyue's frame loop.
   step() { this.setPlaying(false); this.active?.videos.forEach(source => source.step(1 / 60)); this.render(1 / 60, true); }
   status() { return { ready: Boolean(this.active) && !this.failed, frame: this.frame, time: this.time, fps: this.frameRate.value, msaaSamples:this.engine.msaaSamples, playing: this.playing, width: this.width, height: this.height, mode: this.mode, sound: { ready: !!this.active?.audio, audible: this.sound.armed, playing: this.sound.playing, continuous: true, bufferedUntil: this.sound.bufferedUntil, exportDuration: this.soundExportDuration, sampleRate: SOUND_RATE }, bufferFormat: this.bufferFormat, camera: { theta: this.camera.theta, phi: this.camera.phi, radius: this.camera.radius } }; }
   private texture(width: number, height: number, format: GPUTextureFormat, label: string, cube = false): Texture {
-    const texture = this.engine.device.createTexture({ label: `ShaderEditor.${label}`, size: [width, height, cube ? 6 : 1], format,
+    // Image contains display RGB. Render and present its raw bytes, but let the
+    // material's default sRGB view decode them before the scene encodes for display.
+    const display = format === 'rgba8unorm-srgb';
+    const texture = this.engine.device.createTexture({ label: `ShaderEditor.${label}`, size: [width, height, cube ? 6 : 1], format, viewFormats: display ? ['rgba8unorm'] : [],
       usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC });
-    return { texture, view: texture.createView({ dimension: cube ? 'cube' : '2d' }), width, height };
+    return { texture, view: texture.createView({ format: display ? 'rgba8unorm' : format, dimension: cube ? 'cube' : '2d' }), width, height };
   }
   private resize() {
     this.engine.resizeToDisplaySize();
@@ -306,7 +321,7 @@ export class ShaderRuntime {
     if (width === this.width && height === this.height && this.targets.size) return;
     this.releaseTargets(); this.width = width; this.height = height;
     for (const { pass } of this.active!.passes) {
-      const format = pass.id === 'image' ? 'rgba8unorm' : this.bufferFormat;
+      const format = pass.id === 'image' ? 'rgba8unorm-srgb' : this.bufferFormat;
       this.targets.set(pass.id, [this.texture(width, height, format, `${pass.id}.ping`), this.texture(width, height, format, `${pass.id}.pong`)]);
     }
     this.reset();
@@ -341,7 +356,11 @@ export class ShaderRuntime {
           ? this.targets.get(c.pass)![usesCurrentFrame(compiled.pass.id, c.pass) ? next : this.current]! : compiled.channelDimensions[index] === 'cube' ? this.fallbackCube : this.fallback);
         const data = new Float32Array(FRAME_FLOATS);
         data.set([this.width, this.height, 1, this.time, this.delta, this.frame, this.delta > 0 ? 1 / this.delta : 0, 44100]);
-        data.set(this.mouse, 8);
+        // Keep normalized input stable across preview resolution and layout changes.
+        data[8] = this.mouse[0]! * this.width;
+        data[9] = this.mouse[1]! * this.height;
+        data[10] = this.mouse[2]! * this.width;
+        data[11] = this.mouse[3]! * this.height;
         data.set(this.parametersData,36);
         const date = new Date();
         data.set([date.getFullYear(), date.getMonth() + 1, date.getDate(), date.getHours() * 3600 + date.getMinutes() * 60 + date.getSeconds() + date.getMilliseconds() / 1000], 12);
@@ -356,6 +375,8 @@ export class ShaderRuntime {
         pass.setPipeline(compiled.pipeline); pass.setBindGroup(0, compiled.group); pass.setBindGroup(1, this.emptyGroup); pass.setBindGroup(2, group); pass.draw(3); pass.end();this.profiler.endPass(compiled.pass.id);
       }
       this.profiler.resolveInto(encoder);device.queue.submit([encoder.finish()]);this.profiler.submitted(); this.current = next; this.frame++; if(this.playing && this.visible && !document.hidden && !step)this.frameRate.tick(performance.now()); this.dirty = this.keyboard.endFrame();
+      this.pressRendered = this.mouse[2]! > 0;
+      if (this.releaseAfterFrame) this.releaseMouse();
     }
     const output = (this.targets.get(this.viewed)??this.targets.get('image'))![this.current]!;
     if (this.mode === 'canvas') { if (!step) this.present(output); }
@@ -390,6 +411,12 @@ export class ShaderRuntime {
     if (!resources.length) return;
     void (this.gpu?.queue.onSubmittedWorkDone() ?? Promise.resolve()).catch(() => {}).then(() => resources.forEach(r => r.destroy()));
   }
+  private releaseMouse() {
+    this.releaseAfterFrame = false;
+    this.mouse[2] = -Math.abs(this.mouse[2]!);
+    this.mouse[3] = -Math.abs(this.mouse[3]!);
+    this.dirty = true;
+  }
   private bindPointer() {
     const options = { signal: this.lifecycle.signal };
     this.canvas.tabIndex = 0;
@@ -400,21 +427,69 @@ export class ShaderRuntime {
     }, options);
     window.addEventListener('keyup', event => { if (this.keyboard.up(keyboardCode(event))) this.dirty = true; }, options);
     this.canvas.addEventListener('blur', releaseKeys, options); window.addEventListener('blur', releaseKeys, options);
-    const move = (event: PointerEvent) => {
-      if (!this.pressed || event.pointerId !== this.pointer) return;
+    let pointer = -1, hold: number | undefined;
+    let pending: {x: number; y: number; uv: [number, number]} | undefined;
+    const hit = (event: PointerEvent): [number, number] | undefined => {
       const r = this.canvas.getBoundingClientRect();
-      this.mouse[0] = Math.max(0, Math.min(this.width, (event.clientX - r.left) / r.width * this.width));
-      this.mouse[1] = Math.max(0, Math.min(this.height, (r.bottom - event.clientY) / r.height * this.height));
-      if (this.mode === 'canvas') this.dirty = true;
+      if (!r.width || !r.height) return;
+      const x = (event.clientX - r.left) / r.width, y = (r.bottom - event.clientY) / r.height;
+      if (this.mode === 'scene') {
+        if (x < 0 || x > 1 || y < 0 || y > 1) return;
+        return sceneUV(this.mesh.geometry, this.camera, this.lens, this.engine.width / this.engine.height, x, y);
+      }
+      return [Math.max(0, Math.min(1, x)), Math.max(0, Math.min(1, y))];
     };
+    const press = ([x, y]: [number, number]) => {
+      pending = undefined;
+      this.mouse = [x, y, Math.max(1e-7, x), Math.max(1e-7, y)];
+      this.releaseAfterFrame = this.pressRendered = false;
+      this.dirty = true;
+    };
+    const finish = (cancel: boolean) => {
+      clearTimeout(hold);
+      if (this.orbit) this.orbit.enableRotate = true;
+      if (!cancel && pending) press(pending.uv);
+      if (this.mouse[2]! > 0) {
+        // Even a down/up pair between GPU frames must reach the shader once.
+        if (!cancel && !this.pressRendered) this.releaseAfterFrame = true;
+        else this.releaseMouse();
+      }
+      pointer = -1;
+      pending = undefined;
+    };
+    this.cancelPointer = () => finish(true);
+    window.addEventListener('blur', this.cancelPointer, options);
+    this.lifecycle.signal.addEventListener('abort', this.cancelPointer, {once: true});
     this.canvas.addEventListener('pointerdown', event => {
-      if (event.button !== 0) return;
+      if (pointer !== -1) { finish(true); return; }
+      if (event.button !== 0 || !event.isPrimary) return;
       this.canvas.focus({ preventScroll: true });
-      this.pressed = true; this.pointer = event.pointerId; this.canvas.setPointerCapture(event.pointerId); move(event);
-      this.mouse[2] = Math.max(0.0001, this.mouse[0]!); this.mouse[3] = Math.max(0.0001, this.mouse[1]!);
+      const uv = hit(event);
+      if (!uv) return;
+      pointer = event.pointerId;
+      this.canvas.setPointerCapture(pointer);
+      if (this.orbit) this.orbit.enableRotate = false;
+      if (!this.orbit || event.shiftKey) { press(uv); return; }
+      // A normal drag orbits without touching shader feedback. A steady press
+      // or Shift+drag instead owns the material until this pointer is released.
+      pending = {x: event.clientX, y: event.clientY, uv};
+      hold = window.setTimeout(() => { if (pending) press(pending.uv); }, 180);
     }, options);
-    this.canvas.addEventListener('pointermove', move, options);
-    const up = (event: PointerEvent) => { if (event.pointerId !== this.pointer) return; this.pressed = false; this.mouse[2] = -Math.abs(this.mouse[2]!); this.mouse[3] = -Math.abs(this.mouse[3]!); if (this.mode === 'canvas') this.dirty = true; };
+    this.canvas.addEventListener('pointermove', event => {
+      if (event.pointerId !== pointer) return;
+      if (pending) {
+        if (Math.hypot(event.clientX - pending.x, event.clientY - pending.y) > 4) finish(true);
+        return;
+      }
+      // Leaving the silhouette releases the shader but must not turn the rest
+      // of this same drag into an unexpected camera rotation.
+      if (this.mouse[2]! <= 0) return;
+      const uv = hit(event);
+      if (!uv) { this.releaseMouse(); return; }
+      [this.mouse[0], this.mouse[1]] = uv;
+      this.dirty = true;
+    }, options);
+    const up = (event: PointerEvent) => { if (event.pointerId === pointer) finish(event.type !== 'pointerup'); };
     this.canvas.addEventListener('pointerup', up, options); this.canvas.addEventListener('pointercancel', up, options); this.canvas.addEventListener('lostpointercapture', up, options);
     document.addEventListener('visibilitychange', () => { this.frameRate.reset();if (document.hidden) releaseKeys(); this.syncSound(); this.syncVideos(); if (document.hidden) this.engine.stop(); else if (this.visible && !this.failed) this.engine.run(); }, options);
   }

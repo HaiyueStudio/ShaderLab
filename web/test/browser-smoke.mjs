@@ -14,18 +14,11 @@ const report = await runEditorBrowserScenario({root, route:buildPath+'/index.htm
   scenario: async driver => {
     const {evaluate, click, waitFor, nextPaint, cdp, setFileInputFiles} = driver;
     const checks = [], el = id => `document.getElementById(${JSON.stringify(id)})`;
+    const saveState = () => evaluate('document.querySelector("#pass-tabs [aria-selected=true]").dataset.saveState');
     const shot = async name => { await nextPaint(); const response = await cdp.call('Page.captureScreenshot',{format:'png',captureBeyondViewport:false}); writeFileSync(resolve(output,name),Buffer.from(response.result.data,'base64')); };
     const api = (operation,params={}) => evaluate(`(async()=>{ const d=window.haiyueEditor.listDocuments().documents[0]; return await window.haiyueEditor.execute({apiVersion:'1',requestId:crypto.randomUUID(),operation:${JSON.stringify(operation)},documentId:d.identity.id,expectedRevision:d.revision,params:${JSON.stringify(params)}});})()`);
     const call = async (operation,params={}) => { const response=await api(operation,params); assert.equal(response.status,'completed',JSON.stringify(response)); return response.value; };
-    const savedProjects = () => evaluate(`new Promise((resolve,reject)=>{
-      const request=indexedDB.open('haiyue.shader-editor.v1',1);
-      request.onerror=()=>reject(request.error);
-      request.onsuccess=()=>{
-        const db=request.result,tx=db.transaction('projects','readonly'),items=tx.objectStore('projects').getAll();
-        tx.oncomplete=()=>{db.close();resolve(items.result);};
-        tx.onerror=()=>{db.close();reject(tx.error);};
-      };
-    })`);
+    const savedProjects = () => evaluate(`(async()=>{const {GalleryStore}=await import('/web/dist/storage.js');const store=new GalleryStore();try{return await store.list();}finally{await store.close();}})()`);
     const pixels = async () => {
       const result = await call('shader.image.read');
       const rgba = await evaluate(`(()=>{const bytes=haiyueEditor.readResource(${JSON.stringify(result.resourceId)}); const w=${result.width},h=${result.height};const at=(x,y)=>Array.from(bytes.slice((y*w+x)*4,(y*w+x)*4+4));const output={center:at(w>>1,h>>1),topLeft:at(w>>2,h>>2),bottomLeft:at(w>>2,(h*3)>>2),width:w,height:h};haiyueEditor.releaseResource(${JSON.stringify(result.resourceId)});return output;})()`);
@@ -60,7 +53,6 @@ const report = await runEditorBrowserScenario({root, route:buildPath+'/index.htm
     assert.equal(await evaluate('document.querySelectorAll(".channel-card").length'),4);
     await shot('editor.png'); checks.push('example opens, WGSL syntax highlighting and four channels');
     assert.deepEqual(await savedProjects(),[],'opening and rendering an example does not save it');
-    assert.equal(await evaluate(`${el('save-state')}.textContent`),'尚未保存');
     const draftId=await evaluate('shaderEditor.getProject().id');
     await click(el('back-gallery'));
     assert.equal(await evaluate('document.querySelectorAll("#saved-projects .shader-card").length'),0);
@@ -105,9 +97,9 @@ const report = await runEditorBrowserScenario({root, route:buildPath+'/index.htm
     assert.equal(await evaluate('shaderEditor.getProject().passes[4].code'),codeBeforeTyping+'\n// edited inside split pane','comment is appended without corrupting shader code');
     assert.equal(await evaluate('getComputedStyle(document.querySelector(".cm-scroller")).display'),'flex');
     const storedRatio = await splitRatio('workspace-split');
-    assert.equal(await evaluate('document.querySelectorAll("hy-select").length'),10);
+    assert.equal(await evaluate('document.querySelectorAll("#channels hy-select").length'),4);
     const optionColors = await evaluate(`(()=>{const s=${el('preview-scale')}.shadowRoot.querySelector('select'); return Array.from(s.options).map(o=>{const c=getComputedStyle(o);return {foreground:c.color,background:c.backgroundColor,scheme:getComputedStyle(s).colorScheme};});})()`);
-    assert.ok(optionColors.every(c=>c.scheme==='dark' && ((c.background==='rgb(28, 34, 44)' && c.foreground==='rgb(233, 237, 243)') || (c.background==='rgb(53, 71, 41)' && c.foreground==='rgb(216, 247, 183)'))),JSON.stringify(optionColors));
+    assert.ok(optionColors.every(c=>c.scheme==='dark' && ((c.background==='rgb(16, 25, 34)' && c.foreground==='rgb(227, 237, 245)') || (c.background==='rgb(21, 63, 60)' && c.foreground==='rgb(183, 255, 240)'))),JSON.stringify(optionColors));
     // macOS headless Chrome does not route CDP keys through the native select
     // popup (also reproduced with a plain HTML select). Exercise the native
     // control's input/change contract here; physical popup keyboard is a device gate.
@@ -128,10 +120,12 @@ const report = await runEditorBrowserScenario({root, route:buildPath+'/index.htm
     await selectScale('1');
     await waitFor(()=>evaluate('shaderEditor.getProject().preview.scale===1 && !document.getElementById("compile").disabled && shaderEditor.getStatus().frame>0'),'UI select restores full scale and renders');
     assert.ok(Math.abs((await pixels()).width-halfWidth*2)<=2);
+    await click(el('code-options'));
     await click(`${el('auto-run')}.shadowRoot.querySelector('label')`);
     await waitFor(()=>evaluate(`${el('auto-run')}.checked && !${el('compile')}.disabled`),'shared auto-run checkbox');
     await click(`${el('auto-run')}.shadowRoot.querySelector('label')`);
     assert.equal(await evaluate(`${el('auto-run')}.checked`),false);
+    for(const type of ['keyDown','keyUp'])await cdp.call('Input.dispatchKeyEvent',{type,key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
     await call('shader.pass.enable',{pass:'buffer-a',enabled:false});
     await click('document.querySelector("#pass-tabs [data-pass=buffer-a]")');
     await click(`${el('pass-enabled')}.shadowRoot.querySelector('label')`);
@@ -645,15 +639,15 @@ fn mainImage(p: vec2f) -> vec4f {
     const compiled=await call('shader.compile');assert.equal(compiled.compiled,true,JSON.stringify(compiled));await call('shader.playback.step');
     checks.push('Shadertoy GLSL translated and compiled as WGSL on real GPU');
     assert.deepEqual(await savedProjects(),[],'editing, uploads and repeated compilation do not save a draft');
-    await click(el('save-project'));await waitFor(()=>evaluate('document.getElementById("save-state").textContent.includes("已保存")'),'saved');
-    await click(el('export-project'));const exported=await waitFor(()=>readdirSync(downloads).find(f=>f.endsWith('.hyshader')),'project downloaded');
+    await click(el('save-project'));await waitFor(async()=>await saveState()==='saved','saved');
+    await click(el('quick-export'));await click(el('quick-export-project'));const exported=await waitFor(()=>readdirSync(downloads).find(f=>f.endsWith('.hyshader')),'project downloaded');
     const project=JSON.parse(readFileSync(resolve(downloads,exported),'utf8'));assert.equal(project.assets.length,1);assert.equal(project.passes[4].code,translated.code);
     await click(el('back-gallery'));await waitFor(()=>evaluate('document.querySelectorAll("#saved-projects .shader-card").length === 1'),'saved Gallery card');
     const firstSaved=await savedProjects();
     assert.equal(firstSaved.length,1);assert.equal(firstSaved[0].project.passes[4].code,translated.code);
     assert.match(firstSaved[0].thumbnail,/^data:image\/png;base64,/,'explicit save captures a thumbnail');
-    assert.deepEqual(await evaluate(`(()=>{const button=document.querySelector('#saved-projects .card-delete');return {icon:!!button.querySelector('svg'),text:button.textContent,label:button.getAttribute('aria-label'),title:button.title};})()`),
-      {icon:true,text:'',label:`删除 ${project.name}`,title:`删除 ${project.name}`});
+    assert.deepEqual(await evaluate(`(()=>{const button=document.querySelector('#saved-projects .card-more');return {expanded:button.ariaExpanded,label:button.ariaLabel,title:button.title};})()`),
+      {expanded:'false',label:`更多操作 · ${project.name}`,title:'更多操作'});
     await evaluate('document.querySelector("#saved-projects .shader-card").scrollIntoView({block:"center"})');
     await shot('manual-save-gallery.png');
     const origin = await evaluate('performance.timeOrigin');await cdp.call('Page.reload');
@@ -662,7 +656,7 @@ fn mainImage(p: vec2f) -> vec4f {
     await click('document.querySelector("#saved-projects .card-open")');await waitFor(()=>evaluate('shaderEditor.getStatus()?.ready'),'saved project restored');
     assert.equal(await evaluate('shaderEditor.getProject().assets.length'),1);assert.equal(await evaluate('shaderEditor.getProject().passes[4].code'),translated.code);
     assert.equal(await splitRatio('workspace-split'),storedRatio);
-    assert.equal(await evaluate(`${el('save-state')}.textContent`),'已保存到此浏览器');
+    assert.equal(await saveState(),'saved');
     const editedCode=translated.code+'\n// save only on explicit request';
     await call('shader.code.set',{pass:'image',code:editedCode});
     assert.equal((await call('shader.compile')).compiled,true);await call('shader.playback.step');
@@ -672,10 +666,10 @@ fn mainImage(p: vec2f) -> vec4f {
     assert.equal(await evaluate('shaderEditor.getProject().passes[4].code'),editedCode);
     await cdp.call('Input.dispatchKeyEvent',{type:'keyDown',key:'s',code:'KeyS',modifiers:isMac?4:2,windowsVirtualKeyCode:83});
     await cdp.call('Input.dispatchKeyEvent',{type:'keyUp',key:'s',code:'KeyS',modifiers:isMac?4:2,windowsVirtualKeyCode:83});
-    await waitFor(()=>evaluate(`${el('save-state')}.textContent==='已保存到此浏览器'`),'keyboard save');
+    await waitFor(async()=>await saveState()==='saved','keyboard save');
     const resaved=await savedProjects();assert.equal(resaved.length,1);assert.equal(resaved[0].project.passes[4].code,editedCode);
     await call('shader.code.set',{pass:'image',code:translated.code});
-    await click(el('save-project'));await waitFor(()=>evaluate(`${el('save-state')}.textContent==='已保存到此浏览器'`),'button updates saved project');
+    await click(el('save-project'));await waitFor(async()=>await saveState()==='saved','button updates saved project');
     assert.equal((await savedProjects()).length,1,'repeated saves update one card');
     checks.push('explicit Save captures project and preview; export includes image bytes; reload and reopen restore saved content; subsequent edits remain drafts until button or Ctrl+S saves without duplicates');
     await shot('final.png');
@@ -725,14 +719,16 @@ fn mainImage(p: vec2f) -> vec4f {
     await evaluate('window.__thumbnailTest.restore(); delete window.__thumbnailTest');
     await shot('gallery-after-editor-reload.png');
     checks.push('cold #editor load then Gallery produces the correct eight thumbnails; overlapping navigation shares one job; per-example failure is isolated, placeholders are explicit and retry reuses successful previews');
-    await evaluate('document.querySelector("#saved-projects .card-delete").scrollIntoView({block:"center"})');
+    const more='document.querySelector("#saved-projects .card-more")';
+    const remove='document.querySelector("#saved-projects [data-action=delete]")';
+    await evaluate(more+'.scrollIntoView({block:"center"})');
     let acceptDelete=false,deleteDialogs=0;
     const stopDialogs=cdp.on('Page.javascriptDialogOpening',()=>{deleteDialogs++;void cdp.call('Page.handleJavaScriptDialog',{accept:acceptDelete});});
     try {
-      await click('document.querySelector("#saved-projects .card-delete")');
+      await click(more);await click(remove);
       assert.equal((await savedProjects()).length,1,'cancel keeps the saved project');
       acceptDelete=true;
-      await click('document.querySelector("#saved-projects .card-delete")');
+      await click(more);await click(remove);
       await waitFor(()=>evaluate('document.querySelectorAll("#saved-projects .shader-card").length===0'),'trash button deletes project');
       assert.equal(deleteDialogs,2);
     } finally { stopDialogs(); }
@@ -743,7 +739,7 @@ fn mainImage(p: vec2f) -> vec4f {
     assert.notEqual(await evaluate('shaderEditor.getProject().id'),project.id);
     await click(el('back-gallery'));
     assert.deepEqual(await savedProjects(),[],'opening a new draft does not recreate a deleted project');
-    checks.push('trash icon has tooltip and accessible name; cancel keeps the project, confirm deletes it, and navigation cannot recreate it');
+    checks.push('more menu has an accessible name; cancelling deletion keeps the project, confirming deletes it, and navigation cannot recreate it');
     driver.assertNoBrowserErrors();
     return {schemaVersion:1,status:'passed',generatedAt:new Date().toISOString(),checks,browser:await evaluate('navigator.userAgent'),adapter:await evaluate('(async()=>{const a=await navigator.gpu.requestAdapter();const i=a.info;return {vendor:i.vendor,architecture:i.architecture,device:i.device,description:i.description,isFallbackAdapter:i.isFallbackAdapter};})()'),
       revision:(()=>{try{return execFileSync('git',['rev-parse','HEAD'],{cwd:root,encoding:'utf8'}).trim();}catch{return 'uncommitted-migration';}})(),dirty:Boolean(execFileSync('git',['status','--porcelain'],{cwd:root,encoding:'utf8'}).trim()),buildHash:JSON.parse(readFileSync(resolve(root,buildPath,'app-manifest.json'))).buildHash,

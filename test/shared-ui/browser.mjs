@@ -41,7 +41,7 @@ const report=await runEditorBrowserScenario({root,route:(process.env.SHADERLAB_T
   await click(node('/shader-toolbar/controls/play'));await waitFor(()=>evaluate('shaderEditor.getStatus().fps===0&&document.getElementById("fps-label").textContent==="0 FPS"'),'paused FPS');
   checks.push('visible Canvas/sphere/box/torus selector updates the project and renders all four modes; FPS rises while rendering and returns to zero when paused');
   await click(node('/shader-toolbar/controls/step'));assert.equal(await evaluate('shaderEditor.getApplicationState().playing'),false);
-  await click(node('/shader-toolbar/controls/reset'));await click(node('/shader-toolbar/controls/run'));
+  await click(node('/shader-toolbar/controls/reset'));await click('document.getElementById("compile")');
   await waitFor(()=>evaluate("shaderEditor.getApplicationState().compile.status==='ready'"),'run icon compiled');
   await click(node('/shader-toolbar/controls/play'));assert.equal(await evaluate('shaderEditor.getApplicationState().playing'),true);
   await waitFor(()=>evaluate('shaderEditor.getStatus().fps>0'),'FPS resumes');
@@ -53,17 +53,20 @@ const report=await runEditorBrowserScenario({root,route:(process.env.SHADERLAB_T
   // CDP inserts Unicode text but is not a physical IME acceptance claim.
   await cdp.call('Input.insertText',{text:'海月 G07 🌙'});
   const exported=resolve(out,'downloads','海月 G07 🌙.hyshader');rmSync(exported,{force:true});
-  await click(node('/shader-project/actions/export'));await waitFor(()=>existsSync(exported),'export project download');
+  await click('document.getElementById("quick-export")');await click('document.getElementById("quick-export-project")');await waitFor(()=>existsSync(exported),'export project download');
   const exportedProject=JSON.parse(readFileSync(exported,'utf8'));assert.equal(exportedProject.name,'海月 G07 🌙');assert.equal(exportedProject.passes.find(pass=>pass.id==='image').code,code);
   await click(node('/shader-project/actions/save'));
   await waitFor(()=>evaluate("shaderEditor.getApplicationState().save.status==='idle' && shaderEditor.getApplicationState().savedRevision===shaderEditor.getApplicationState().revision"),'save icon');
   const cleanAgain=await lamp();assert.equal(cleanAgain.state,'saved');assert.equal(cleanAgain.statusVisible,false);assert.match(cleanAgain.label,/已保存/);
   checks.push('active code tab changes green → red → green for edits and save; idle save text is hidden');
   await evaluate(`(()=>{const input=${node('/shader-project/name/field')}.shadowRoot.querySelector('input');input.focus();input.value+=' draft';input.dispatchEvent(new Event('input',{bubbles:true,composed:true}));})()`);
-  assert.equal((await lamp()).state,'modified','focused name draft updates the lamp without committing the project');
+  assert.equal((await lamp()).state,'modified','focused name changes update the lamp immediately');
+  assert.equal(await evaluate('shaderEditor.getProject().name'),'海月 G07 🌙 draft');
   await evaluate(`(()=>{const input=${node('/shader-project/name/field')}.shadowRoot.querySelector('input');input.value='海月 G07 🌙';input.dispatchEvent(new Event('input',{bubbles:true,composed:true}));})()`);
+  assert.equal((await lamp()).state,'modified','reverting a live rename still leaves a new document revision');
+  await evaluate('shaderEditor.save()');
   assert.equal((await lamp()).state,'saved');
-  const saved=await evaluate(`new Promise((resolve,reject)=>{const r=indexedDB.open('haiyue.shader-editor.v1',1);r.onerror=()=>reject(r.error);r.onsuccess=()=>{const db=r.result,tx=db.transaction('projects','readonly'),q=tx.objectStore('projects').getAll();tx.oncomplete=()=>{db.close();resolve(q.result);};};})`);
+  const saved=await evaluate(`(async()=>{const {GalleryStore}=await import('/web/dist/storage.js');const store=new GalleryStore();try{return await store.list();}finally{await store.close();}})()`);
   const persisted=saved.find(record=>record.project.id===fixture.id)?.project;assert.ok(persisted);assert.equal(persisted.name,'海月 G07 🌙');assert.equal(persisted.preview.scale,.75);assert.equal(persisted.passes.find(pass=>pass.id==='image').code,code);
   await evaluate(`shaderEditor.open(${JSON.stringify(persisted)})`);assert.deepEqual(await evaluate('shaderEditor.getProject()'),persisted);checks.push('save while name still focused, Unicode retained, persisted project reopens identically');
   await waitFor(()=>evaluate("shaderEditor.getApplicationState().compile.status==='ready' && shaderEditor.getStatus()?.frame>3"),'reopened preview settled');await nextPaint();
@@ -73,7 +76,7 @@ const report=await runEditorBrowserScenario({root,route:(process.env.SHADERLAB_T
   assert.deepEqual(cycles.after.parts.map(p=>[p.created,p.activeNodes,p.activeResources,p.activeListeners]),cycles.before.parts.map(p=>[p.created,p.activeNodes,p.activeResources,p.activeListeners]));
   checks.push('50 Gallery/editor suspend-resume cycles retain node/resource/listener counts (page disposal tested separately)');
   const stable=await evaluate('shaderEditor.getSharedUI()');assert.equal(stable.surfaceMounts,1);assert.equal(stable.editorMounts,1);
-  await click('document.getElementById("back-gallery")');assert.equal(await evaluate('location.hash'),'#gallery');await click('document.getElementById("nav-editor")');await waitFor(()=>evaluate('shaderEditor.getStatus().fps>0'),'return to editor');checks.push('right-side return button remains beside save and navigates back to Gallery');
+  await click('document.getElementById("back-gallery")');assert.equal(await evaluate('location.hash'),'#gallery');await click('document.getElementById("nav-editor")');await waitFor(()=>evaluate('shaderEditor.getStatus().fps>0'),'return to editor');checks.push('project strip return button navigates back to Gallery');
   const screenshot=await cdp.call('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});writeFileSync(resolve(out,'shared-editor.png'),Buffer.from(screenshot.result.data,'base64'));
   assert.deepEqual(driver.getBrowserErrors(),[]);
   return {checks,persisted,cycles,diagnostics:stable,browserErrors:driver.getBrowserErrors(),agent:await evaluate('navigator.userAgent')};

@@ -7,7 +7,7 @@ export function createCubeUploader(workspace: ShaderWorkspace, onBound: (pass:Re
   const dialog = document.createElement('dialog'); dialog.id = 'cubemap-dialog';
   dialog.setAttribute('aria-labelledby', 'cubemap-title');
   dialog.innerHTML = `<form id="cubemap-form">
-    <div class="dialog-heading"><h2 id="cubemap-title">上传立方体贴图</h2><button type="button" id="cubemap-cancel" aria-label="关闭立方体贴图上传">×</button></div>
+    <div class="dialog-heading"><h2 id="cubemap-title">上传立方体贴图</h2><button type="button" id="cubemap-cancel" aria-label="关闭立方体贴图上传"><hy-icon name="close" size="18" aria-hidden="true"></hy-icon></button></div>
     <p>分别选择六个面的图片。所有图片必须是尺寸相同的正方形；支持 PNG、JPEG、WebP。</p>
     <label class="cubemap-name">名称<input id="cubemap-name" required maxlength="160" value="环境贴图"></label>
     <div class="cubemap-faces"></div>

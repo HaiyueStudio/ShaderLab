@@ -1,3 +1,4 @@
+import { icon } from './icons.js';
 import {SHADER_LANGUAGES,LANGUAGE_LABELS,type ShaderLanguage as SupportedShaderLanguage} from './model.js';
 import {createSourceConverter} from './sourceConversion.js';
 import {normalizeExtendedSources} from './extendedSources.js';
@@ -8,6 +9,7 @@ import {decodeShare} from '../../shared/dist/domain/sharing.js';
 import {PracticePage} from './practicePage.js';
 import {createRecoveryUI} from './recovery.js';
 import { mountWebSharedEditor } from './platform/shared-editor.js';
+import {installWorkbench} from './workbench.js';
 import { preferences } from './preferences.js';
 import { initializeSettings } from './settings.js';
 import {loadWebExamples} from './exampleCatalog.js';
@@ -27,13 +29,14 @@ import { GalleryStore } from './storage.js';
 import { summarizeWork, type ArchivedWorkSummary } from '../../shared/dist/application/project-archive.js';
 import { captureThumbnail } from '../../shared/dist/application/project-thumbnail.js';
 import { examples } from './examples.js';
-import { createProject, codeOf, codeTabs, passOf, parseProject, PASS_IDS, PASS_LABELS, PREVIEW_SCALES, LIMITS, CUBE_FACES, CUBE_FACE_LABELS, channelTypes, type CodeId, type ShaderLanguage, type PassId, type PreviewMode, type PreviewMesh, type PreviewScale, type ShaderProject } from './model.js';
-import { BUILTIN_TEXTURES, builtinTexture, type BuiltinTextureId } from './builtinTextures.js';
+import { createGalleryPreview, previewProject } from './examplePreview.js';
+import { createProject, codeOf, codeTabs, passOf, parseProject, PASS_IDS, PASS_LABELS, PREVIEW_SCALES, LIMITS, channelTypes, type CodeId, type ShaderLanguage, type PassId, type PreviewMode, type PreviewMesh, type PreviewScale, type ShaderProject } from './model.js';
+import { BUILTIN_TEXTURES, type BuiltinTextureId } from './builtinTextures.js';
 import { TutorialPage } from './tutorialPage.js';
 import { findTutorial } from './tutorialContent.js';
 import { createCubeUploader } from './cubeUpload.js';
 import { createChannelPicker, type ChannelTarget } from './channelPicker.js';
-import { channelName } from '../../shared/dist/views/channel-catalog.js';
+import { ShaderChannelCard } from './channelCard.js';
 import { languageOf, sourceOf } from './sourceLanguage.js';
 import { projectTranslationOptions } from './glslProject.js';
 import { translateHlsl } from './hlsl.js';
@@ -68,6 +71,8 @@ const uploadCube = createCubeUploader(workspace, async(pass,index)=>{const sessi
 const tutorial = new TutorialPage(id => { setRoute('tutorial/' + id); $('tutorial-title').focus({ preventScroll: true }); $('tutorial-title').scrollIntoView({ block: 'start' }); }, project => { void run(() => open(project, true)); },id=>setRoute('practice/'+id));
 const practice=new PracticePage(id=>setRoute(id?'practice/'+id:'practice'),project=>{void run(async()=>{await open(project);await save();});},id=>setRoute('tutorial/'+id));
 const thumbnails = new Map<string, string>();
+const galleryPreview = createGalleryPreview();
+window.addEventListener('pagehide', galleryPreview.dispose, {once: true});
 const thumbnailFailures = new Set<string>();
 let exampleThumbnailJob: Promise<void> | undefined;
 let saved: ArchivedWorkSummary[] = [], opened = false, route = 'gallery', disposed = false;
@@ -154,7 +159,7 @@ function clearReadOnly(){readOnlyPayload='';document.body.classList.remove('read
 function playerLayout(){for(const id of ['workspace-split','preview-split']){const split=$(id);viewerSplits.set(split,Object.fromEntries(['ratio','min-second','bar-size'].map(key=>[key,split.getAttribute(key)])));split.setAttribute('min-second','0');split.setAttribute('bar-size','0');split.setAttribute('ratio','1');}const field=document.querySelector('[data-hy-key="/shader-project/name/field"]') as HTMLElement&{readOnly:boolean};if(field)field.readOnly=true;}
 const library=installLibraryFilters(()=>{savedGalleryState=undefined;renderGallery();});
 const creationTools=installCreationTools({app,library:store.creations,selection:()=>{const r=editor.view.state.selection.main;return editor.view.state.sliceDoc(r.from,r.to);},runtime:()=>workspace.runtime,compile,flush:()=>sharedUI?.controller.flushEdits(),changed:()=>{queueDraft();sync();},download,open:project=>open(project)});
-const productTools=installProductTools({app,runtime:()=>workspace.runtime,compile,flush:()=>sharedUI?.controller.flushEdits(),changed:()=>{queueDraft();sync();},download,open:project=>open(project),creations:()=>creationTools.show(),engineExport:()=>creationTools.engineExport()});
+const productTools=installProductTools({app,runtime:()=>workspace.runtime,compile,flush:()=>sharedUI?.controller.flushEdits(),changed:()=>{queueDraft();sync();},download,open:project=>open(project),creations:()=>creationTools.show(),engineExport:()=>creationTools.engineExport(),hyaExport:()=>creationTools.engineExport(true)});
 async function showReadOnly(payload:string){const project=decodeShare(payload);clearReadOnly();await open(project);readOnlyPayload=payload;document.body.classList.add('readonly-player');playerLayout();setRoute('editor');history.replaceState(null,'','#view/'+payload);const previous=document.getElementById('viewer-copy');previous?.remove();const copy=button('复制并创作',async()=>{clearReadOnly();await open(project,true);app.markModified();});copy.id='viewer-copy';document.querySelector('.project-bar')!.append(copy);}
 function basename() { return workspace.document.state.name.replace(/[<>:"/\\|?*\x00-\x1f]/g, '-').trim() || 'shader'; }
 function exportProject() { download(JSON.stringify(workspace.document.serialize(), null, 2), `${basename()}.hyshader`, 'application/json'); }
@@ -166,6 +171,11 @@ function setRoute(next: string) {
   const backLabel = editorReturnRoute.startsWith('practice') ? t('返回练习场') : editorReturnRoute.startsWith('tutorial/') ? t('返回教程 · {name}',{name:findTutorial(editorReturnRoute.slice(9)).title}) : '返回 Gallery';
   $('back-gallery').setAttribute('aria-label', t(backLabel)); $('back-gallery').title = t(backLabel);
   route = next.startsWith('tutorial') ? 'tutorial' : next.startsWith('practice') ? 'practice' : next;
+  document.body.dataset.route = route;
+  if (route !== 'gallery') {
+    galleryPreview.suspend();
+    $('saved-projects').querySelector<HTMLElement>('.card-menu:popover-open')?.hidePopover();
+  }
   app.dispatch({ type: 'route.select', route: route === 'editor' ? 'editor' : 'gallery' });
   $('gallery').hidden = route !== 'gallery'; $('workspace').hidden = route !== 'editor'; $('tutorial').hidden = route !== 'tutorial'; $('practice').hidden=route!=='practice';practice.setVisible(route==='practice');
   sharedUI?.setVisible(route === 'editor');
@@ -191,7 +201,7 @@ async function ensureRuntime() {
       if ($('fps-label').textContent !== fpsText) $('fps-label').textContent = fpsText;
       $('time-label').textContent = `${state.time.toFixed(2)} s`;
       $('resolution-label').textContent = `${state.width} × ${state.height}`;
-      if (!sharedUI) { $('play-pause').textContent = state.playing ? 'Ⅱ' : '▶'; $('play-pause').setAttribute('aria-label', t(state.playing ? '暂停' : '播放')); }
+      if (!sharedUI) { const glyph = $('play-pause').querySelector('hy-icon')!; const name = state.playing ? 'pause' : 'play'; if (glyph.getAttribute('name') !== name) glyph.setAttribute('name', name); $('play-pause').setAttribute('aria-label', t(state.playing ? '暂停' : '播放')); }
       $('gpu-overlay').hidden = true;
       $('sound-toggle').textContent = t(state.sound.audible ? '静音' : '开启声音');
       $('sound-toggle').setAttribute('aria-pressed', String(state.sound.audible));
@@ -224,13 +234,19 @@ async function showGenerated(pass: CodeId, line = 1) {
   const target = generatedPreview.view.state.doc.line(Math.max(1, Math.min(line, generatedPreview.view.state.doc.lines)));
   generatedPreview.view.dispatch({ selection: { anchor: target.from }, scrollIntoView: true }); generatedPreview.view.focus();
 }
+function compileStatus(name: 'success' | 'edit' | 'error', message: string) {
+  const label = $('compile-state'), text = t(message);
+  if (label.textContent !== text || label.firstElementChild?.getAttribute('name') !== name) label.replaceChildren(icon(name, 13), text);
+}
 function renderDiagnostics() {
   const diagnostics = workspace.diagnostics, list = $('diagnostics'); list.replaceChildren();
   $('diagnostics-count').textContent = t('{errors} 个错误 · {warnings} 个警告',{errors:diagnostics.filter(d=>d.severity==='error').length,warnings:diagnostics.filter(d=>d.severity==='warning').length});
-  if (!diagnostics.length) { const p = document.createElement('p'); p.className = 'diagnostics-empty'; p.textContent = t(workspace.compiledRevision ? '✓ 编译成功 · Haiyue WebGPU' : '点击运行，查看你的 Shader。'); list.append(p); }
+  if (!diagnostics.length) { const p = document.createElement('p'); p.className = 'diagnostics-empty'; p.textContent = t(workspace.compiledRevision ? '编译成功 · Haiyue WebGPU' : '点击运行，查看你的 Shader。'); if (workspace.compiledRevision) p.prepend(icon('check', 14)); list.append(p); }
   for (const diagnostic of diagnostics) list.append(button(`${PASS_LABELS[diagnostic.pass]}:${diagnostic.line}:${diagnostic.column} · ${(diagnostic.language ?? 'wgsl').toUpperCase()}  ${diagnostic.message}`, () => { if (languageOf(workspace.document.state, diagnostic.pass) !== 'wgsl' && diagnostic.language !== languageOf(workspace.document.state, diagnostic.pass)) showGenerated(diagnostic.pass, diagnostic.line); else { selectPass(diagnostic.pass); editor.focusLine(diagnostic.line); } }, `diagnostic ${diagnostic.severity}`));
   editor.diagnostics(diagnostics);
-  $('compile-state').textContent = t(diagnostics.some(d => d.severity === 'error') ? '编译失败 · 保留上次预览' : workspace.compiledRevision === workspace.document.revision ? '● 已编译' : '● 代码已修改');
+  if (diagnostics.some(d => d.severity === 'error')) compileStatus('error', '编译失败 · 保留上次预览');
+  else if (workspace.compiledRevision === workspace.document.revision) compileStatus('success', '已编译');
+  else compileStatus('edit', '代码已修改');
 }
 function selectPass(pass: CodeId) { app.dispatch({ type: 'pass.select', pass }); editor.show(pass, sourceOf(workspace.document.state, pass), languageOf(workspace.document.state, pass)); controlSignature = ''; sync(); renderDiagnostics(); }
 let sharedHostState: { signature:string; source:string } | undefined;
@@ -247,7 +263,7 @@ function sync() {
     const hostSignature=JSON.stringify([signature,p.preview.mode,p.preview.mesh,p.sound.duration,p.sound.volume]);
     const same=sharedHostState?.signature===hostSignature&&sharedHostState.source===source&&controlSignature===signature;
     sharedHostState={signature:hostSignature,source};
-    if(same){if(workspace.compiledRevision!==workspace.document.revision){const label=$('compile-state'),text=t('● 代码已修改 · Ctrl / ⌘ + Enter 运行');if(label.textContent!==text)label.textContent=text;}return;}
+    if (same) { if (workspace.compiledRevision !== workspace.document.revision) compileStatus('edit', '代码已修改 · Ctrl / ⌘ + Enter 运行'); return; }
   }
   $<HYSelect>('code-language').value = language;
   $('view-wgsl').hidden = language === 'wgsl';
@@ -285,7 +301,7 @@ function sync() {
     $('channel-pass-label').textContent = PASS_LABELS[app.state.activePass].toUpperCase();
     $('channel-kinds').textContent = t(app.state.activePass === 'sound' ? '静态图片 / 内置纹理 / Cubemap' : '图片 / 视频 / 键盘 / Buffer'); renderChannels();
   }
-  if (workspace.compiledRevision !== workspace.document.revision) $('compile-state').textContent = t('● 代码已修改 · Ctrl / ⌘ + Enter 运行');
+  if (workspace.compiledRevision !== workspace.document.revision) compileStatus('edit', '代码已修改 · Ctrl / ⌘ + Enter 运行');
 }
 function renderChannels() {
   const p = workspace.document.state, container = $('channels'); container.replaceChildren();
@@ -296,56 +312,38 @@ function renderChannels() {
   }
   const targetPass = app.state.activePass, pass = passOf(p as ShaderProject, targetPass);
   pass.channels.forEach((channel, index) => {
-    const card = document.createElement('div'); card.className = 'channel-card'; card.dataset.channel = String(index);card.dataset.pass=targetPass;
-    const top = document.createElement('div'); top.className = 'channel-top'; const label = document.createElement('span'); label.textContent = `iChannel${index}`;
-    const clear = button('×', async () => { workspace.setChannel(targetPass, index, { kind: 'none' }); await compile(); }); clear.setAttribute('aria-label', t('清空 iChannel{index}',{index})); top.append(label, clear);
-    const body = document.createElement('div'); body.className = 'channel-body';
-    if (channel.kind === 'image' || channel.kind === 'cubemap') {
-      const asset = p.assets.find(a => a.id === channel.assetId)!;
-      if (asset.kind === 'cubemap') {
-        body.classList.add('cubemap-preview');
-        for (const face of CUBE_FACES) {
-          const tile = document.createElement('span'), img = new Image(), label = document.createElement('small');
-          img.src = asset.faces[face]; img.alt = asset.name + ' ' + CUBE_FACE_LABELS[face]; label.textContent = CUBE_FACE_LABELS[face].split(' ')[0]!;
-          tile.append(img, label); body.append(tile);
-        }
-      } else { const img = new Image(); img.src = asset.dataUrl; img.alt = asset.name; body.append(img); }
-    }
-    else if (channel.kind === 'builtin') {
-      const asset = builtinTexture(channel.texture), img = new Image(); img.src = asset.url; img.alt = asset.name; body.append(img);
-    }
-    else if (channel.kind === 'keyboard') { body.textContent = '⌨'; body.title = '点击预览后按键 · 256 × 3'; }
-    else if (channel.kind === 'video') { body.textContent = '▶'; body.title = p.assets.find(a => a.id === channel.assetId)?.name ?? '视频'; }
-    else if (channel.kind === 'camera') { body.textContent = '◉'; body.title = channel.facing === 'user' ? '前置相机 · 实时视频' : '后置相机 · 实时视频'; }
-    else if (channel.kind === 'buffer') {
-      const canvas = document.createElement('canvas'); canvas.className = 'buffer-preview'; canvas.width = 160; canvas.height = 90;
-      canvas.dataset.buffer = channel.pass; canvas.dataset.previewState = 'waiting';
-      canvas.setAttribute('role', 'img'); canvas.setAttribute('aria-label', `${PASS_LABELS[channel.pass]} 渲染预览`);
-      body.title = `${PASS_LABELS[channel.pass]} · 最新渲染画面`;
-      const state = document.createElement('span'); state.className = 'buffer-preview-state'; state.textContent = t('等待渲染');
-      const badge = document.createElement('span'); badge.className = 'buffer-preview-badge'; badge.textContent = channel.pass.at(-1)!.toUpperCase();
-      body.append(canvas, state, badge); bufferPreviews.push({ canvas, pass: channel.pass });
-    }
-    else body.textContent = '+';
+    const card = new ShaderChannelCard();
+    card.configure({
+      project: p, pass: targetPass, index, channel,
+      choose: () => { void run(() => channelPicker.open(targetPass, index)); },
+      clear: () => { void run(async () => { workspace.setChannel(targetPass, index, { kind: 'none' }); await compile(); }); },
+    });
+    if (card.bufferPreview) bufferPreviews.push(card.bufferPreview);
     if (!sharedUI) {
-    const select = document.createElement('hy-select') as HYSelect; select.setAttribute('aria-label', `iChannel${index} 来源`);
-    select.options = [{ value: 'none', label: '无纹理' }, ...(targetPass === 'sound' ? [] : [{ value: 'keyboard', label: '⌨ 键盘 · 256 × 3' }, { value: 'camera:environment', label: '◉ 后置相机 · 实时视频' }, { value: 'camera:user', label: '◉ 前置相机 · 实时视频' }]),
-      ...BUILTIN_TEXTURES.map(asset => ({ value: 'builtin:' + asset.id, label: '内置 · ' + asset.name })),
-      ...PASS_IDS.filter(id => id !== 'image' && targetPass !== 'sound').map(id => ({ value: id, label: `${PASS_LABELS[id]}${id === app.state.activePass ? ' ↺' : ''}` })),
-      ...p.assets.filter(asset => targetPass !== 'sound' || asset.kind !== 'video').map(asset => ({ value: `${asset.kind ?? 'image'}:${asset.id}`, label: `${asset.kind === 'cubemap' ? 'Cubemap · ' : asset.kind === 'video' ? '视频 · ' : ''}${asset.name}` }))];
-    select.value = channel.kind === 'camera' ? 'camera:' + channel.facing : channel.kind === 'buffer' ? channel.pass : (channel.kind === 'image' || channel.kind === 'cubemap' || channel.kind === 'video') ? `${channel.kind}:${channel.assetId}` : channel.kind === 'builtin' ? 'builtin:' + channel.texture : channel.kind;
-    select.addEventListener('value-change', () => { void run(async () => {
-      const value = select.value; workspace.setChannel(targetPass, index, value === 'none' ? { kind: 'none' } : value.startsWith('camera:') ? { kind: 'camera', facing: value === 'camera:user' ? 'user' : 'environment' } : value === 'keyboard' ? { kind: 'keyboard' } : value.startsWith('builtin:') ? { kind: 'builtin', texture: value.slice(8) as BuiltinTextureId } : value.startsWith('video:') ? { kind: 'video', assetId: value.slice(6) } : value.startsWith('image:') ? { kind: 'image', assetId: value.slice(6) } : value.startsWith('cubemap:') ? { kind: 'cubemap', assetId: value.slice(8) } : { kind: 'buffer', pass: value as Exclude<PassId, 'image'> }); await compile();
-    }); });
-    const upload = button('↑ 上传图片', () => { beginChannelUpload({pass:targetPass,index,session:app.state.session},'image'); }, 'upload-channel');
-    const cube = button('↑ 上传立方体贴图', () => uploadCube(targetPass, index), 'upload-cubemap');
-    const video = button('↑ 上传视频', () => { beginChannelUpload({pass:targetPass,index,session:app.state.session},'video'); }, 'upload-video');
-    video.hidden = targetPass === 'sound';
-    card.append(top, body, select, upload, video, cube);
-    } else {
-      const choose=button((['image','video','cubemap'].includes(channel.kind)?channelName(p,channel):t(channelName(p,channel)))+'  ›',()=>channelPicker.open(targetPass,index),'choose-channel');choose.setAttribute('aria-label',t('选择 iChannel{index} 素材',{index}));
-      const previewButton=button('',()=>channelPicker.open(targetPass,index),'channel-preview-target');previewButton.setAttribute('aria-label',t('预览并选择 iChannel{index} 素材',{index}));body.append(previewButton);card.append(top,body,choose);
-    } container.append(card);
+      const select = document.createElement('hy-select') as HYSelect; select.setAttribute('aria-label', `iChannel${index} 来源`);
+      select.options = [{ value: 'none', label: '无纹理' }, ...(targetPass === 'sound' ? [] : [{ value: 'keyboard', label: '键盘 · 256 × 3' }, { value: 'camera:environment', label: '后置相机 · 实时视频' }, { value: 'camera:user', label: '前置相机 · 实时视频' }]),
+        ...BUILTIN_TEXTURES.map(asset => ({ value: 'builtin:' + asset.id, label: '内置 · ' + asset.name })),
+        ...PASS_IDS.filter(id => id !== 'image' && targetPass !== 'sound').map(id => ({ value: id, label: `${PASS_LABELS[id]}${id === app.state.activePass ? ' · ' + t('上一帧') : ''}` })),
+        ...p.assets.filter(asset => targetPass !== 'sound' || asset.kind !== 'video').map(asset => ({ value: `${asset.kind ?? 'image'}:${asset.id}`, label: `${asset.kind === 'cubemap' ? 'Cubemap · ' : asset.kind === 'video' ? '视频 · ' : ''}${asset.name}` }))];
+      select.value = channel.kind === 'camera' ? 'camera:' + channel.facing : channel.kind === 'buffer' ? channel.pass : (channel.kind === 'image' || channel.kind === 'cubemap' || channel.kind === 'video') ? `${channel.kind}:${channel.assetId}` : channel.kind === 'builtin' ? 'builtin:' + channel.texture : channel.kind;
+      select.addEventListener('value-change', () => { void run(async () => {
+        const value = select.value; workspace.setChannel(targetPass, index, value === 'none' ? { kind: 'none' } : value.startsWith('camera:') ? { kind: 'camera', facing: value === 'camera:user' ? 'user' : 'environment' } : value === 'keyboard' ? { kind: 'keyboard' } : value.startsWith('builtin:') ? { kind: 'builtin', texture: value.slice(8) as BuiltinTextureId } : value.startsWith('video:') ? { kind: 'video', assetId: value.slice(6) } : value.startsWith('image:') ? { kind: 'image', assetId: value.slice(6) } : value.startsWith('cubemap:') ? { kind: 'cubemap', assetId: value.slice(8) } : { kind: 'buffer', pass: value as Exclude<PassId, 'image'> }); await compile();
+      }); });
+      const upload = button('上传图片', () => { beginChannelUpload({pass:targetPass,index,session:app.state.session},'image'); }, 'upload-channel');
+      const cube = button('上传立方体贴图', () => uploadCube(targetPass, index), 'upload-cubemap');
+      const video = button('上传视频', () => { beginChannelUpload({pass:targetPass,index,session:app.state.session},'video'); }, 'upload-video');
+      const tools = document.createElement('div');
+      tools.className = 'legacy-channel-tools';
+      for (const [entry, name] of [[upload, 'image'], [video, 'play'], [cube, 'upload']] as const) {
+        entry.title = entry.textContent!;
+        entry.setAttribute('aria-label', entry.title);
+        entry.replaceChildren(icon(name, 14));
+      }
+      video.hidden = targetPass === 'sound';
+      tools.append(select, upload, video, cube);
+      card.append(tools);
+    }
+    container.append(card);
   });
   updateBufferPreviews();
 }
@@ -420,19 +418,73 @@ async function save() {
   catch (error) { throw new Error(`本地保存失败：${String(error)}。请导出工程以保留作品。`); }
 }
 async function open(project: ShaderProject, fork = false) {if(opened&&workspace.document.dirty)await app.saveDraft();workspace.open(project, fork); await openPromise; }
-function card(project: ShaderProject | ArchivedWorkSummary['project'], image: string, category: string, click: () => Promise<void>, index = '', placeholder = '暂无预览', summary?: ArchivedWorkSummary) {
+function card(project: Pick<ShaderProject, 'id' | 'name'>, category: string, click: () => Promise<void>) {
   const article = document.createElement('article'); article.className = 'shader-card';
   const open = button('', click, 'card-open'); open.setAttribute('aria-label', `打开 ${project.name}`); open.dataset.project = project.id;
   const art = document.createElement('div'); art.className = 'card-art';
-  if (image) { const img = new Image(); img.src = image; img.alt = `${project.name} Shader 预览`; art.append(img); }
-  else { const state = document.createElement('span'); state.className = 'thumbnail-placeholder'; state.textContent = t(placeholder); art.append(state); }
-  if (category) { const badge = document.createElement('span'); badge.className = 'card-tag'; badge.textContent = t(category); art.append(badge); }
-  if (index) { const number = document.createElement('span'); number.className = 'card-index'; number.textContent = index; art.append(number); }
+  const badge = document.createElement('span'); badge.className = 'card-tag'; badge.textContent = category; art.append(badge);
   const info = document.createElement('div'); info.className = 'card-info'; const title = document.createElement('h3'); title.textContent = project.name;
-  const meta = document.createElement('p'); const type = document.createElement('span');
-  const display = summary ?? ('passes' in project ? summarizeWork(project,'') : undefined);
-  if (display) type.textContent = `${display.passCount} PASS · ${LANGUAGE_LABELS[display.imageLanguage]}`;
-  const arrow = document.createElement('span'); arrow.textContent = t('打开 ↗'); meta.append(type, arrow); info.append(title, meta); open.append(art, info); article.append(open); return article;
+  info.append(title); open.append(art, info); article.append(open);
+  return {article, open, art};
+}
+function updatePoster(art: HTMLElement, image: string | undefined, placeholder: string) {
+  if (image) {
+    if (art.querySelector('img')) return;
+    const img = new Image(); img.alt = ''; img.src = image;
+    art.querySelector('.thumbnail-placeholder')?.remove();
+    art.prepend(img);
+  } else {
+    let state = art.querySelector<HTMLElement>('.thumbnail-placeholder');
+    if (!state) { state = document.createElement('span'); state.className = 'thumbnail-placeholder'; art.prepend(state); }
+    state.textContent = t(placeholder);
+  }
+}
+function savedCard(item: ArchivedWorkSummary) {
+  const {project, thumbnail, imageLanguage} = item;
+  const category = project.library?.tags[0] || project.library?.folder || LANGUAGE_LABELS[imageLanguage];
+  const {article, open, art} = card(project, category, () => recovery.openWork(project.id));
+  const load = async () => {
+    const work = await store.loadWork(project.id);
+    if (!work) throw Error(t('作品不存在。'));
+    return work.project;
+  };
+  updatePoster(art, thumbnail, '暂无预览');
+  galleryPreview.attach(open, art, load);
+  libraryCardActions(article, project, {
+    load,
+    onOpen: galleryPreview.suspend,
+    save: async copy => {
+      await store.save(copy, copy.id === project.id ? undefined : thumbnail);
+      await refreshSavedWorks();
+    },
+    contribute: work => showExampleContribution(work, download),
+    remove: async () => {
+      if (!confirm(t('将“{name}”移到回收站？之后可以恢复。', {name: project.name}))) return;
+      if (workspace.document.state.id === project.id) {
+        opened = false;
+        if (autoTimer) clearTimeout(autoTimer);
+        refreshSaveState();
+      }
+      await app.whenWritesSettled();
+      await store.delete(project.id);
+      saved = saved.filter(p => p.project.id !== project.id);
+      renderGallery();
+    },
+  });
+  return article;
+}
+function exampleCard(project: ShaderProject, category: string, key: string) {
+  const entry = card(project, category, () => open(project, true));
+  entry.article.classList.add('example-card');
+  entry.art.dataset.poster = key;
+  galleryPreview.attach(entry.open, entry.art, project);
+  return entry;
+}
+function refreshPosters() {
+  for (const art of document.querySelectorAll<HTMLElement>('.example-card [data-poster]')) {
+    const key = art.dataset.poster!;
+    updatePoster(art, thumbnails.get(key), thumbnailFailures.has(key) ? '预览暂不可用' : '正在生成预览…');
+  }
 }
 function renderPublishedExamples() {
   const section = $('published-examples'), status = $('published-examples-status');
@@ -443,20 +495,18 @@ function renderPublishedExamples() {
   $('retry-published-examples').hidden = !publishedExamplesFailed || publishedExamplesLoading;
   status.hidden = !publishedExamplesFailed;
   status.textContent = t(publishedExamplesLoading ? '正在加载仓库示例…' : '仓库示例暂时无法加载。');
-  $('published-example-cards').replaceChildren(...publishedExamples.map(item => {
-    const entry = card(item.project, '', '官方示例', () => open(item.project, true), '', '打开示例副本');
-    entry.dataset.example = item.id;
-    const info=entry.querySelector('.card-info')!;
-    const attribution=document.createElement('p');
-    attribution.className='example-attribution';
-    const author=document.createElement('span');
-    author.textContent=t('作者 · {name}',{name:item.author ?? t('未署名')});
-    const date=document.createElement('time');
-    date.dateTime=exampleUpdatedAt(item);date.textContent=t('更新于 {date}',{date:date.dateTime});
-    attribution.append(author,date);info.insertBefore(attribution,info.lastElementChild);
-    if(item.category){const category=document.createElement('span');category.className='example-category';category.textContent=item.category;info.append(category);}
-    return entry;
+  const grid = $('published-example-cards');
+  galleryPreview.suspendWithin(grid);
+  grid.replaceChildren(...publishedExamples.map(item => {
+    const entry = exampleCard(item.project, item.category || t('官方示例'), 'published:' + item.id);
+    entry.article.dataset.example = item.id;
+    entry.open.setAttribute('aria-description', [
+      t('作者 · {name}', {name: item.author ?? t('未署名')}),
+      t('更新于 {date}', {date: exampleUpdatedAt(item)}),
+    ].join(' · '));
+    return entry.article;
   }));
+  refreshPosters();
 }
 async function refreshPublishedExamples() {
   if (publishedExamplesLoading) return;
@@ -470,13 +520,25 @@ async function refreshPublishedExamples() {
   } finally {
     publishedExamplesLoading = false;
     if (!disposed) renderPublishedExamples();
+    if (!disposed && route === 'gallery' && publishedExamples.length) {
+      await exampleThumbnailJob;
+      if (route === 'gallery') void generateExampleThumbnails(false);
+    }
   }
 }
 function renderGallery() {
   const previewMessage = (id: string) => thumbnailFailures.has(id) ? '预览暂不可用' : '正在生成预览…';
-  $('examples').replaceChildren(...samples.map(sample => card(sample.project, thumbnails.get(sample.id) ?? '', sample.category, () => open(sample.project, true), sample.label, previewMessage(sample.id))));
+  // Updating a poster must not detach a hovered, focused or pressed button.
+  const grid = $('examples');
+  if (!grid.childElementCount) grid.append(...samples.map(sample => exampleCard(sample.project, sample.category, sample.id).article));
+  refreshPosters();
   $('examples').setAttribute('aria-busy', String(Boolean(exampleThumbnailJob)));
   $('retry-example-previews').hidden = !thumbnailFailures.size || Boolean(exampleThumbnailJob);
+  const hero = $<HTMLImageElement>('hero-thumbnail'), featured = thumbnails.get('aurora');
+  if (featured && hero.getAttribute('src') !== featured) hero.src = featured;
+  hero.hidden = !featured;
+  $('hero-preview-state').hidden = Boolean(featured);
+  $('hero-preview-state').textContent = t(previewMessage('aurora'));
   const query = $<HTMLInputElement>('gallery-search').value.toLowerCase();
   $('project-count').textContent = String(saved.length);
   // Thumbnail completion must not replace a saved card between pointer-down
@@ -486,22 +548,11 @@ function renderGallery() {
   if(savedGalleryState?.items===saved&&savedGalleryState.query===query&&savedGalleryState.locale===locale&&savedGalleryState.filter===filter)return;
   savedGalleryState={items:saved,query,locale,filter};
   const items = library.select(saved,{...library.filter,query});
-  $('saved-projects').replaceChildren(...items.map(item => {
-    const element = card(item.project, item.thumbnail, 'LOCAL PROJECT', ()=>recovery.openWork(item.project.id), '', '暂无预览', item);
-    libraryCardActions(element,item.project,async()=>{const work=await store.loadWork(item.project.id);if(!work)throw Error(t('作品不存在。'));return work.project;},
-      async project=>{await store.save(project,project.id===item.project.id?undefined:item.thumbnail);await refreshSavedWorks();},
-      project=>showExampleContribution(project,download));
-    const remove = button('', async () => {
-      if (!confirm(`将「${item.project.name}」移到回收站？之后可以恢复。`)) return;
-      if (workspace.document.state.id === item.project.id) { opened = false; if (autoTimer) clearTimeout(autoTimer); refreshSaveState(); }
-      await app.whenWritesSettled(); await store.delete(item.project.id); saved = saved.filter(p => p.project.id !== item.project.id); renderGallery();
-    }, 'card-delete');
-    remove.innerHTML = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3 6h18M9 6V4h6v2M5 6l1 14h12l1-14M10 10v6M14 10v6"/></svg>';
-    remove.setAttribute('aria-label', `删除 ${item.project.name}`); remove.title = `删除 ${item.project.name}`; element.append(remove); return element;
-  }));
+  const savedGrid = $('saved-projects');
+  galleryPreview.suspendWithin(savedGrid);
+  savedGrid.querySelector<HTMLElement>('.card-menu:popover-open')?.hidePopover();
+  savedGrid.replaceChildren(...items.map(savedCard));
   $('empty-gallery').hidden = items.length !== 0;
-  if (thumbnails.has('aurora')) { $<HTMLImageElement>('hero-thumbnail').src = thumbnails.get('aurora')!; $('hero-thumbnail').hidden = false; }
-  $('hero-preview-state').hidden = thumbnails.has('aurora'); $('hero-preview-state').textContent = previewMessage('aurora');
 }
 function imageDataUrl(result: { width: number; height: number; pixels: Uint8Array }, maxWidth = 480) {
   const canvas = document.createElement('canvas'); canvas.width = result.width; canvas.height = result.height;
@@ -509,11 +560,15 @@ function imageDataUrl(result: { width: number; height: number; pixels: Uint8Arra
   const output = document.createElement('canvas'); output.width = Math.min(maxWidth, result.width); output.height = Math.max(1, Math.round(output.width * result.height / result.width));
   output.getContext('2d')!.drawImage(canvas, 0, 0, output.width, output.height); return output.toDataURL('image/png');
 }
-function generateExampleThumbnails(): Promise<void> {
+function generateExampleThumbnails(retryFailures = true): Promise<void> {
   // Gallery can first appear after loading #editor. Keep one batch across route
   // changes, retain successful previews, and retry only missing examples.
   if (exampleThumbnailJob) return exampleThumbnailJob;
-  const missing = samples.filter(sample => !thumbnails.has(sample.id));
+  const candidates = [
+    ...samples.map(sample => ({id: sample.id, project: sample.previewProject ?? sample.project})),
+    ...publishedExamples.map(item => ({id: 'published:' + item.id, project: item.project})),
+  ];
+  const missing = candidates.filter(({id}) => !thumbnails.has(id) && (retryFailures || !thumbnailFailures.has(id)));
   if (disposed || !missing.length) return Promise.resolve();
   missing.forEach(sample => thumbnailFailures.delete(sample.id));
   exampleThumbnailJob = (async () => {
@@ -526,7 +581,7 @@ function generateExampleThumbnails(): Promise<void> {
       for (const sample of missing) {
         if (disposed) break;
         try {
-          const prepared = await runtime.prepare(sample.previewProject ?? sample.project); runtime.commit(prepared);
+          const prepared = await runtime.prepare(previewProject(sample.project)); runtime.commit(prepared);
           for (let frame = 0; frame < (sample.id === 'feedback' ? 80 : 1); frame++) runtime.step();
           thumbnails.set(sample.id, imageDataUrl(await runtime.readImage()));
         } catch { thumbnailFailures.add(sample.id); }
@@ -618,13 +673,17 @@ async function start() {
       $('glsl-messages').textContent=app.state.activePass==='common'?'Common 只需公共定义，无需 mainImage / mainSound；宏与函数会参与其他 Pass 的转换。':'转换时会自动加入已导入的 Common GLSL。';
       $<HTMLDialogElement>('glsl-dialog').showModal();glslEditor.focus();
     },'quiet');glsl.id='glsl-button';
-    const shadertoy=button('导出 GLSL ↗',showShadertoyExport,'quiet');shadertoy.id='shadertoy-button';actions.prepend(glsl,shadertoy);
+    const shadertoy=button('导出 GLSL',showShadertoyExport,'quiet');shadertoy.append(icon('arrow-up-right',14));shadertoy.id='shadertoy-button';actions.prepend(glsl,shadertoy);
   }
   if (!sharedUI) $<HTMLInputElement>('project-name').onchange = () => { void run(() => app.dispatch({ type: 'project.rename', name: $<HTMLInputElement>('project-name').value.trim() || 'Untitled shader' })); };
   $('gallery-search').addEventListener('input', renderGallery);
   const recoveryActions=document.createElement('div');recoveryActions.className='recovery-actions';for(const[label,action]of [['恢复草稿',recovery.drafts],['回收站',recovery.trash]] as const){const control=button(label,action);control.dataset.recoveryLabel=label;recoveryActions.append(control);}document.querySelector('.my-work .section-heading')!.append(recoveryActions);
   const history=button('版本历史',recovery.history,'quiet');history.id='project-history';history.dataset.recoveryLabel='版本历史';document.querySelector('.project-bar')!.append(history);
-  for(const[name,text,action]of [['undo-source','↶',()=>app.undoSource()],['redo-source','↷',()=>app.redoSource()]] as const){const control=button(text,action,'quiet');control.id=name;control.title=t(name==='undo-source'?'撤销':'重做');control.setAttribute('aria-label',control.title);$('builtin-variables-button').before(control);}
+  for (const [name, label, action] of [['undo','撤销',()=>app.undoSource()],['redo','重做',()=>app.redoSource()]] as const) {
+    const control = button('', action, 'quiet'); control.id = name + '-source';
+    control.append(icon(name, 18)); control.title = control.ariaLabel = t(label);
+    $('builtin-variables-button').before(control);
+  }
   $('add-pass-menu').addEventListener('item-select', event => {
     const pass = (event as CustomEvent<HYDropdownSelectDetail>).detail.value as CodeId;
     if (!['common', 'sound', ...PASS_IDS].includes(pass) || codeTabs(workspace.document.state).includes(pass)) return;
@@ -668,7 +727,7 @@ async function start() {
     if (result?.code) download(result.code, `${basename()}-${result.pass}.glsl`, 'text/plain');
   });
   bind('download-shadertoy-all', () => { if (shadertoyBundle) download(JSON.stringify(shadertoyBundle, null, 2), `${basename()}-shadertoy.json`, 'application/json'); });
-  if (!sharedUI) bind('compile', compile);
+  bind('compile', compile);
   $('auto-run').addEventListener('checked-change', () => { if ($<HYCheckbox>('auto-run').checked) void run(compile); else if (autoTimer) clearTimeout(autoTimer); });
   $('preview-mode').addEventListener('value-change', () => { void run(() => { const value=$<HYSelect>('preview-mode').value;workspace.preview(value==='canvas'?'canvas':'scene',value==='canvas'?workspace.document.state.preview.mesh:value as PreviewMesh); }); });
   const mode = (mode: PreviewMode) => { workspace.preview(mode, $<HYSelect>('mesh-select').value as PreviewMesh); };
@@ -712,9 +771,17 @@ async function start() {
   bind('translate-glsl', translateSource);
   bind('apply-glsl', async () => { if (!translation) return; workspace.applyGlsl(app.state.activePass, glslEditor.value); editor.show(app.state.activePass, sourceOf(workspace.document.state, app.state.activePass), languageOf(workspace.document.state, app.state.activePass)); $<HTMLDialogElement>('glsl-dialog').close(); await compile(); });
   bind('gpu-retry', () => location.reload());
+  const workbench = installWorkbench({app,
+    parameters: () => { void run(productTools.parameters); },
+    hya: () => { void run(() => creationTools.engineExport(true)); },
+    project: () => { void run(() => { sharedUI?.controller.flushEdits(); exportProject(); }); },
+    engine: () => { void run(() => creationTools.engineExport()); },
+    glsl: () => { void run(showShadertoyExport); },
+    image: () => $('capture').click(),
+  });
   window.addEventListener('keydown', event => { if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') { event.preventDefault(); if(route==='practice')return;void run(save); } });
   window.addEventListener('beforeunload', event => { if(opened&&workspace.document.dirty)void app.saveDraft().catch(()=>{});if (hasUnsavedChanges()) { event.preventDefault(); event.returnValue = ''; } });
-  window.addEventListener('pagehide', () => { const closing=opened&&workspace.document.dirty?app.saveDraft():app.whenWritesSettled().then(()=>false);disposed = true;if(draftTimer)clearTimeout(draftTimer); if (autoTimer) clearTimeout(autoTimer); saveIndicatorOff();localeOff();productTools.dispose();library.dispose();disposeSettings();uploadCube.dispose(); channelPicker.dispose();sharedUI?.dispose(); notifications.remove(); disposeUI(); tutorial.dispose(); practice.dispose(); wgslPreview.destroy(); generatedPreview.destroy(); shadertoyPreview.destroy(); glslEditor.destroy(); editor.destroy();void closing.catch(()=>{}).finally(async()=>{await workspace.dispose();await store.close();}); }, { once: true });
+  window.addEventListener('pagehide', () => { const closing=opened&&workspace.document.dirty?app.saveDraft():app.whenWritesSettled().then(()=>false);disposed = true;if(draftTimer)clearTimeout(draftTimer); if (autoTimer) clearTimeout(autoTimer); saveIndicatorOff();localeOff();workbench.dispose();productTools.dispose();library.dispose();disposeSettings();uploadCube.dispose(); channelPicker.dispose();sharedUI?.dispose(); notifications.remove(); disposeUI(); tutorial.dispose(); practice.dispose(); wgslPreview.destroy(); generatedPreview.destroy(); shadertoyPreview.destroy(); glslEditor.destroy(); editor.destroy();void closing.catch(()=>{}).finally(async()=>{await workspace.dispose();await store.close();}); }, { once: true });
   window.haiyueEditorHost?.onSaveAndClose(async () => { const session=app.state.session;try { await save(); return session===app.state.session&&!workspace.document.dirty; } catch { return false; } });
   try { await refreshSavedWorks(); } catch (error) { notice(`无法读取 Gallery：${String(error)}。原有数据保留，可导入工程继续创作。`, true); }
   const recoveredDrafts=await store.archive.drafts().catch(()=>[]);if(recoveredDrafts.length)notice(t('发现 {count} 份恢复草稿，可继续之前的创作。',{count:recoveredDrafts.length}));

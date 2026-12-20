@@ -27,7 +27,7 @@ export interface GuiActions {
 const C = shaderAppearance.color;
 const S = shaderAppearance.size;
 export const guiCharacters =
-  "打开即可我的作品从灵感开始渲染分辨率预览模式当前实验仅支持所有图片保存编辑的已仍只比较收起于＋作品列表新建示例编辑预览代码设置工程名称保存运行暂停播放重置单帧渲染分辨率完成关闭取消键盘有未修改无正在编译成功失败返回请选择实验原生输入区域不属于本轮教程导入导出媒体设置范围球体立方圆环模式信息查看通道画布" +
+  "打开即可我的作品从灵感开始渲染分辨率预览模式当前实验仅支持所有图片保存编辑的已仍只比较收起于作品列表新建示例编辑预览代码设置工程名称保存运行暂停播放重置单帧渲染分辨率完成关闭取消键盘有未修改无正在编译成功失败返回请选择实验原生输入区域不属于本轮教程导入导出媒体设置范围球体立方圆环模式信息查看通道画布" +
   Array.from({ length: 95 }, (_, i) => String.fromCharCode(i + 32)).join("") +
   "…·🌙";
 /** Product experiment, deliberately not a public portable UI backend. Same
@@ -143,7 +143,7 @@ export class GuiEditorView {
     };
     this.widgets.push(
       label(this.gallery, "ShaderLab · 作品列表", "gui-gallery-title"),
-      button(this.gallery, "＋ 新建", actions.create, "gui-new"),
+      button(this.gallery, "新建", actions.create, "gui-new"),
     );
     position(this.list);
     this.widgets.push(button(this.editor, "返回", actions.home, "gui-home"));

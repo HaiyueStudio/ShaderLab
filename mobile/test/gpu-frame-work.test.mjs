@@ -4,12 +4,13 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
+import {orientPreviewSphere} from '../../shared/dist/domain/previewGeometry.js';
 import {FrameRate} from '../../shared/dist/views/frame-rate.js';
 const load=(file,require)=>{const exports={};vm.runInNewContext(ts.transpileModule(readFileSync(new URL(file,import.meta.url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,{exports,require});return exports;};
 const {KeyboardState}=load('../../web/src/keyboardTexture.ts',()=>({}));
 function fixture(optimized=true, embedded=false){
  const noop=class{},writes=[],submissions=[],encoders=[],outputs=[];
- const fake={FRAME_BYTES,FRAME_FLOATS,parameterData,cameraFacing:()=>null,SphericalTransform3D:noop,BasicMaterial:noop,KeyboardState,LiveCamera:class{read(){return null;}configure(){}},createSphere3D:()=>({}),createBox3D:()=>({}),createTorus3D:()=>({})};
+ const fake={FRAME_BYTES,FRAME_FLOATS,parameterData,cameraFacing:()=>null,SphericalTransform3D:noop,BasicMaterial:noop,KeyboardState,LiveCamera:class{read(){return null;}configure(){}},orientPreviewSphere,createSphere3D:()=>({getTextureCoordinatesForChannel:()=>null}),createBox3D:()=>({}),createTorus3D:()=>({})};
  const {NativeShaderRuntime}=load('../src/gpu-runtime.ts',name=>name.endsWith('/frame-rate.js')?{FrameRate}:fake);
  const device={features:new Set(),queue:{writeTexture(d,data){writes.push({kind:'keys',data:Uint8Array.from(data)});},writeBuffer(b,o,data){writes.push({kind:b.name,data:Array.from(data)});},submit(buffers){submissions.push(buffers);}},createCommandEncoder(){const record=[];encoders.push(record);return {beginRenderPass(d){record.push(d);return {setPipeline(){},setBindGroup(){},draw(){},end(){}};},finish(){return record;}};}};
  const engine={device,width:512,height:288,getOutputView:()=> 'screen'};

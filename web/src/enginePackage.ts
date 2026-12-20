@@ -11,7 +11,15 @@ export async function createEnginePackage(project:ShaderProject,hlsl:HlslTransla
    const {createPortableEnginePackage}=await import('./portableEnginePackage.js');
    return createPortableEnginePackage(project,target,hlsl,wgsl,builtin);
  }
- const original=validateProject(project),issues=engineExportIssues(original);if(issues.length)throw Error(issues.join('\n'));
+ const original=validateProject(project),manifest=await compileEffectManifest(original,hlsl,wgsl,builtin);
+ return{manifest,files:engineExportFiles(original,manifest)};
+}
+/** Compile the shared Haiyue ABI without serializing ZIP-only modules or editable sources. */
+export async function createEngineManifest(project:ShaderProject,hlsl:HlslTranslator,wgsl:WgslTranslator,builtin:(id:string)=>Promise<string>):Promise<EffectManifest>{
+ return compileEffectManifest(validateProject(project),hlsl,wgsl,builtin);
+}
+async function compileEffectManifest(original:ShaderProject,hlsl:HlslTranslator,wgsl:WgslTranslator,builtin:(id:string)=>Promise<string>):Promise<EffectManifest>{
+ const issues=engineExportIssues(original);if(issues.length)throw Error(issues.join('\n'));
  const snapshot=validateProject(original),diagnostics=await refreshProjectSources(snapshot,hlsl,wgsl);if(diagnostics.length)throw Error(diagnostics.map(v=>v.pass+': '+v.message).join('\n'));
  const passes=snapshot.passes.filter(v=>v.enabled),used=new Set(passes.flatMap(p=>p.channels.flatMap(c=>c.kind==='image'||c.kind==='cubemap'?[c.assetId]:[])));
  const manifest:EffectManifest={format:'haiyue-shader-effect',version:1,name:original.name,parameters:original.parameters??[],presets:original.parameterPresets??[],assets:snapshot.assets.filter(v=>used.has(v.id)),passes:[]};
@@ -27,5 +35,5 @@ export async function createEnginePackage(project:ShaderProject,hlsl:HlslTransla
  }
  const builtinIds=new Map<string,string>();for(const id of new Set(passes.flatMap(p=>p.channels.flatMap(c=>c.kind==='builtin'?[c.texture]:[])))){let assetId='builtin-'+id;while(manifest.assets.some(v=>v.id===assetId))assetId+='-copy';builtinIds.set(id,assetId);manifest.assets.push({id:assetId,name:id,kind:'image',dataUrl:await builtin(id)});}
  for(const {pass,binding,wgsl} of validated)manifest.passes.push({id:pass.id,wgsl,dimensions:binding.dimensions,channels:pass.channels.map(c=>c.kind==='builtin'?{kind:'image',assetId:builtinIds.get(c.texture)!}:c)});
- return{manifest,files:engineExportFiles(original,manifest)};
+ return manifest;
 }

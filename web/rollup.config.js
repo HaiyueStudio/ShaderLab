@@ -31,5 +31,9 @@ const slangAsset = {
 export default {
   input: 'src/main.ts',
   output: { dir: 'web', format: 'es', entryFileNames: 'main.js', chunkFileNames: 'chunks/[name]-[hash].js', sourcemap: false },
-  plugins: [cleanOutputDirectory('web'), nagaAsset, slangAsset, ...haiyuePlugins({ tsconfig: './tsconfig.web.json', declaration: false, minify: true, mangle: true })],
+  plugins: [cleanOutputDirectory('web'), nagaAsset, slangAsset, ...haiyuePlugins({
+    tsconfig: './tsconfig.web.json', declaration: false, minify: true, mangle: true,
+    // The Web output is ESM. Shorten internal function names while retaining class names.
+    minifyModule: true, keepFunctionNames: false,
+  })],
 };

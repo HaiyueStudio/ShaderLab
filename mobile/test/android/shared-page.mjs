@@ -12,7 +12,7 @@ const shell=async(...args)=>(await cmd('shell',...args)).toString().trim();let c
 const decode=s=>s.replaceAll('&quot;','"').replaceAll('&amp;','&').replaceAll('&lt;','<').replaceAll('&gt;','>');
 async function tree(){await shell('uiautomator','dump','/sdcard/shaderlab-g07-ui.xml');const xml=(await cmd('exec-out','cat','/sdcard/shaderlab-g07-ui.xml')).toString();writeFileSync(resolve(out,`${++count}.xml`),xml);return [...xml.matchAll(/<node\b([^>]*)>/g)].map(m=>Object.fromEntries([...m[1].matchAll(/([\w-]+)="([^"]*)"/g)].map(a=>[a[1],decode(a[2])])));}
 const visible=n=>n&&/\[\d+,\d+\]\[\d+,\d+\]/.test(n.bounds);
-const find=(ns,text)=>ns.find(n=>n.text===text&&/Button$/.test(n.class)&&visible(n));
+const find=(ns,text)=>ns.find(n=>(n.text||n['content-desc'])===text&&/Button$/.test(n.class)&&visible(n));
 async function wait(predicate,label){const end=Date.now()+30000;while(Date.now()<end){const ns=await tree();if(predicate(ns))return ns;await delay(200);}throw Error('Timed out: '+label);}
 async function tap(n){assert.ok(n,'missing tap target');const [l,t,r,b]=n.bounds.match(/\d+/g).map(Number);await shell('input','tap',String(Math.round((l+r)/2)),String(Math.round((t+b)/2)));}
 async function button(text){const ns=await wait(ns=>find(ns,text),text);await tap(find(ns,text));}
@@ -20,7 +20,7 @@ async function savedWork(text){for(let i=0;i<20;i++){const ns=await tree(),targe
 async function shot(name){writeFileSync(resolve(out,name+'.png'),await cmd('exec-out','screencap','-p'));}
 const rotation=await shell('settings','get','system','user_rotation'),automatic=await shell('settings','get','system','accelerometer_rotation');
 try{
- await shell('am','force-stop',app);await shell('am','start','-W','-n',activity,'--ez','shaderlab-ui-check','false');await button('＋ 新建');
+ await shell('am','force-stop',app);await shell('am','start','-W','-n',activity,'--ez','shaderlab-ui-check','false');await button('新建');
  await wait(ns=>find(ns,'运行'),'editor');
  for(const scale of ['75%','50%','25%','100%','75%']){
   let ns=await tree(),selector=ns.find(n=>n['content-desc']?.startsWith('渲染分辨率')&&/Button$/.test(n.class));

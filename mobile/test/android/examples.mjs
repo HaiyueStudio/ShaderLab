@@ -72,7 +72,7 @@ const exampleCards = nodes => nodes.filter(n => n.attrs['resource-id']?.startsWi
 async function openExample(id, name) {
   for (let attempt = 0; attempt < 18; attempt++) {
     const nodes = await dump();
-    assert.ok(!button(nodes, '打开 ↗'), 'Examples must not have a separate Open button');
+    assert.ok(!button(nodes, '打开'), 'Examples must not have a separate Open button');
     const card = exampleCards(nodes).find(n => n.attrs['resource-id'] === 'example-' + id);
     if (card && card.bounds[3] - card.bounds[1] > 180) {
       // Exercise the upper, middle and lower parts of the full-card target.
@@ -127,7 +127,7 @@ try {
   assert.ok(report.device.vulkanFeatures.some(s => s.includes('vulkan.version')), 'Device must support Vulkan');
   await shell('am', 'force-stop', app);
   await shell('am', 'start', '-W', '-n', `${app}/com.tns.NativeScriptActivity`);
-  await waitUI(nodes => button(nodes, '＋ 新建'), 'Gallery');
+  await waitUI(nodes => button(nodes, '新建'), 'Gallery');
   pid = await shell('pidof', app);
   await screenshot('gallery');
   for (const [id, name, animated] of samples) {

@@ -8,7 +8,8 @@ try {
     config,
     expectedOutputs,
     heapMb,
-    timeoutMs: environmentDuration('ROLLUP_BUILD_TIMEOUT_MS', 120_000),
+    // Compiler-bearing bundles can exceed two minutes; keep a finite, overridable deadline.
+    timeoutMs: environmentDuration('ROLLUP_BUILD_TIMEOUT_MS', 300_000),
     exitGraceMs: environmentDuration('ROLLUP_EXIT_GRACE_MS', 1_500, true),
     terminateGraceMs: environmentDuration('ROLLUP_TERM_GRACE_MS', 1_000),
     killGraceMs: environmentDuration('ROLLUP_KILL_GRACE_MS', 1_000),

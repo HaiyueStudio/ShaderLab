@@ -85,7 +85,8 @@ scenario:async({evaluate,click:rawClick,waitFor,cdp,nextPaint,assertNoBrowserErr
  assert.equal((await evaluate('p0Store.list()'))[0].project.passes[4].code,before.passes[4].code);
  // Delete through the gallery; restore via the trash retains both saved and unsaved work.
  await evaluate('location.hash="gallery"');await nextPaint();
- await click('document.querySelector("#saved-projects .card-delete")');
+ await click('document.querySelector("#saved-projects .card-more")');
+ await rawClick('document.querySelector("#saved-projects [data-action=delete]")');
  await waitFor(()=>evaluate('document.querySelectorAll("#saved-projects .shader-card").length===0'),'soft deletion');
  await click(`Array.from(document.querySelectorAll('.recovery-actions button')).find(b=>b.textContent==='回收站')`);
  await waitFor(()=>evaluate('document.querySelectorAll("#trash-dialog article").length===1'),'trash');

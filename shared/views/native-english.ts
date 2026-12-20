@@ -13,7 +13,7 @@ export const nativeEnglish:Record<string,string> = {
   "开始第一道题": "Start your first challenge",
   " 待巩固": " to revisit",
   "教程": "Tutorials",
-  "练习 →": "Go →",
+  "练习": "Go",
   "入门": "Easy",
   "进阶": "Medium",
   "挑战": "Hard",

@@ -11,7 +11,7 @@ test('controlled GUI patch retains baseline and identical shape/text pixels', { 
   const dir = mkdtempSync(join(tmpdir(), 'shaderlab-gui-patch-'));
   try {
     cpSync(join(root, 'node_modules/@haiyue/engine'), dir, { recursive: true });
-    symlinkSync(join(root, 'node_modules'), join(dir, 'node_modules'));
+    symlinkSync(join(root, 'node_modules'), join(dir, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
     const loader = require('../scripts/gui-engine-experiment-loader.cjs');
     const file = join(dir, 'dist/chunks/GuiSystem-BkLsoHWL.js');
     const source = readFileSync(file, 'utf8');

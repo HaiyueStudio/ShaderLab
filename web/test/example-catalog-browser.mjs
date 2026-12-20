@@ -34,9 +34,9 @@ try {
       await click(retry);
       const card='document.querySelector("[data-example=waves] .card-open")';
       await waitFor(()=>evaluate('!!('+card+')'),'published example card');
-      assert.match(await evaluate('('+card+').querySelector(".example-attribution").textContent'),/Wave Artist/);
-      assert.equal(await evaluate('('+card+').querySelector("time").dateTime'),'2026-05-12');
-      assert.match(await evaluate('('+card+').querySelector(".card-tag").textContent'),/官方示例|Official example|公式サンプル/i);
+      assert.match(await evaluate('('+card+').getAttribute("aria-description")'),/Wave Artist.*2026-05-12/);
+      assert.equal(await evaluate('('+card+').querySelector(".card-tag").textContent'),'Patterns');
+      await waitFor(()=>evaluate('('+card+').querySelector("img")?.naturalWidth>0'),'published shader poster');
       await evaluate(card+'.scrollIntoView({block:"center"})');
       await nextPaint();
       await click(card);
@@ -53,8 +53,9 @@ try {
       await evaluate('document.getElementById("nav-gallery").click()');
       const contribute='document.querySelector("#saved-projects [data-contribute]")';
       await waitFor(()=>evaluate('!!('+contribute+')'),'contribution action for saved project');
-      await evaluate('('+contribute+').scrollIntoView({block:"center"})');
-      await nextPaint();await click(contribute);
+      const more='document.querySelector("#saved-projects .card-more")';
+      await evaluate(more+'.scrollIntoView({block:"center"})');
+      await nextPaint();await click(more);await click(contribute);
       await waitFor(()=>evaluate('!!document.getElementById("contribution-author")'),'author field');
       await evaluate('document.getElementById("contribution-author").value="The Local Artist"');
       await click('document.getElementById("download-contribution")');

@@ -1,3 +1,4 @@
+import { icon } from './icons.js';
 import { defineDrawerComponents, type HYDrawer } from '@haiyue/ui/drawer';
 import { defineTabsComponents, type HYTabs } from '@haiyue/ui/tabs';
 import { categoriesFor, categoryOf, channelChoices, channelName, type ChannelCategory } from '../../shared/dist/views/channel-catalog.js';
@@ -40,8 +41,8 @@ export function createChannelPicker(ports:{
     const category=tabs.value as ChannelCategory,project=ports.project(),current=passOf(project as ShaderProject,owner.pass).channels[owner.index],previews:BufferPreview[]=[];
     if(['image','video','cubemap'].includes(category)){
       const kind=category as 'image'|'video'|'cubemap';
-      const upload=button(kind==='image'?'＋ 上传图片':kind==='video'?'＋ 上传视频':'＋ 上传立方体六面',()=>{if(busy||!valid(owner))return;if(kind==='cubemap')drawer.close();ports.upload(owner,kind);},'primary channel-picker-upload');
-      upload.dataset.upload=kind;actions.append(upload);
+      const upload=button(kind==='image'?'上传图片':kind==='video'?'上传视频':'上传立方体六面',()=>{if(busy||!valid(owner))return;if(kind==='cubemap')drawer.close();ports.upload(owner,kind);},'primary channel-picker-upload');
+      upload.prepend(icon('upload'));upload.dataset.upload=kind;actions.append(upload);
       const hint=document.createElement('span');hint.textContent=t(kind==='image'?'PNG / JPEG / WebP · 8 MB 以内':kind==='video'?'MP4 / WebM · 24 MB 以内':'六张尺寸相同的正方形图片');actions.append(hint);
     }
     for(const choice of channelChoices(project,owner.pass,category)){
@@ -54,7 +55,7 @@ export function createChannelPicker(ports:{
       else if(choice.channel.kind==='buffer'){
         const canvas=document.createElement('canvas');canvas.width=240;canvas.height=135;canvas.className='buffer-preview';canvas.dataset.previewState='waiting';canvas.setAttribute('aria-label',choice.name+' 实时预览');
         const label=document.createElement('span');label.className='channel-buffer-placeholder';label.textContent=choice.name;preview.append(canvas,label);previews.push({canvas,pass:choice.channel.pass});
-      }else{preview.textContent=choice.symbol??'';preview.classList.add('channel-source-symbol');}
+      }else{preview.append(icon(choice.channel.kind==='keyboard'?'gamepad':'camera',32));preview.classList.add('channel-source-symbol');}
       const name=document.createElement('span');name.className='channel-source-name';name.textContent=['image','video','cubemap'].includes(choice.channel.kind)?choice.name:t(choice.name);
       const choose=button('',()=>void select(choice.channel),'channel-source-select');choose.setAttribute('aria-label',t('使用 {name}',{name:choice.name}));choose.setAttribute('aria-pressed',String(card.classList.contains('selected')));
       const detail=document.createElement('p');detail.textContent=t(choice.detail);card.append(preview,name,detail,choose);grid.append(card);

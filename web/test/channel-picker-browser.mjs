@@ -22,8 +22,24 @@ scenario:async driver=>{
  assert.equal(await evaluate('!!document.getElementById("compile-state").closest(".diagnostics-title")'),true);
  for(const width of [1440,320]){
   await cdp.call('Emulation.setDeviceMetricsOverride',{width,height:1000,deviceScaleFactor:1,mobile:false});await nextPaint();
-  const layout=await evaluate(`(()=>{const a=document.getElementById('code-language').getBoundingClientRect(),b=document.getElementById('detect-language').getBoundingClientRect();return {delta:Math.abs(a.top+a.height/2-b.top-b.height/2),right:b.right,width:innerWidth};})()`);
-  assert.ok(layout.delta<3&&layout.right<=layout.width,JSON.stringify(layout));
+  const savedRatio=await evaluate('document.getElementById("preview-split").ratio');
+  await evaluate('document.getElementById("preview-split").ratio=1');await nextPaint();await nextPaint();
+  const channels=await evaluate(`(()=>{
+    const split=document.getElementById('preview-split'),pane=split.shadowRoot.querySelector('[part~=second]');
+    const cards=Array.from(document.querySelectorAll('#channels shader-channel-card'));
+    return {height:pane.clientHeight,overflow:pane.scrollHeight-pane.clientHeight,
+      cards:cards.length,full:cards.every(card=>{
+        const button=card.querySelector('.choose-channel');
+        return button && !button.textContent && button.clientHeight>=card.clientHeight-2 && button.clientWidth>=card.clientWidth-2
+          && card.getBoundingClientRect().bottom<=pane.getBoundingClientRect().bottom+1;
+      })};
+  })()`);
+  assert.ok(channels.height>=156 && channels.overflow===0 && channels.cards===4 && channels.full,JSON.stringify({width,channels}));
+  await evaluate('document.getElementById("preview-split").ratio='+savedRatio);await nextPaint();
+  await click('document.getElementById("code-options")');
+  const layout=await evaluate(`(()=>{const a=document.getElementById('workbench-compiler').getBoundingClientRect(),b=document.getElementById('detect-language').getBoundingClientRect();return {left:a.left,right:a.right,detect:b.width,width:innerWidth};})()`);
+  assert.ok(layout.left>=0&&layout.right<=layout.width&&layout.detect>0,JSON.stringify(layout));
+  await cdp.call('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
   const playback=await evaluate(`(()=>{const t=document.querySelector('.shared-toolbar').getBoundingClientRect(),time=document.getElementById('time-label').getBoundingClientRect(),ref=document.getElementById('builtin-variables-button'),r=ref.getBoundingClientRect();return {toolbarRight:t.right,timeLeft:time.left,delta:Math.abs(t.top+t.height/2-time.top-time.height/2),refInTabs:!!ref.closest('.pass-bar'),refRight:r.right,width:innerWidth};})()`);
   assert.ok(playback.toolbarRight<=playback.timeLeft&&playback.delta<2,JSON.stringify(playback));assert.ok(playback.refInTabs&&playback.refRight<=playback.width,JSON.stringify(playback));
   await click('document.getElementById("builtin-variables-button")');assert.equal(await evaluate('document.getElementById("builtin-variables").matches(":popover-open")'),true);
@@ -31,10 +47,19 @@ scenario:async driver=>{
   await cdp.call('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});await waitFor(()=>evaluate('!document.getElementById("builtin-variables").matches(":popover-open")'),'reference dismissed');
  }
  await cdp.call('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});await nextPaint();await shot('editor');
- checks.push('language select and detection share one row at 320/1440px; entry/encoding footer removed; compile status sits beside output heading');
+ checks.push('four full-card channel controls fit the minimum pane height at 320px and 1440px without scrolling');
+ checks.push('language detection is reachable in compiler options at 320/1440px; entry/encoding footer removed; compile status sits beside output heading');
  await open();assert.equal(await evaluate('document.getElementById("channel-source-tabs").options.length'),6);
  await waitFor(()=>evaluate('[...document.querySelectorAll("#channel-drawer .channel-source-preview img")].every(img=>img.complete&&img.naturalWidth>0)'),'built-in thumbnails');
  await shot('builtin');await click(`document.querySelector('#channel-drawer [data-source="builtin:noise-small"] .channel-source-preview')`);await waitFor(()=>evaluate('!document.getElementById("channel-drawer").hasAttribute("aria-busy")'),'thumbnail selected');await ready();assert.deepEqual(await channel(),{kind:'builtin',texture:'noise-small'});assert.equal(await evaluate('document.getElementById("channel-drawer").open'),true);await choose('builtin:blue-noise');await shot('selected');assert.deepEqual(await channel(),{kind:'builtin',texture:'blue-noise'});
+ await click('document.getElementById("channel-picker-close")');
+ await waitFor(()=>evaluate('!document.getElementById("channel-drawer").open'),'close drawer');
+ await waitFor(()=>evaluate('document.activeElement===document.querySelector("#channels .choose-channel")'),'focus returns to channel');
+ await waitFor(()=>evaluate('document.getElementById("channel-drawer").shadowRoot.querySelector(".panel").getAnimations().every(a=>a.playState!=="running")'),'drawer exit animation');
+ await shot('channel-card');
+ await click('document.querySelector("#channels .clear-channel")');await ready();
+ assert.deepEqual(await channel(),{kind:'none'});
+ assert.equal(await evaluate('!!document.querySelector("#channels [data-channel=\\"0\\"] .clear-channel") || document.getElementById("channel-drawer").open'),false);
  await open();await category('image');await click('document.querySelector("#channel-drawer [data-upload=image]")');await setFileInputFiles('#texture-input',[resolve(root,'web/assets/noise_small.png')]);
  await waitFor(()=>evaluate('document.getElementById("channel-drawer").open && shaderEditor.getProject().assets.length===1'),'image upload bound');await ready();assert.equal((await channel()).kind,'image');
  await open();assert.equal(await evaluate('document.getElementById("channel-source-tabs").value'),'image');await shot('image');

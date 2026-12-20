@@ -1,4 +1,5 @@
 import {decodeReadback} from '../../shared/dist/domain/inspection.js';
+import {orientPreviewSphere} from '../../shared/dist/domain/previewGeometry.js';
 import {PassProfiler} from '../../web/src/gpuProfiler.js';
 import {FRAME_BYTES,FRAME_FLOATS,parameterData,type ShaderParameter} from '../../shared/dist/domain/parameters.js';
 import { HaiyueEngine, Entity, Camera3D, CartesianTransform3D, SphericalTransform3D, OrbitControl, BasicMaterial, Mesh3D, createSphere3D, createBox3D } from '@haiyue/engine';
@@ -109,7 +110,11 @@ export class NativeShaderRuntime {
     private mesh!: Mesh3D;
     private scene!: ReturnType<HaiyueEngine['createScene']>;
     private orbit?: OrbitControl;
-    private geometry = { sphere: createSphere3D({ radius: 1, widthSegments: 40, heightSegments: 24 }), box: createBox3D({ width: 1.6, height: 1.6, depth: 1.6 }), torus: createTorus3D({ radius: .85, tube: .32, radialSegments: 24, tubularSegments: 40 }) };
+    private geometry = {
+        sphere: orientPreviewSphere(createSphere3D({ radius: 1, widthSegments: 40, heightSegments: 24 })),
+        box: createBox3D({ width: 1.6, height: 1.6, depth: 1.6 }),
+        torus: createTorus3D({ radius: .85, tube: .32, radialSegments: 24, tubularSegments: 40 }),
+    };
     private dead = false;
     playing = true;
     mode: PreviewMode = 'canvas';
@@ -166,7 +171,7 @@ export class NativeShaderRuntime {
         this.presenter = presenter;
         this.presentSize = d.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
         const camera = new Entity('ShaderLab camera').addComponent(this.camera).addComponent(new Camera3D({ near: .05, far: 100, fov: Math.PI / 4 }));
-        this.scene = this.engine.createScene({ camera, render3D: true, render2D: false, gui: false, view: { clearColor: this.engine.clearColor } });
+        this.scene = this.engine.createScene({ camera, render3D: { toneMapping: 'none' }, render2D: false, gui: false, view: { clearColor: this.engine.clearColor } });
         this.mesh = new Mesh3D(this.geometry.sphere, this.material);
         this.scene.add(new Entity('ShaderLab material').addComponent(new CartesianTransform3D()).addComponent(this.mesh));
         this.engine.switchScene(null);
@@ -174,7 +179,13 @@ export class NativeShaderRuntime {
         this.subscribed = true;
         return true;
     }
-    private texture(width: number, height: number, format: GPUTextureFormat, cube = false): Texture { const texture = this.device.createTexture({ size: [width, height, cube ? 6 : 1], format, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC }); return { texture, view: texture.createView({ dimension: cube ? 'cube' : '2d' }), width, height }; }
+    private texture(width: number, height: number, format: GPUTextureFormat, cube = false): Texture {
+        // Only BasicMaterial samples the sRGB view. The shader and Canvas use the raw view.
+        const display = format === 'rgba8unorm-srgb';
+        const texture = this.device.createTexture({ size: [width, height, cube ? 6 : 1], format, viewFormats: display ? ['rgba8unorm'] : [],
+            usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC });
+        return { texture, view: texture.createView({ format: display ? 'rgba8unorm' : format, dimension: cube ? 'cube' : '2d' }), width, height };
+    }
     private async image(source: string): Promise<{
         width: number;
         height: number;
@@ -378,8 +389,13 @@ export class NativeShaderRuntime {
     }
     private resize() { if (!this.active)
         return; const size = this.exportSize ?? this.embedded?.size() ?? {width:this.engine.width,height:this.engine.height}; const scale = this.exportSize ? 1 : this.active.project.preview.scale; const factor = Math.min(scale, 1280 / Math.max(size.width, size.height), Math.sqrt(786432 / (size.width * size.height))); const width = Math.max(1, Math.floor(size.width * factor)), height = Math.max(1, Math.floor(size.height * factor)); if (width === this.width && height === this.height && this.targets.size)
-        return; this.clearTargets(); this.width = width; this.height = height; for (const p of this.active.passes)
-        this.targets.set(p.pass.id, [this.texture(width, height, p.pass.id === 'image' ? 'rgba8unorm' : this.bufferFormat), this.texture(width, height, p.pass.id === 'image' ? 'rgba8unorm' : this.bufferFormat)]); this.frame = 0; this.time = 0; this.dirty = true; }
+        return; this.clearTargets(); this.width = width; this.height = height;
+        for (const {pass} of this.active.passes) {
+            const format = pass.id === 'image' ? (this.embedded ? 'rgba8unorm' : 'rgba8unorm-srgb') : this.bufferFormat;
+            this.targets.set(pass.id, [this.texture(width, height, format), this.texture(width, height, format)]);
+        }
+        this.frame = 0; this.time = 0; this.dirty = true;
+    }
     private render(delta: number) {
         if (!this.active || this.dead)
             return;

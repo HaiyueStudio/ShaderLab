@@ -20,12 +20,14 @@
     "prepare:android": "node scripts/build.mjs prepare android",
     "test:compiler": "node test/compiler-browser.mjs",
     "snapshots": "node scripts/snapshot-gallery.mjs",
+    "snapshots:icons": "node scripts/snapshot-icons.mjs",
     "test:gpu": "node test/gpu-browser.mjs"
   },
   "dependencies": {
+    "@haiyue/animation-spec": "0.3.0",
     "@haiyue/engine": "0.2.0",
     "@haiyue/native": "0.1.4-p1.9",
-    "@haiyue/ui": "0.2.1-p1.4",
+    "@haiyue/ui": "file:../vendor/haiyue-ui-0.5.0-icons.tgz",
     "@nativescript/canvas": "2.1.18",
     "@nativescript/core": "9.1.1",
     "core-js-pure": "3.50.0"

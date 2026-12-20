@@ -1,6 +1,7 @@
 import {PASS_LABELS,validateProject,type ShaderProject,type Channel} from './model.js';
 import {ENGINE_RUNTIME_SOURCE} from './engineRuntimeSource.js';
 import {FrameArchive} from './sharing.js';
+import {utf8Length} from './values.js';
 export interface EffectPass{id:string;wgsl:string;dimensions:('2d'|'cube')[];channels:Channel[]}
 export interface EffectManifest{format:'haiyue-shader-effect';version:1;name:string;parameters:NonNullable<ShaderProject['parameters']>;presets:NonNullable<ShaderProject['parameterPresets']>;assets:ShaderProject['assets'];passes:EffectPass[]}
 export const ENGINE_TARGETS = ['haiyue', 'three', 'unity', 'godot', 'playcanvas', 'babylon'] as const;
@@ -33,7 +34,19 @@ export function portableExportIssues(project: Readonly<ShaderProject>, target: P
 
 export function engineExportIssues(project:Readonly<ShaderProject>){const issues:string[]=[];if(project.sound.enabled)issues.push('Sound：效果组件仅输出纹理，请先关闭声音 / Disable Sound; effect components output textures.');for(const p of project.passes.filter(v=>v.enabled))for(const [i,c] of p.channels.entries())if(['camera','video','keyboard'].includes(c.kind))issues.push(p.id+' · iChannel'+i+'：'+c.kind+' 需要宿主实时输入，请先替换为静态纹理 / Replace live input with a static texture.');return issues;}
 export function effectModule(manifest:EffectManifest){return 'export const effectManifest = '+JSON.stringify(manifest,null,2)+';\n'+ENGINE_RUNTIME_SOURCE;}
-export function utf8Bytes(text:string){const result:number[]=[];for(const character of text){const n=character.codePointAt(0)!;if(n<128)result.push(n);else if(n<2048)result.push(192|(n>>6),128|(n&63));else if(n<65536)result.push(224|(n>>12),128|((n>>6)&63),128|(n&63));else result.push(240|(n>>18),128|((n>>12)&63),128|((n>>6)&63),128|(n&63));}return new Uint8Array(result);}
+/** Native has no TextEncoder; allocate the final byte buffer without a number[] copy. */
+export function utf8Bytes(text:string){
+ const result=new Uint8Array(utf8Length(text));let at=0;
+ for(const character of text){
+  let n=character.codePointAt(0)!;
+  if(n>=0xd800&&n<=0xdfff)n=0xfffd;
+  if(n<128)result[at++]=n;
+  else if(n<2048){result[at++]=192|(n>>6);result[at++]=128|(n&63);}
+  else if(n<65536){result[at++]=224|(n>>12);result[at++]=128|((n>>6)&63);result[at++]=128|(n&63);}
+  else{result[at++]=240|(n>>18);result[at++]=128|((n>>12)&63);result[at++]=128|((n>>6)&63);result[at++]=128|(n&63);}
+ }
+ return result;
+}
 export function engineExportFiles(project:ShaderProject,manifest:EffectManifest){validateProject(project);const issues=engineExportIssues(project);if(issues.length)throw Error(issues.join('\n'));const files:Record<string,string>={
  'effect.mjs':effectModule(manifest),'effect.d.mts':`import {Component} from '@haiyue/engine/ecs';
 export interface EffectOptions {width?:number;height?:number;onTexture?:(texture:GPUTexture,effect:ShaderEffect)=>void;loadTexture?:(device:GPUDevice,asset:unknown)=>Promise<{texture:GPUTexture;width:number;height:number;cube?:boolean;owned?:boolean}>}

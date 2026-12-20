@@ -4,6 +4,10 @@
 `@haiyue/engine` 的 WebGPU 设备、画布、帧循环、Scene、BasicMaterial 和 OrbitControl。
 只使用公开包导出，不依赖相邻仓库源码。Web/PWA 与 Electron 通过 Editor App Kit 使用同一构建产物。
 
+网页操作图标使用 `@haiyue/ui/icon` 的 `hy-icon`。由于 npm 上的 0.5.0 尚未包含该入口，项目将带图标的 Haiyue UI 本地构建固定在 `vendor/haiyue-ui-0.5.0-icons.tgz`。升级图标后，在项目根目录先运行 `npm run build`，再运行 `npm run snapshots:icons -w ./mobile`，将原生端需要的 SVG 和 PNG 同步到 `mobile/resources/gallery-actions`。
+
+Rollup 构建默认超时为 5 分钟；产物包含本地 Shader 编译工具，压缩阶段可能超过 2 分钟。可通过 `ROLLUP_BUILD_TIMEOUT_MS`（正整数毫秒）调整期限，真实编译错误仍立即导致构建失败。
+
 ## 启动
 
 在 ShaderLab 仓库根目录（Shader Editor 的转换编译器需要 Node.js 24.12+；浏览器使用时不需要安装 Node）：
@@ -28,7 +32,15 @@ npm run app:check -w ./web
 
 ## 创作与保存
 
-- Gallery 包含七个可编辑示例：Aurora ribbons、Liquid chrome、Neon passage、Afterglow、Key light、Sliding city、Minefield。
+- 网页工作台使用石墨黑与青蓝配色。代码区的「运行」支持 Ctrl/⌘+Enter；「编译选项」集中管理自动编译与粘贴识别。
+  项目栏可直接打开参数或导出菜单（HYA、工程、引擎 ZIP、GLSL、PNG）；预览下方的「通道」可收起纹理面板并恢复原有分割比例。
+  Gallery 的筛选折叠在「筛选与排序」中。界面适配桌面与窄屏，支持中文、英文、日文。
+  构建后可运行 `npm run test:workbench -w ./web` 验证真实浏览器交互与响应式布局。
+- Gallery 包含八个可编辑的内置示例，分别是 Aurora ribbons、Liquid chrome、Neon passage、Afterglow、Key light、Sliding city、Minefield 和 Local time。
+  内置示例、官方示例和「我的作品」均以满幅画面展示，叠加分类和名称。鼠标悬停或键盘聚焦时实时播放，移开后恢复静态图。
+  「我的作品」预览已保存的版本。分类优先显示第一个标签，其次是文件夹名，未设置时显示 Shader 语言。
+  点击右上角的「更多操作」可收藏、取消收藏、复制、投稿或删除作品。确认删除后可从回收站恢复。
+  所有卡片共用一个实时预览，预览时关闭声音和摄像头。系统启用“减少动态效果”时只显示静态图。
   缩略图在进入 Gallery 时通过真实 Haiyue GPU 渲染生成，直接加载编辑页后返回也会生成。
   生成中或失败时显示状态占位；单个示例失败不会阻塞其他预览，重试只补齐缺失的截图。
   页面切换复用正在进行的任务和已成功的截图。打开示例会创建独立副本。
@@ -54,7 +66,9 @@ npm run app:check -w ./web
   返回 Gallery 时当前草稿仍保留在编辑页；保存操作同时截取当前预览。导出 `.hyshader` 可备份完整工程和上传的图片。
   导入工程会创建副本；不会覆盖现有 Gallery 作品。PNG 导出为 Image Pass 的原始输出。
 - 全屏 Canvas 和 3D 场景可随时切换。3D 模式将 Image 输出作为 Haiyue BasicMaterial 的纹理，
-  提供球体、立方体和圆环。OrbitControl 支持旋转、缩放和平移；暂停 Shader 不会冻结相机。
+  提供球体、立方体和圆环。点击模型时，射线命中最近可见三角形，按其 UV 换算为左下角原点的像素坐标传给 `iMouse`。
+  按住 Shift 拖动或长按后拖动可连续操作表面。点到背景或圆环孔洞不会触发 Shader。
+  直接拖动旋转，滚轮缩放，右键平移。暂停时也可以调整相机，旋转不会推进反馈帧。
   此模式是程序化纹理的材质预览，不是顶点位移或自定义 PBR 光照编辑器。
 - 编译是原子替换：全部 Pass 和图片准备完成后才生效。失败保留最后一次成功预览。
   修改代码或切换工程使旧的异步编译结果失效。错误行号已减去编辑器包装代码。

@@ -83,13 +83,19 @@ Three.js、Unity、Godot、PlayCanvas 和 Babylon.js 支持单个 Image Pass、C
 
 组件使用公开的 `@haiyue/engine/ecs` API，要求 Haiyue Engine 0.2.0，输出可供 `BasicMaterial.texture` 使用的纹理。支持 Image / Buffer A–D / Common、静态图片 / 立方体贴图 / 内置素材、8 槽参数与工程预设、鼠标输入、ECS 动画、暂停、重置、调整尺寸及释放资源。反馈 Buffer 保留当前/上一帧语义，格式为 `rgba16float`；与 Web 的 `rgba32float` 路径可能有精度差异。每帧在 `onTexture` 中更新材质纹理，避免持有交换前的旧纹理。
 
+Web 的「⋯ → 导出 HYA 素材」和 App 的「作品操作 → 导出 HYA 素材」可直接生成单个 `.hya` 文件。可设置画面宽高、播放时长和循环；勾选「持续播放（不限时长）」后，时间持续累加并保留反馈，直到播放器暂停或停止，此时无需填写时长或开启循环。定时循环回到起点时清空反馈。文件包含实时 WGSL、参数与预设、Image / Buffer、静态纹理和可编辑工程，播放时继续计算 Shader；不包含 Sound、相机、视频或键盘实时输入。
+
+HYA 使用当前 v3 容器及 `org.haiyue.shader-effect@1` 必需扩展。接收端需要本次同步更新的 Haiyue HYA Shader 播放能力：从 `@haiyue/extensions/animation` 调用 `createAnimationShaderEffects({device: engine.device})`，将其 `parse` 传给 HYA parser/asset loader，将 `runtimeExtensions` 传给 `Animation2DComponent`。普通 `Animation2DSystem` / `Animation2DRenderSystem` 驱动播放；通过 `shaders.instances` 中实例的 `setParameter()`、`applyPreset()` 和 `setMouse()` 实时交互。旧播放器会明确报告缺少必需扩展。Native 接收端通过扩展的 `loadTexture` 端口上传静态图片。
+
+不限时长素材使用 `endBehavior: 'continue'`，需要配套的新版 HYA parser 和播放器；时间跨过工程的采样区间后仍继续推进，不会触发循环重置。旧 parser 会拒绝这个新增播放模式。
+
 浏览器默认解码包内静态图片；Native 宿主注入 `loadTexture(device, asset)`，返回同设备的 `{texture,width,height,cube,owned}`。相机、视频、键盘实时纹理及 Sound 需要宿主接入，当前会在导出面板指出具体 Pass / Channel 并阻止导出；2D/3D 预览外壳和 MSAA 属于宿主。设备丢失后需重新创建组件。具体生命周期和单位见包内 README。
 
 回归：`node web/test/product-p2-browser.mjs` 验证真实界面、HLSL 导出 ZIP、公开引擎 ECS、GPU 像素、反馈、立方体贴图及持久化；iPad 可用隔离验收参数 `--shaderlab-ui-check --shaderlab-p2-check`，报告写入 `Documents/shaderlab-p2.json`，普通启动不会运行测试。
 
 ## 官方示例
 
-GitHub 示例在 Web 和 App 中显示为「官方示例」，并展示作者、更新日期及可选分类。打开后是可编辑副本，保存后进入「我的作品」。
+GitHub 示例在 Web 和 App 中显示为「官方示例」。网页版卡片只显示名称和分类，作者和更新日期保留在卡片的无障碍说明中。App 直接展示作者、更新日期及可选分类。打开后是可编辑副本，保存后进入「我的作品」。
 
 1. 在「我的作品」或编辑页的作品操作中选择「投稿官方示例」，填写作者名称和可选分类。导出的 `*.example.json` 包含公开用的工程、素材、作者和导出当天的更新日期。
 2. Fork `HaiyueStudio/ShaderLab`，把这一个文件加入 Fork 的 `web/examples/contributions/`，然后向官方仓库的 `main` 分支创建 Pull Request。更新已有示例时，替换仓库中对应的投稿文件以保留示例 ID。[GitHub Fork PR 指南](https://docs.github.com/en/pull-requests/how-tos/create-pull-requests/creating-a-pull-request-from-a-fork)
@@ -193,6 +199,8 @@ bundle 命令验证平台 JavaScript、原生桥接引用和随包资源，不�
 G07 默认启用共享工程信息、设置和预览工具栏；WebComponent 与 NativeScript 使用同一页面定义，CodeMirror/TextView 和 GPU Canvas 保留平台实现。见 [G07 验证记录](review/m24-ui/g07/README.md) 与 [页面架构决策](docs/for-ai/adr/2026-10-17-g07-shared-editor-views.md)。当前使用仓内锁定的私有 UI/Native 预览包，尚未达到完整发布验收条件。Web 可用 `?ui=legacy` 回退；原页面浏览器回归由 `test:browser` 显式运行 legacy 路径，同时先验证共享页面。
 
 ## 依赖与迁移
+
+Web 和移动端共用 npm 发布的 `@haiyue/ui@0.5.0`。当前私有 `@haiyue/native@0.1.4-p1.9` 的可选 peer 仍固定为旧版 UI，根目录的 `overrides` 仅为该适配器复用项目的 UI 版本。升级 Native 后，若它已声明兼容范围，可移除此覆盖并运行 `npm ls @haiyue/ui` 检查解析结果。
 
 不引用相邻仓库源码。Engine/UI 使用公开包导出。尚未公开发布的 Editor 基础包、Native 桥接以私有 tarball 固定在 vendor/，Native 包内 provenance.json 记录来源文件哈希。Webpack 固定在与 NativeScript 5.0.38 兼容的 5.111.1；Canvas 2.1.18 两处桥接补丁按原文件 SHA256 验证后应用。
 
