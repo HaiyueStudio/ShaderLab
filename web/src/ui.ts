@@ -1,13 +1,15 @@
 import { defineContextMenuComponents, defineSelectComponents, defineSplitComponents, defineCheckboxComponents, defineDropdownComponents, defineNotificationComponents, type HYSplit } from '@haiyue/ui';
 import { shaderReference } from '../../shared/dist/views/shader-reference.js';
 import { localizeStaticUI } from './settings.js';
+import { defineInputComponents } from '@haiyue/ui/input';
+import { defineToastComponents } from '@haiyue/ui/toast';
 import { defineIconComponents } from '@haiyue/ui/icon';
 
 /** Use the installed UI package's public components and theme tokens. */
 export function initializeUI(): () => void {
-  defineIconComponents();
+  defineIconComponents(); defineInputComponents();
   defineContextMenuComponents(); defineSelectComponents(); defineSplitComponents(); defineCheckboxComponents(); defineDropdownComponents();
-  defineNotificationComponents();
+  defineNotificationComponents(); defineToastComponents();
   const reference=document.getElementById('builtin-variables')!,referenceButton=document.getElementById('builtin-variables-button')!,list=reference.querySelector('dl')!;
   for(const [name,description] of shaderReference){const term=document.createElement('dt'),detail=document.createElement('dd');term.textContent=name;detail.textContent=description;list.append(term,detail);}
   const placeReference=(event:Event)=>{if((event as ToggleEvent).newState!=='open')return;const rect=referenceButton.getBoundingClientRect(),width=Math.min(500,innerWidth-24),top=Math.max(12,Math.min(rect.bottom+8,innerHeight-160));reference.style.width=width+'px';reference.style.left=Math.max(12,Math.min(rect.right-width,innerWidth-width-12))+'px';reference.style.top=top+'px';reference.style.maxHeight=(innerHeight-top-12)+'px';};

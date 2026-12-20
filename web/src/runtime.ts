@@ -113,7 +113,7 @@ export class ShaderRuntime {
   onFrame: ((state: ReturnType<ShaderRuntime['status']>) => void) | undefined;
   onError: ((message: string) => void) | undefined;
 
-  constructor(readonly canvas: HTMLCanvasElement) {
+  constructor(readonly canvas: HTMLCanvasElement, private readonly sizing: 'auto' | 'manual' = 'auto') {
     this.engine = new HaiyueEngine({ ...(navigator.gpu ? { gpu: shaderGpuProvider(navigator.gpu) } : {}), canvas, msaaSamples: 1, devicePixelRatio: 1, recoverDeviceLost: false,
       clearColor: { r: 0.018, g: 0.024, b: 0.032, a: 1 } });
   }
@@ -313,7 +313,7 @@ export class ShaderRuntime {
     return { texture, view: texture.createView({ format: display ? 'rgba8unorm' : format, dimension: cube ? 'cube' : '2d' }), width, height };
   }
   private resize() {
-    this.engine.resizeToDisplaySize();
+    if (this.sizing === 'auto') this.engine.resizeToDisplaySize();
     const scale = this.active!.project.preview.scale;
     const w = this.exportSize?.width ?? Math.max(1, this.engine.width * scale), h = this.exportSize?.height ?? Math.max(1, this.engine.height * scale);
     const cap = Math.min(1, 2048 / Math.max(w, h), Math.sqrt(1_048_576 / (w * h)));

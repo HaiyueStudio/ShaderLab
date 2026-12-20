@@ -11,6 +11,7 @@ export interface ShaderEditorPorts {
   previewModeChanged(): void;
   playbackChanged(action:'play'|'step'|'reset'): void;
   compiled(): void;
+  saved?(message: string): void;
   exportProject(): void | Promise<unknown>;
 }
 export interface ShaderEditorViewState {
@@ -92,8 +93,11 @@ export class ShaderEditorController implements HYStore<ShaderEditorViewState, HY
   async save(): Promise<boolean> {
     this.flush(); const session = this.application.state.session;
     const saved = await this.application.save();
-    if (!this.dead && session === this.application.state.session) this.report(saved
-      ? (selectors.dirty(this.application.state) ? '已保存；仍有新的修改' : '作品已保存') : '已取消保存');
+    if (!this.dead && session === this.application.state.session) {
+      const message = saved ? (selectors.dirty(this.application.state) ? '已保存；仍有新的修改' : '作品已保存') : '已取消保存';
+      this.report(message);
+      if (saved) this.ports.saved?.(message);
+    }
     return saved;
   }
   async exportProject(): Promise<void> { this.flush(); await this.ports.exportProject(); }

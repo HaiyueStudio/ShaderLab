@@ -60,7 +60,7 @@ const report=await runEditorBrowserScenario({root,route,downloadDirectory:out,fa
  scenario:async({evaluate,click,waitFor,cdp,assertNoBrowserErrors})=>{
   await evaluate('shaderEditor.open('+JSON.stringify(p)+')');
   const before=await evaluate('JSON.stringify(shaderEditor.getProject())');
-  await click('document.getElementById("product-menu")');await click('document.getElementById("hya-export-button")');
+  await click('document.getElementById("quick-export")');await click('document.getElementById("quick-export-hya")');
   await waitFor(()=>evaluate('document.getElementById("hya-export")?.open'),'HYA export panel');
   await evaluate('document.getElementById("hya-export-width").value="8192"');await click('document.getElementById("hya-export-download")');
   await waitFor(()=>evaluate('document.querySelector("#hya-export .recovery-error").textContent.includes("2048")'),'invalid size error');
@@ -76,7 +76,7 @@ const report=await runEditorBrowserScenario({root,route,downloadDirectory:out,fa
   const continuous=structuredClone(feedback);continuous.name='Continuous HYA';continuous.passes[4].code='fn mainImage(p:vec2f)->vec4f{return vec4f(channel0(p/iResolution.xy).r,iParams[0].x,iTime/120.0,1.0);}';
   await evaluate('shaderEditor.open('+JSON.stringify(continuous)+')');
   const continuousBefore=await evaluate('JSON.stringify(shaderEditor.getProject())');
-  await click('document.getElementById("product-menu")');await click('document.getElementById("hya-export-button")');
+  await click('document.getElementById("quick-export")');await click('document.getElementById("quick-export-hya")');
   await evaluate('document.getElementById("hya-export-width").value="32";document.getElementById("hya-export-height").value="16";document.getElementById("hya-export-duration").value="1";');
   await click('document.getElementById("hya-export-unlimited")');
   assert.equal(await evaluate('document.getElementById("hya-export-duration").disabled&&document.getElementById("hya-export-loop").disabled'),true);
@@ -94,7 +94,7 @@ const report=await runEditorBrowserScenario({root,route,downloadDirectory:out,fa
   if(gpu){assert.deepEqual(gpu.initial,[64,0,255,255]);assert.deepEqual(gpu.parameter,[191,0,255,255]);assert.ok(Math.abs(gpu.timed[1]-26)<=1);assert.equal(gpu.preset[0],255);assert.ok(Math.abs(gpu.first[0]-26)<=1);assert.ok(Math.abs(gpu.second[0]-51)<=1);assert.deepEqual(gpu.reset,gpu.first);assert.deepEqual(gpu.cubePixel,[255,0,0,255]);assert.equal(gpu.instancesAfterRemoval,0);assert.ok(gpu.rendered>=1);assert.deepEqual(gpu.errors,[]);}
   if(gpu){const c=gpu.continuous;assert.ok(Math.abs(c.time-60.05)<1e-6);assert.equal(c.frameAfter,c.frameBefore+1);assert.equal(c.visible,true);assert.equal(c.playing,true);assert.equal(c.completed,false);assert.ok(c.after[0]>c.before[0]);assert.ok(c.after[2]>=127);assert.deepEqual(c.paused,c.after);assert.equal(c.pausedTime,c.time);assert.ok(Math.abs(c.resumedTime-60.25)<1e-6);assert.deepEqual(c.reset,c.first);}
   const invalid=structuredClone(p);invalid.passes[4].channels[0]={kind:'keyboard'};await evaluate('shaderEditor.open('+JSON.stringify(invalid)+')');
-  await click('document.getElementById("product-menu")');await click('document.getElementById("hya-export-button")');assert.equal(await evaluate('document.getElementById("hya-export-download").disabled'),true);
+  await click('document.getElementById("quick-export")');await click('document.getElementById("quick-export-hya")');assert.equal(await evaluate('document.getElementById("hya-export-download").disabled'),true);
   assertNoBrowserErrors();return{status:'passed',download:bytes.byteLength,gpu};
  }});
 writeFileSync(resolve(out,'report.json'),JSON.stringify(report,null,2));console.log(JSON.stringify({out,...report},null,2));

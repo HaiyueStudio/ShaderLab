@@ -706,7 +706,7 @@ fn mainImage(p: vec2f) -> vec4f {
     const partialPreviews=await examplePreviews();
     assert.deepEqual(partialPreviews,originalPreviews.slice(1));
     assert.match(await evaluate('document.querySelector("#examples .thumbnail-placeholder").textContent'),/预览暂不可用/);
-    assert.equal(await evaluate('document.getElementById("hero-thumbnail").hidden'),true);
+    assert.equal(await evaluate('!document.querySelector("#hero-example img")'),true);
     await shot('gallery-preview-failure.png');
     await evaluate('document.getElementById("retry-example-previews").scrollIntoView({block:"center"})');
     await click(el('retry-example-previews'));
@@ -714,8 +714,8 @@ fn mainImage(p: vec2f) -> vec4f {
     assert.deepEqual(await examplePreviews(),originalPreviews,'reloaded/retried previews match their original rendered examples');
     assert.equal(await evaluate('window.__thumbnailTest.calls'),9,'only the failed preview is regenerated');
     assert.equal(await evaluate('document.querySelectorAll(".thumb-render").length'),0,'thumbnail renderer is released');
-    assert.equal(await evaluate('document.getElementById("hero-thumbnail").src'),originalPreviews[0].src);
-    assert.equal(await evaluate('document.getElementById("hero-preview-state").hidden'),true);
+    assert.equal(await evaluate('document.querySelector("#hero-example img").src'),originalPreviews[0].src);
+    assert.equal(await evaluate('!document.querySelector("#hero-example .thumbnail-placeholder")'),true);
     await evaluate('window.__thumbnailTest.restore(); delete window.__thumbnailTest');
     await shot('gallery-after-editor-reload.png');
     checks.push('cold #editor load then Gallery produces the correct eight thumbnails; overlapping navigation shares one job; per-example failure is isolated, placeholders are explicit and retry reuses successful previews');

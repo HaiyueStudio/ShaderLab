@@ -18,7 +18,7 @@ const report=await runEditorBrowserScenario({root,route:'web/app-dist/index.html
     const tap=async id=>{await evaluate(`${el(id)}.scrollIntoView({block:'nearest'})`);await nextPaint();await click(el(id));};
     const escape=async()=>{for(const type of ['keyDown','keyUp'])await cdp.call('Input.dispatchKeyEvent',{type,key:'Escape',code:'Escape',windowsVirtualKeyCode:27});await nextPaint();};
     const settled=()=>waitFor(()=>evaluate('shaderEditor.getApplicationState().compile.status==="ready" && shaderEditor.getStatus()?.frame>2'),'compiled GPU preview');
-    await waitFor(()=>evaluate('!document.getElementById("hero-thumbnail").hidden'),'featured shader thumbnail');
+    await waitFor(()=>evaluate('document.querySelector("shader-gallery-card#hero-example img")?.naturalWidth>0'),'featured shader thumbnail');
     await waitFor(()=>evaluate('document.querySelectorAll("#examples img[src]").length===8'),'shader thumbnails');
     await waitFor(()=>evaluate('!document.querySelector(".thumb-render")'),'poster GPU resources released');
     const initialListeners=await evaluate('__editorE2EListenerCount()');
@@ -28,13 +28,45 @@ const report=await runEditorBrowserScenario({root,route:'web/app-dist/index.html
         assert.deepEqual(state,[name,'true',true],selector+' renders its Haiyue icon');
       }
     };
-    await checkIcons({'#settings-button':'settings','#new-project':'plus','#import-project':'upload','.search':'search'});
+    await checkIcons({'#settings-button':'settings','#help-button':'info','#new-project':'plus','#import-project':'upload'});
+    assert.equal(await evaluate('document.querySelector(".brand").textContent.trim()'),'ShaderLab');
+    assert.equal(await evaluate('document.querySelector(".topbar").textContent.includes("HAIYUE ENGINE")'),false);
+    await tap('help-button');
+    assert.equal(await evaluate('document.getElementById("help-dialog").open'),true);
+    await escape();
+    await waitFor(()=>evaluate('!document.getElementById("help-dialog").open'),'guide closes');
+    checks.push('ShaderLab header has an accessible info icon that opens the guide');
     await shot('gallery');
     const move = (x,y) => cdp.call('Input.dispatchMouseEvent',{type:'mouseMoved',x,y});
-    const hover = async index => {
-      const {x,y} = await evaluate(`(()=>{const b=document.querySelectorAll('#examples .card-open')[${index}].getBoundingClientRect();return {x:b.left+b.width/2,y:b.top+b.height/2};})()`);
+    for(const [width,height,expected] of [[390,844,260],[768,1024,300],[1440,900,330]]){
+      await cdp.call('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:width<800});
+      await evaluate('window.scrollTo(0,0)');await nextPaint();
+      const hero=await evaluate(`(()=>{
+        const card=document.querySelector('#gallery-hero > shader-gallery-card:defined');
+        const box=card.getBoundingClientRect(),img=card.querySelector('img').getBoundingClientRect();
+        const grid=getComputedStyle(card.parentElement).gridTemplateColumns.split(' ');
+        return {height:box.height,width:box.width,column:parseFloat(grid.at(-1)),
+          filled:Math.abs(img.width-card.clientWidth)<1 && Math.abs(img.height-card.clientHeight)<1,
+          shared:card.querySelector('img').src===document.querySelector('#examples img').src,
+          title:card.querySelector('h3').textContent,tag:card.querySelector('.card-tag').textContent};
+      })()`);
+      assert.equal(hero.height,expected);
+      assert.ok(Math.abs(hero.width-hero.column)<1 && hero.filled && hero.shared,JSON.stringify(hero));
+      assert.equal(hero.title,'Aurora ribbons');assert.equal(hero.tag,'PROCEDURAL');
+      if(width===390)await shot('featured-mobile');
+    }
+    const hover = async (index,u=.5,v=.5) => {
+      const {x,y} = await evaluate(`(()=>{const b=document.querySelectorAll('#examples .card-open')[${index}].getBoundingClientRect();return {x:b.left+b.width*${u},y:b.top+b.height*${v}};})()`);
       await move(x,y);
     };
+    const pose=selector=>evaluate(`(()=>{
+      const button=document.querySelector(${JSON.stringify(selector)});
+      const face=button.querySelector('.card-face'),canvas=face.querySelector('canvas.ready');
+      const transform=getComputedStyle(face).transform;
+      const m=new DOMMatrix(transform==='none'?undefined:transform);
+      return {x:m.m23,y:m.m13,transform,box:button.getBoundingClientRect().toJSON(),
+        pixels:canvas && [canvas.width,canvas.height]};
+    })()`);
     await evaluate('document.getElementById("examples").scrollIntoView({block:"center"})');await nextPaint();
     const cardShot=async name=>{
       const clip=await evaluate(`(()=>{const r=document.getElementById('examples').getBoundingClientRect();return {x:r.left+scrollX-20,y:r.top+scrollY-20,width:r.width+40,height:r.height+40,scale:1};})()`);
@@ -42,6 +74,8 @@ const report=await runEditorBrowserScenario({root,route:'web/app-dist/index.html
       writeFileSync(resolve(out,name+'.png'),Buffer.from(result.result.data,'base64'));
     };
     await cardShot('example-cards');
+    assert.equal(await evaluate('document.querySelectorAll("#examples > shader-gallery-card:defined").length'),8);
+    const glowCount=()=>evaluate('document.getAnimations().filter(a=>a.animationName==="gallery-card-glow").length');
     assert.ok(await evaluate(`[...document.querySelectorAll('#examples .card-open')].every(button=>{
       const art=button.querySelector('img').getBoundingClientRect(),r=button.getBoundingClientRect();
       return art.width===r.width && art.height===r.height && button.innerText.trim().split('\\n').filter(Boolean).length===2;
@@ -55,19 +89,56 @@ const report=await runEditorBrowserScenario({root,route:'web/app-dist/index.html
     await waitFor(async()=>await pixels()!==firstFrame,'GPU pixels animate under stationary pointer',5000);
     await hover(1);await hover(2);await waitFor(()=>live(2),'latest card takes over playback',10000);
     assert.equal(await evaluate('document.querySelectorAll(".example-playback").length'),1);
+    assert.equal(await glowCount(),1);
+    const glow=await evaluate(`(()=>{
+      const card=document.querySelectorAll('#examples .card-face')[2];
+      const pulse=card.getAnimations().find(a=>a.animationName==='gallery-card-glow');
+      if(!pulse || pulse.playState!=='running' || pulse.effect.getTiming().iterations!==Infinity)return false;
+      const duration=pulse.effect.getTiming().duration;
+      pulse.pause();
+      const shadowAt=time=>{pulse.currentTime=time;return getComputedStyle(card).boxShadow;};
+      const dim=shadowAt(0),bright=shadowAt(duration/2),end=shadowAt(duration);
+      pulse.currentTime=duration/2;
+      return dim!==bright && bright!=='none' && dim===end;
+    })()`);
+    assert.ok(glow,'hover animates the outer box shadow through a full cycle');
+    const third='#examples shader-gallery-card:nth-child(3) .card-open';
+    const neutral=await pose(third);
+    await hover(2,.1,.1);
+    await waitFor(async()=>{const p=await pose(third);return p.x>.04 && p.y>.05;},'upper left tilt',3000);
+    await hover(2,.9,.9);
+    await waitFor(async()=>{const p=await pose(third);return p.x<-.04 && p.y<-.05;},'lower right tilt',3000);
+    const tilted=await pose(third);
+    assert.deepEqual(tilted.box,neutral.box,'tilt preserves the pointer hit area');
+    assert.deepEqual(tilted.pixels,neutral.pixels,'moving across a card keeps the live GPU resolution stable');
+    assert.ok(Math.abs(tilted.x)<.08 && Math.abs(tilted.y)<.1,'rotation stays subtle');
     await cardShot('hover');
     await move(2,2);
+    await waitFor(async()=>(await pose(third)).transform==='none','card settles flat on leave',3000);
+    assert.equal(await glowCount(),0);
     assert.equal(await evaluate('document.querySelectorAll(".example-playback").length'),0);
     await waitFor(async()=>await evaluate('__editorE2EListenerCount()')===initialListeners,'idle preview releases event listeners',5000);
     await cdp.call('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
-    await hover(1);await evaluate('new Promise(resolve=>setTimeout(resolve,250))');
+    await hover(1,.9,.1);await evaluate('new Promise(resolve=>setTimeout(resolve,250))');
+    assert.equal((await pose('#examples shader-gallery-card:nth-child(2) .card-open')).transform,'none');
+    assert.equal(await glowCount(),0);
     assert.equal(await evaluate('document.querySelectorAll(".example-playback").length'),0);
     await cdp.call('Emulation.setEmulatedMedia',{features:[]});
     await hover(0);await waitFor(()=>live(0),'preview resumes',10000);
-    await click('document.querySelector("#examples .card-open")');await settled();
+    await evaluate('window.scrollTo(0,0)');await nextPaint();
+    const featured=await evaluate('document.querySelector("#hero-example .card-open").getBoundingClientRect().toJSON()');
+    await move(featured.x+featured.width*.87,featured.y+featured.height*.18);
+    await waitFor(()=>evaluate('!!document.querySelector("#hero-example canvas.ready")'),'featured shader plays',10000);
+    await waitFor(async()=>(await pose('#hero-example .card-open')).y<-.04,'featured card tilts',3000);
+    assert.equal(await evaluate('document.querySelectorAll(".example-playback").length'),1);
+    assert.equal(await glowCount(),1);
+    await shot('featured-hover');
+    await click('document.querySelector("#hero-example .card-open")');await settled();
     assert.equal(await evaluate('document.querySelectorAll(".example-playback").length'),0);
     assert.equal(await evaluate('shaderEditor.getProject().name'),'Aurora ribbons');
-    checks.push('full-bleed cards play live GPU frames, switch on hover, stop on leave and click, and respect reduced motion');
+    checks.push('featured card fills the original 330/300/260px layout, shares poster and playback, and opens the example');
+    checks.push('gallery cards animate one box shadow and one GPU preview, stop on leave and respect reduced motion');
+    checks.push('3D tilt tracks both axes, keeps hit areas and GPU sizes stable, and returns to rest');
     await evaluate(`shaderEditor.open(${JSON.stringify(project)})`);await settled();
     await evaluate(`window.__workbench={canvas:document.getElementById('shader-canvas'),editor:document.querySelector('#code-editor .cm-editor'),ratio:document.getElementById('preview-split').getAttribute('ratio'),layout:localStorage.getItem('haiyue.shader-editor.layout.v1'),source:shaderEditor.getProject().passes.find(p=>p.id==='image').code}`);
     await tap('compile');await settled();
@@ -104,7 +175,9 @@ const report=await runEditorBrowserScenario({root,route:'web/app-dist/index.html
 
     await tap('quick-parameters');await waitFor(()=>evaluate('document.getElementById("parameters-dialog")?.open'),'direct parameters');
     await click('document.querySelector("#parameters-dialog header button")');
-    await tap('quick-export');await shot('export-menu');await tap('quick-export-hya');
+    await tap('quick-export');await shot('export-menu');
+    assert.equal(await evaluate('document.querySelector("#workbench-export #quick-export-hya span").textContent'),'导出 HYA 素材');
+    await tap('quick-export-hya');
     await waitFor(()=>evaluate('document.getElementById("hya-export")?.open'),'direct HYA export');
     assert.equal(await evaluate('!!document.getElementById("hya-export-unlimited")'),true);
     await click('document.querySelector("#hya-export header button")');
@@ -118,6 +191,8 @@ const report=await runEditorBrowserScenario({root,route:'web/app-dist/index.html
       await evaluate('window.scrollTo(0,0)');await nextPaint();
       const layout=await evaluate(`(()=>{const box=id=>{const r=document.getElementById(id).getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height};};return {page:document.documentElement.scrollWidth,viewport:innerWidth,height:innerHeight,bottom:document.getElementById('workspace-split').getBoundingClientRect().bottom,controls:['back-gallery','quick-parameters','quick-export','product-menu'].map(box),name:document.querySelector('[data-hy-key="/shader-project/name/field"]').getBoundingClientRect().toJSON(),run:box('compile')};})()`);
       assert.ok(layout.page<=width+1,`${width}px horizontal overflow: ${JSON.stringify(layout)}`);
+      await checkIcons({'#help-button':'info','#settings-button':'settings'});
+      assert.ok(await evaluate('document.querySelector(".brand strong").getBoundingClientRect().width>0'));
       for(const r of layout.controls)assert.ok(r.left>=0 && r.right<=width && r.width>=32,JSON.stringify(layout));
       assert.ok(layout.name.width>=150,`${width}px project name has room`);
       assert.ok(layout.run.left>=0&&layout.run.right<=width,`${width}px run button visible horizontally`);
@@ -143,10 +218,27 @@ const report=await runEditorBrowserScenario({root,route:'web/app-dist/index.html
     await checkIcons({'#compile':'play','#quick-export':'chevron-down','#product-menu':'more-horizontal','#undo-source':'undo','#redo-source':'redo','#capture':'download','#fullscreen':'expand','#add-pass':'plus'});
     checks.push('Haiyue toolbar icons render after Chinese, English and Japanese locale changes');
 
-    await evaluate('shaderEditor.save()');await tap('nav-gallery');
+    await click('document.querySelector(\'[data-hy-key="/shader-project/actions/save"]\')');
+    const toast = 'document.querySelector("hy-toast")';
+    await waitFor(()=>evaluate(toast+'.shadowRoot.querySelector(\'[data-type="success"] [part="message"]\')?.textContent==="作品已保存"'),'save success toast');
+    await waitFor(()=>evaluate(toast+'.size===0'),'save toast auto-dismiss');
+    checks.push('clicking Save shows a temporary success toast');
+    await tap('nav-gallery');
     const saved=selector=>`document.querySelector("#saved-projects ${selector}")`;
     const more=saved('.card-more'),menu=saved('.card-menu'),favorite=saved('[data-action=favorite]');
     await waitFor(()=>evaluate(saved('img')+'?.naturalWidth>0'),'saved poster',10000);
+    const search=el('gallery-search');
+    assert.ok(await evaluate(search+'.matches("hy-input:defined[type=search]")'));
+    await evaluate(search+'.scrollIntoView({block:"center"})');await nextPaint();
+    await click(search+'.shadowRoot.querySelector("[part=search-button]")');
+    assert.equal(await evaluate(search+'.shadowRoot.activeElement?.type'),'search');
+    await cdp.call('Input.insertText',{text:'no-matching-project'});
+    assert.equal(await evaluate('document.getElementById("saved-projects").childElementCount'),0);
+    await click(search+'.shadowRoot.querySelector("[part=clear-button]")');
+    assert.equal(await evaluate(search+'.value'),'');
+    await waitFor(()=>evaluate(saved('img')+'?.naturalWidth>0'),'clearing search restores saved poster');
+    await shot('gallery-search');
+    checks.push('Haiyue search filters projects as typed and restores them on clear');
     await evaluate(saved('.card-open')+'.scrollIntoView({block:"center"})');await nextPaint();
     const savedRect=await evaluate(saved('.card-open')+'.getBoundingClientRect().toJSON()');
     const poster=await evaluate(saved('img')+'.getBoundingClientRect().toJSON()');
@@ -154,6 +246,8 @@ const report=await runEditorBrowserScenario({root,route:'web/app-dist/index.html
     assert.equal(await evaluate(menu+'.matches(":popover-open")'),false);
     await move(savedRect.x+savedRect.width/2,savedRect.y+savedRect.height/2);
     await waitFor(()=>evaluate('!!'+saved('canvas.ready')),'saved shader plays on hover',10000);
+    assert.equal(await evaluate('!!document.querySelector("#saved-projects > shader-gallery-card:defined canvas.ready")'),true);
+    assert.equal(await glowCount(),1);
     const savedShot=async name=>{
       const clip=await evaluate(`(()=>{const r=${saved('.shader-card')}.getBoundingClientRect();return {x:r.left+scrollX-18,y:r.top+scrollY-18,width:r.width+36,height:r.height+84,scale:1};})()`);
       const result=await cdp.call('Page.captureScreenshot',{format:'png',clip,captureBeyondViewport:false});
@@ -163,6 +257,7 @@ const report=await runEditorBrowserScenario({root,route:'web/app-dist/index.html
     await click(more);await nextPaint();
     assert.equal(await evaluate('!!'+saved('canvas')),false);
     assert.equal(await evaluate(menu+'.matches(":popover-open")'),true);
+    assert.equal(await glowCount(),0);
     assert.deepEqual(await evaluate(`[...${menu}.children].map(el=>el.textContent)`),['收藏','复制','投稿','删除']);
     await checkIcons({'.card-more':'more-horizontal','.card-menu [data-action=favorite]':'star','.card-menu [data-action=copy]':'copy','.card-menu [data-action=contribute]':'upload','.card-menu [data-action=delete]':'trash'});
     await savedShot('saved-menu');

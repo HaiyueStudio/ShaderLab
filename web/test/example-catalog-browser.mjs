@@ -34,6 +34,7 @@ try {
       await click(retry);
       const card='document.querySelector("[data-example=waves] .card-open")';
       await waitFor(()=>evaluate('!!('+card+')'),'published example card');
+      assert.ok(await evaluate(card+'.closest("shader-gallery-card:defined")!==null'));
       assert.match(await evaluate('('+card+').getAttribute("aria-description")'),/Wave Artist.*2026-05-12/);
       assert.equal(await evaluate('('+card+').querySelector(".card-tag").textContent'),'Patterns');
       await waitFor(()=>evaluate('('+card+').querySelector("img")?.naturalWidth>0'),'published shader poster');

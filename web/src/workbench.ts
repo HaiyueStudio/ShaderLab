@@ -54,7 +54,7 @@ export function installWorkbench(options: {
   };
   const exports = popover(exportButton, 'workbench-export', '导出作品');
   for (const [id, label, detail, action] of [
-    ['hya', 'HYA 实时素材', 'Shader · 参数 · 纹理', options.hya],
+    ['hya', '导出 HYA 素材', 'Shader · 参数 · 纹理', options.hya],
     ['project', '工程文件', '.hyshader', options.project],
     ['engine', '引擎组件', 'ZIP', options.engine],
     ['glsl', '导出到 Shadertoy', 'GLSL', options.glsl],

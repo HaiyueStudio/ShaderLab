@@ -10,7 +10,7 @@ export function localizeStaticUI(root:HTMLElement=document.body) {
   const dynamic='#compile-state,#diagnostics,#diagnostics-count,#channel-kinds,#time-label,#fps-label,#resolution-label,#notice-text,#project-count,#gpu-message';
   const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);
   while(walker.nextNode()){const node=walker.currentNode as Text;if(!node.parentElement?.closest('script,style,'+dynamic)&&node.textContent?.trim())texts.push({node,source:node.textContent});}
-  for(const node of [root,...root.querySelectorAll('*')])for(const name of ['aria-label','title','placeholder','label','alt'])if(node.hasAttribute(name))attrs.push({node,name,source:node.getAttribute(name)!});
+  for(const node of [root,...root.querySelectorAll('*')])for(const name of ['aria-label','title','placeholder','search-label','label','alt'])if(node.hasAttribute(name))attrs.push({node,name,source:node.getAttribute(name)!});
   const apply=()=>{document.documentElement.lang=getLocale();for(const {node,source} of texts)if(node.isConnected){const trim=source.trim(),text=source.replace(trim,t(trim));if(node.textContent!==text)node.textContent=text;}for(const {node,name,source} of attrs)if(node.isConnected&&node.getAttribute(name)!==t(source))node.setAttribute(name,t(source));};
   apply();return onLocaleChange(apply);
 }

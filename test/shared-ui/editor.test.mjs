@@ -94,12 +94,15 @@ test('late preview initialization and save completion cannot overwrite a newly o
 });
 
 test('cancel and failed save remain retryable with the same shared document',async()=>{
-  const x=setup();let mode='cancelled';x.application.connect({projects:{open:async()=>null,save:async()=>{if(mode==='failed')throw Error('disk full');return mode;},saveDraft:async()=>{}}});
+  const successes=[];
+  const x=setup({saved:message=>successes.push(message)});let mode='cancelled';x.application.connect({projects:{open:async()=>null,save:async()=>{if(mode==='failed')throw Error('disk full');return mode;},saveDraft:async()=>{}}});
   x.controller.dispatch({key:'/shader-project/name/field',type:'valueChange',value:'retained',reason:'keyboard',transaction:1});
   assert.equal(await x.controller.save(),false);assert.equal(x.application.state.project.name,'retained');
   mode='failed';await assert.rejects(x.controller.save(),/disk full/);assert.equal(x.application.state.save.status,'failed');
   assert.equal(saveIndicator(x.controller.getSnapshot()),'modified');assert.match(saveFeedback(x.controller.getSnapshot()),/disk full/);
+  assert.deepEqual(successes,[]);
   mode='saved';assert.equal(await x.controller.save(),true);assert.equal(x.application.state.savedRevision,x.application.state.revision);
+  assert.deepEqual(successes,['作品已保存']);
   x.controller.dispose();x.application.dispose();
 });
 

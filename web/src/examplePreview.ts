@@ -14,7 +14,7 @@ export function previewProject(project: ShaderProject): ShaderProject {
 }
 
 /** One lazy GPU surface for the entire gallery. Always keep the poster under it. */
-type PreviewSource = ShaderProject | (() => Promise<ShaderProject>);
+export type PreviewSource = ShaderProject | (() => Promise<ShaderProject>);
 export function createGalleryPreview() {
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
   const canvas = document.createElement('canvas');
@@ -62,8 +62,12 @@ export function createGalleryPreview() {
         if (!current()) return;
         clearTimeout(idleTimer);
         art.append(canvas);
-        if (!runtime) {
-          const player = runtime = new ShaderRuntime(canvas);
+        // Measure once per card. Measuring the animated bounding rect every frame
+        // would recreate the GPU targets and reset shader time as the card tilts.
+        if (runtime) {
+          runtime.engine.resizeToDisplaySize();
+        } else {
+          const player = runtime = new ShaderRuntime(canvas, 'manual');
           try { await player.initialize(); }
           catch (error) {
             runtime = undefined;
@@ -102,6 +106,7 @@ export function createGalleryPreview() {
     button.addEventListener('focus', () => { if (button.matches(':focus-visible')) play(art, project); });
     button.addEventListener('blur', leave);
     button.addEventListener('click', leave);
+    return leave;
   }
 
   const suspend = () => { stop(); release(); };
@@ -110,10 +115,7 @@ export function createGalleryPreview() {
   document.addEventListener('visibilitychange', visibility);
   reduced.addEventListener('change', motionChange);
   window.addEventListener('blur', suspend);
-  function suspendWithin(container: HTMLElement) {
-    if (owner && container.contains(owner)) suspend();
-  }
-  return {attach, suspend, suspendWithin, dispose() {
+  return {attach, suspend, dispose() {
     document.removeEventListener('visibilitychange', visibility);
     reduced.removeEventListener('change', motionChange);
     window.removeEventListener('blur', suspend);

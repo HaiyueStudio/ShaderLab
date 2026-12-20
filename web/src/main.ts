@@ -19,6 +19,7 @@ import { preferredProject, preferredSource } from '../../shared/dist/domain/pref
 import { shaderPreviewModes } from '../../shared/dist/views/presentation.js';
 import { saveIndicator, saveMessage } from '../../shared/dist/views/editor-controller.js';
 import type {} from '@haiyue/editor-app-kit';
+import type { HYToast } from '@haiyue/ui/toast';
 import type { HYSelect, HYCheckbox, HYDropdown, HYDropdownSelectDetail, HYNotification } from '@haiyue/ui';
 import { initializeUI } from './ui.js';
 import { ShaderWorkspace } from './workspace.js';
@@ -36,6 +37,8 @@ import { TutorialPage } from './tutorialPage.js';
 import { findTutorial } from './tutorialContent.js';
 import { createCubeUploader } from './cubeUpload.js';
 import { createChannelPicker, type ChannelTarget } from './channelPicker.js';
+import type { HYInput } from '@haiyue/ui/input';
+import { ShaderGalleryCard } from './galleryCard.js';
 import { ShaderChannelCard } from './channelCard.js';
 import { languageOf, sourceOf } from './sourceLanguage.js';
 import { projectTranslationOptions } from './glslProject.js';
@@ -49,7 +52,11 @@ import { exportShadertoy, exportShadertoyPass } from './shadertoyExport.js';
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const disposeUI = initializeUI();
 const notifications = document.createElement('hy-notification') as HYNotification;
-document.body.append(notifications);
+const toasts = document.createElement('hy-toast') as HYToast;
+document.body.append(notifications, toasts);
+function showSaveSuccess(message: string) {
+  toasts.success({ key: 'project-saved', message: t(message), placement: 'top', duration: 2 });
+}
 const sharedUIEnabled = new URLSearchParams(location.search).get('ui') !== 'legacy';
 let sharedUI: ReturnType<typeof mountWebSharedEditor> | undefined;
 let saveIndicatorOff = () => {};
@@ -159,7 +166,7 @@ function clearReadOnly(){readOnlyPayload='';document.body.classList.remove('read
 function playerLayout(){for(const id of ['workspace-split','preview-split']){const split=$(id);viewerSplits.set(split,Object.fromEntries(['ratio','min-second','bar-size'].map(key=>[key,split.getAttribute(key)])));split.setAttribute('min-second','0');split.setAttribute('bar-size','0');split.setAttribute('ratio','1');}const field=document.querySelector('[data-hy-key="/shader-project/name/field"]') as HTMLElement&{readOnly:boolean};if(field)field.readOnly=true;}
 const library=installLibraryFilters(()=>{savedGalleryState=undefined;renderGallery();});
 const creationTools=installCreationTools({app,library:store.creations,selection:()=>{const r=editor.view.state.selection.main;return editor.view.state.sliceDoc(r.from,r.to);},runtime:()=>workspace.runtime,compile,flush:()=>sharedUI?.controller.flushEdits(),changed:()=>{queueDraft();sync();},download,open:project=>open(project)});
-const productTools=installProductTools({app,runtime:()=>workspace.runtime,compile,flush:()=>sharedUI?.controller.flushEdits(),changed:()=>{queueDraft();sync();},download,open:project=>open(project),creations:()=>creationTools.show(),engineExport:()=>creationTools.engineExport(),hyaExport:()=>creationTools.engineExport(true)});
+const productTools=installProductTools({app,runtime:()=>workspace.runtime,compile,flush:()=>sharedUI?.controller.flushEdits(),changed:()=>{queueDraft();sync();},download,open:project=>open(project),creations:()=>creationTools.show(),engineExport:()=>creationTools.engineExport()});
 async function showReadOnly(payload:string){const project=decodeShare(payload);clearReadOnly();await open(project);readOnlyPayload=payload;document.body.classList.add('readonly-player');playerLayout();setRoute('editor');history.replaceState(null,'','#view/'+payload);const previous=document.getElementById('viewer-copy');previous?.remove();const copy=button('复制并创作',async()=>{clearReadOnly();await open(project,true);app.markModified();});copy.id='viewer-copy';document.querySelector('.project-bar')!.append(copy);}
 function basename() { return workspace.document.state.name.replace(/[<>:"/\\|?*\x00-\x1f]/g, '-').trim() || 'shader'; }
 function exportProject() { download(JSON.stringify(workspace.document.serialize(), null, 2), `${basename()}.hyshader`, 'application/json'); }
@@ -398,14 +405,9 @@ app.connect({ projects: {
         const index = saved.indexOf(summary);
         if (index < 0) return;
         saved = saved.map((item,i) => i === index ? {...item,thumbnail} : item);
-        const art = Array.from($('saved-projects').querySelectorAll<HTMLButtonElement>('.card-open'))
-          .find(card => card.dataset.project === project.id)?.querySelector('.card-art');
-        if (art) {
-          const image = art.querySelector('img') ?? new Image();
-          image.src = thumbnail; image.alt = `${project.name} Shader 预览`;
-          art.querySelector('.thumbnail-placeholder')?.remove();
-          if (!image.parentNode) art.prepend(image);
-        }
+        const card = Array.from($('saved-projects').querySelectorAll<ShaderGalleryCard>('shader-gallery-card'))
+          .find(item => item.projectId === project.id);
+        card?.setPoster(thumbnail);
       }).catch(() => {});
     }
     return 'saved';
@@ -414,43 +416,29 @@ app.connect({ projects: {
 async function save() {
   if(readOnlyPayload)return false;
   if (!opened) return false;
-  try { return await (sharedUI ? sharedUI.controller.save() : app.save()); }
+  try {
+    if (sharedUI) return await sharedUI.controller.save();
+    const saved = await app.save();
+    if (saved) showSaveSuccess(workspace.document.dirty ? '已保存；仍有新的修改' : '作品已保存');
+    return saved;
+  }
   catch (error) { throw new Error(`本地保存失败：${String(error)}。请导出工程以保留作品。`); }
 }
 async function open(project: ShaderProject, fork = false) {if(opened&&workspace.document.dirty)await app.saveDraft();workspace.open(project, fork); await openPromise; }
-function card(project: Pick<ShaderProject, 'id' | 'name'>, category: string, click: () => Promise<void>) {
-  const article = document.createElement('article'); article.className = 'shader-card';
-  const open = button('', click, 'card-open'); open.setAttribute('aria-label', `打开 ${project.name}`); open.dataset.project = project.id;
-  const art = document.createElement('div'); art.className = 'card-art';
-  const badge = document.createElement('span'); badge.className = 'card-tag'; badge.textContent = category; art.append(badge);
-  const info = document.createElement('div'); info.className = 'card-info'; const title = document.createElement('h3'); title.textContent = project.name;
-  info.append(title); open.append(art, info); article.append(open);
-  return {article, open, art};
-}
-function updatePoster(art: HTMLElement, image: string | undefined, placeholder: string) {
-  if (image) {
-    if (art.querySelector('img')) return;
-    const img = new Image(); img.alt = ''; img.src = image;
-    art.querySelector('.thumbnail-placeholder')?.remove();
-    art.prepend(img);
-  } else {
-    let state = art.querySelector<HTMLElement>('.thumbnail-placeholder');
-    if (!state) { state = document.createElement('span'); state.className = 'thumbnail-placeholder'; art.prepend(state); }
-    state.textContent = t(placeholder);
-  }
-}
 function savedCard(item: ArchivedWorkSummary) {
   const {project, thumbnail, imageLanguage} = item;
   const category = project.library?.tags[0] || project.library?.folder || LANGUAGE_LABELS[imageLanguage];
-  const {article, open, art} = card(project, category, () => recovery.openWork(project.id));
   const load = async () => {
     const work = await store.loadWork(project.id);
     if (!work) throw Error(t('作品不存在。'));
     return work.project;
   };
-  updatePoster(art, thumbnail, '暂无预览');
-  galleryPreview.attach(open, art, load);
-  libraryCardActions(article, project, {
+  const card = new ShaderGalleryCard().configure({
+    project, category, open: () => void run(() => recovery.openWork(project.id)),
+    preview: { player: galleryPreview, source: load },
+  });
+  card.setPoster(thumbnail);
+  libraryCardActions(card, project, {
     load,
     onOpen: galleryPreview.suspend,
     save: async copy => {
@@ -471,19 +459,21 @@ function savedCard(item: ArchivedWorkSummary) {
       renderGallery();
     },
   });
-  return article;
+  return card;
 }
-function exampleCard(project: ShaderProject, category: string, key: string) {
-  const entry = card(project, category, () => open(project, true));
-  entry.article.classList.add('example-card');
-  entry.art.dataset.poster = key;
-  galleryPreview.attach(entry.open, entry.art, project);
-  return entry;
+function exampleCard(project: ShaderProject, category: string, key: string, description?: string) {
+  const card = new ShaderGalleryCard().configure({
+    project, category, description, open: () => void run(() => open(project, true)),
+    preview: { player: galleryPreview, source: project },
+  });
+  card.classList.add('example-card');
+  card.dataset.poster = key;
+  return card;
 }
 function refreshPosters() {
-  for (const art of document.querySelectorAll<HTMLElement>('.example-card [data-poster]')) {
-    const key = art.dataset.poster!;
-    updatePoster(art, thumbnails.get(key), thumbnailFailures.has(key) ? '预览暂不可用' : '正在生成预览…');
+  for (const card of document.querySelectorAll<ShaderGalleryCard>('shader-gallery-card[data-poster]')) {
+    const key = card.dataset.poster!;
+    card.setPoster(thumbnails.get(key), thumbnailFailures.has(key) ? '预览暂不可用' : '正在生成预览…');
   }
 }
 function renderPublishedExamples() {
@@ -496,15 +486,14 @@ function renderPublishedExamples() {
   status.hidden = !publishedExamplesFailed;
   status.textContent = t(publishedExamplesLoading ? '正在加载仓库示例…' : '仓库示例暂时无法加载。');
   const grid = $('published-example-cards');
-  galleryPreview.suspendWithin(grid);
   grid.replaceChildren(...publishedExamples.map(item => {
-    const entry = exampleCard(item.project, item.category || t('官方示例'), 'published:' + item.id);
-    entry.article.dataset.example = item.id;
-    entry.open.setAttribute('aria-description', [
+    const description = [
       t('作者 · {name}', {name: item.author ?? t('未署名')}),
       t('更新于 {date}', {date: exampleUpdatedAt(item)}),
-    ].join(' · '));
-    return entry.article;
+    ].join(' · ');
+    const card = exampleCard(item.project, item.category || t('官方示例'), 'published:' + item.id, description);
+    card.dataset.example = item.id;
+    return card;
   }));
   refreshPosters();
 }
@@ -527,19 +516,13 @@ async function refreshPublishedExamples() {
   }
 }
 function renderGallery() {
-  const previewMessage = (id: string) => thumbnailFailures.has(id) ? '预览暂不可用' : '正在生成预览…';
   // Updating a poster must not detach a hovered, focused or pressed button.
   const grid = $('examples');
-  if (!grid.childElementCount) grid.append(...samples.map(sample => exampleCard(sample.project, sample.category, sample.id).article));
+  if (!grid.childElementCount) grid.append(...samples.map(sample => exampleCard(sample.project, sample.category, sample.id)));
   refreshPosters();
   $('examples').setAttribute('aria-busy', String(Boolean(exampleThumbnailJob)));
   $('retry-example-previews').hidden = !thumbnailFailures.size || Boolean(exampleThumbnailJob);
-  const hero = $<HTMLImageElement>('hero-thumbnail'), featured = thumbnails.get('aurora');
-  if (featured && hero.getAttribute('src') !== featured) hero.src = featured;
-  hero.hidden = !featured;
-  $('hero-preview-state').hidden = Boolean(featured);
-  $('hero-preview-state').textContent = t(previewMessage('aurora'));
-  const query = $<HTMLInputElement>('gallery-search').value.toLowerCase();
+  const query = $<HYInput>('gallery-search').value.toLowerCase();
   $('project-count').textContent = String(saved.length);
   // Thumbnail completion must not replace a saved card between pointer-down
   // and click, or the user's attempt to open their work is silently lost.
@@ -549,7 +532,6 @@ function renderGallery() {
   savedGalleryState={items:saved,query,locale,filter};
   const items = library.select(saved,{...library.filter,query});
   const savedGrid = $('saved-projects');
-  galleryPreview.suspendWithin(savedGrid);
   savedGrid.querySelector<HTMLElement>('.card-menu:popover-open')?.hidePopover();
   savedGrid.replaceChildren(...items.map(savedCard));
   $('empty-gallery').hidden = items.length !== 0;
@@ -606,6 +588,7 @@ async function start() {
     previewModeChanged: () => { workspace.runtime?.setMode(app.state.project.preview.mode); workspace.runtime?.setMesh(app.state.project.preview.mesh); },
     playbackChanged: () => {},
     compiled: () => { sync(); renderDiagnostics(); },
+    saved: showSaveSuccess,
     exportProject: () => exportProject(),
   }, { canvas: $<HTMLCanvasElement>('shader-canvas'), editor: editor.view.dom,
     focusEditor: () => editor.view.focus(), measureEditor: () => editor.view.requestMeasure(),
@@ -630,7 +613,10 @@ async function start() {
   }), configurable: true });
   bind('dismiss-notice', () => { $('notice').hidden = true; });
   bind('new-project', () => open(createPreferred())); bind('empty-new', () => open(createPreferred()));
-  bind('hero-example', () => open(samples[0]!.project, true));
+  const featured = samples.find(sample => sample.id === 'aurora') ?? samples[0]!;
+  const hero = exampleCard(featured.project, featured.category, featured.id);
+  hero.id = 'hero-example';
+  $('gallery-hero').append(hero);
   bind('nav-practice',()=>setRoute('practice'));
   bind('nav-tutorial', () => setRoute('tutorial/' + tutorial.currentId));
   window.addEventListener('hashchange', () => { void run(async () => {
@@ -660,7 +646,7 @@ async function start() {
     if(opened&&workspace.document.dirty)await app.saveDraft();
     if (await app.pick(true)) { void workspace.runtime?.setSoundAudible(false); workspace.onOpen?.(); await openPromise; }
   }); };
-  if (!sharedUI) bind('save-project', async () => { if (await save()) notice('作品已保存到此浏览器的 Gallery。'); });
+  if (!sharedUI) bind('save-project', save);
   if (!sharedUI) bind('export-project', exportProject);
   // The explicit legacy rollback retains its historical conversion dialogs.
   if (!sharedUI) {
@@ -676,7 +662,9 @@ async function start() {
     const shadertoy=button('导出 GLSL',showShadertoyExport,'quiet');shadertoy.append(icon('arrow-up-right',14));shadertoy.id='shadertoy-button';actions.prepend(glsl,shadertoy);
   }
   if (!sharedUI) $<HTMLInputElement>('project-name').onchange = () => { void run(() => app.dispatch({ type: 'project.rename', name: $<HTMLInputElement>('project-name').value.trim() || 'Untitled shader' })); };
-  $('gallery-search').addEventListener('input', renderGallery);
+  const search = $<HYInput>('gallery-search');
+  search.addEventListener('input', renderGallery);
+  search.addEventListener('search', () => { search.focus(); renderGallery(); });
   const recoveryActions=document.createElement('div');recoveryActions.className='recovery-actions';for(const[label,action]of [['恢复草稿',recovery.drafts],['回收站',recovery.trash]] as const){const control=button(label,action);control.dataset.recoveryLabel=label;recoveryActions.append(control);}document.querySelector('.my-work .section-heading')!.append(recoveryActions);
   const history=button('版本历史',recovery.history,'quiet');history.id='project-history';history.dataset.recoveryLabel='版本历史';document.querySelector('.project-bar')!.append(history);
   for (const [name, label, action] of [['undo','撤销',()=>app.undoSource()],['redo','重做',()=>app.redoSource()]] as const) {
@@ -781,7 +769,7 @@ async function start() {
   });
   window.addEventListener('keydown', event => { if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') { event.preventDefault(); if(route==='practice')return;void run(save); } });
   window.addEventListener('beforeunload', event => { if(opened&&workspace.document.dirty)void app.saveDraft().catch(()=>{});if (hasUnsavedChanges()) { event.preventDefault(); event.returnValue = ''; } });
-  window.addEventListener('pagehide', () => { const closing=opened&&workspace.document.dirty?app.saveDraft():app.whenWritesSettled().then(()=>false);disposed = true;if(draftTimer)clearTimeout(draftTimer); if (autoTimer) clearTimeout(autoTimer); saveIndicatorOff();localeOff();workbench.dispose();productTools.dispose();library.dispose();disposeSettings();uploadCube.dispose(); channelPicker.dispose();sharedUI?.dispose(); notifications.remove(); disposeUI(); tutorial.dispose(); practice.dispose(); wgslPreview.destroy(); generatedPreview.destroy(); shadertoyPreview.destroy(); glslEditor.destroy(); editor.destroy();void closing.catch(()=>{}).finally(async()=>{await workspace.dispose();await store.close();}); }, { once: true });
+  window.addEventListener('pagehide', () => { const closing=opened&&workspace.document.dirty?app.saveDraft():app.whenWritesSettled().then(()=>false);disposed = true;if(draftTimer)clearTimeout(draftTimer); if (autoTimer) clearTimeout(autoTimer); saveIndicatorOff();localeOff();workbench.dispose();productTools.dispose();library.dispose();disposeSettings();uploadCube.dispose(); channelPicker.dispose();sharedUI?.dispose(); notifications.remove();toasts.remove(); disposeUI(); tutorial.dispose(); practice.dispose(); wgslPreview.destroy(); generatedPreview.destroy(); shadertoyPreview.destroy(); glslEditor.destroy(); editor.destroy();void closing.catch(()=>{}).finally(async()=>{await workspace.dispose();await store.close();}); }, { once: true });
   window.haiyueEditorHost?.onSaveAndClose(async () => { const session=app.state.session;try { await save(); return session===app.state.session&&!workspace.document.dirty; } catch { return false; } });
   try { await refreshSavedWorks(); } catch (error) { notice(`无法读取 Gallery：${String(error)}。原有数据保留，可导入工程继续创作。`, true); }
   const recoveredDrafts=await store.archive.drafts().catch(()=>[]);if(recoveredDrafts.length)notice(t('发现 {count} 份恢复草稿，可继续之前的创作。',{count:recoveredDrafts.length}));

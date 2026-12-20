@@ -92,7 +92,7 @@ const english:Record<string,string> = {
   '用于新建作品和新代码页签，不修改已有代码。':'Used for new projects and code tabs. Existing code stays unchanged.',
   '开启 MSAA':'Enable MSAA','4× 抗锯齿，平滑 3D 预览物体的边缘。':'4× anti-aliasing smooths the edges of objects in the 3D preview.',
   '偏好设置保存在当前设备。':'Preferences are saved on this device.','设置已保存':'Settings saved','无法保存设置':'Could not save settings',
-  '编辑器':'Editor','教程':'Tutorials','使用指南':'User guide','Shader Lab 首页':'Shader Lab home','主导航':'Main navigation',
+  '编辑器':'Editor','教程':'Tutorials','使用指南':'User guide','ShaderLab 首页':'ShaderLab home','主导航':'Main navigation',
   '从一行代码开始，探索光、色彩与运动。':'Start with a line of code. Explore light, color and motion.',
   '在 Haiyue 引擎里，让你的想法实时发生。':'Bring your ideas to life in real time with Haiyue.',
   '创建 Shader':'Create shader','导入工程':'Import project','语言':'Language','渲染':'Rendering','预览':'Preview',
