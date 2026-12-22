@@ -214,6 +214,8 @@ const report=await runEditorBrowserScenario({root,route:'web/app-dist/index.html
       await evaluate(`(()=>{const s=document.getElementById('settings-locale').shadowRoot.querySelector('select');s.value=${JSON.stringify(locale)};s.dispatchEvent(new Event('change',{bubbles:true}));})()`);
       assert.equal(await evaluate('document.getElementById("code-options").textContent'),expected);
       await tap('settings-close');
+      const label=await evaluate('document.querySelector("#examples .card-open").getAttribute("aria-label")');
+      assert.match(label,locale==='ja'?/を開く$/:locale==='en'?/^Open /:/^打开 /);
     }
     await checkIcons({'#compile':'play','#quick-export':'chevron-down','#product-menu':'more-horizontal','#undo-source':'undo','#redo-source':'redo','#capture':'download','#fullscreen':'expand','#add-pass':'plus'});
     checks.push('Haiyue toolbar icons render after Chinese, English and Japanese locale changes');
@@ -265,6 +267,10 @@ const report=await runEditorBrowserScenario({root,route:'web/app-dist/index.html
     assert.equal(await evaluate(more+'.ariaExpanded'),'false');
     await click(more);await click(favorite);
     await waitFor(()=>evaluate(favorite+'.textContent==="取消收藏"'),'saved favorite toggled',5000);
+    assert.equal(await evaluate('shaderEditor.getProject().library?.favorite'),true);
+    await tap('nav-editor');await evaluate('shaderEditor.save()');await tap('nav-gallery');
+    await waitFor(()=>evaluate(favorite+'.textContent==="取消收藏"'),'favorite survives editor save');
+    await evaluate(more+'.scrollIntoView({block:"center"})');await nextPaint();
     await click(more);await click(favorite);
     await waitFor(()=>evaluate(favorite+'.textContent==="收藏"'),'saved favorite removed',5000);
     assert.equal(await evaluate('location.hash'),'#gallery');

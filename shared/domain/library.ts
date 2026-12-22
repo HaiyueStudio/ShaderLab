@@ -1,5 +1,8 @@
 import type {ShaderProject} from './model.js';
 export interface LibraryMetadata{tags:string[];folder:string;favorite:boolean}
+export function withFavorite<T extends {library?:LibraryMetadata}>(project:T, favorite:boolean) {
+  return {...project, library:{tags:[], folder:'', ...project.library, favorite}};
+}
 export type LibraryProject = Pick<ShaderProject,'id'|'name'|'description'|'updatedAt'|'library'>;
 export function validateLibrary(value:unknown){if(value===undefined)return;const p=value as LibraryMetadata;if(!p||!Array.isArray(p.tags)||p.tags.length>12||p.tags.some(v=>typeof v!=='string'||!v.trim()||v.length>30)||new Set(p.tags).size!==p.tags.length||typeof p.folder!=='string'||p.folder.length>60||typeof p.favorite!=='boolean')throw Error('作品标签、文件夹或收藏设置无效。');}
 export interface LibraryFilter{query?:string;folder?:string;tag?:string;favorites?:boolean;sort?:'updated'|'name'|'oldest'}

@@ -144,3 +144,47 @@ test('scale-only edits still cancel pending compilation and preserve recovery/sa
   f.app.dispatch({type:'preview.scale',value:.25});assert.equal(f.saved[0].preview.scale,.5);assert.equal(selectors.dirty(f.app.state),true);
   f.app.dispose();
 });
+
+test('open reuses a successful recovery write but retries after failure and tracks the selected pass', async () => {
+  const f=fixture(), open=()=>f.app.dispatch({type:'project.open',project:createProject('next',f.env),fork:false});
+  open(); rename(f.app,'A'); await f.app.saveDraft(); open(); await f.app.whenWritesSettled();
+  assert.equal(f.drafts.length,1);
+  f.app.dispatch({type:'pass.add',pass:'common'}); await f.app.saveDraft();
+  f.app.dispatch({type:'pass.select',pass:'image'}); open(); await f.app.whenWritesSettled();
+  assert.deepEqual(f.drafts.slice(1).map(d=>d.context.activePass),['common','image']);
+  rename(f.app,'B');
+  const errors=[];let attempts=0;
+  f.app.connect({projects:{saveDraft:async()=>{attempts++;throw Error('quota');},onDraftError:e=>errors.push(e.message)}});
+  await assert.rejects(f.app.saveDraft(),/quota/);
+  open();await f.app.whenWritesSettled();
+  assert.equal(attempts,2);assert.deepEqual(errors,['quota']);
+});
+
+test('switching projects while a recovery write is in flight does not repeat the durable write',async()=>{
+  const f=fixture(), gate=deferred();let writes=0;
+  const open=()=>f.app.dispatch({type:'project.open',project:createProject('next',f.env),fork:false});
+  open();rename(f.app,'edited');
+  f.setDraft(async()=>{writes++;await gate.promise;});
+  const write=f.app.saveDraft();await tick();open();gate.resolve();
+  await write;await f.app.whenWritesSettled();assert.equal(writes,1);
+});
+
+test('undo shares media and matching favorite metadata while retaining unrelated changes',async()=>{
+  const f=fixture(), p=createProject('A',f.env);
+  p.assets=[{id:'asset',name:'poster',dataUrl:'data:image/png;base64,'+'A'.repeat(1024*1024)}];
+  f.app.dispatch({type:'project.open',project:p,fork:false});
+  const assets=f.app.state.project.assets;
+  f.app.setSource('image','// changed','wgsl');
+  f.app.syncFavorite(p.id,true);
+  assert.equal(selectors.dirty(f.app.state),true);
+  assert.equal(f.app.undoSource(),true);assert.equal(selectors.dirty(f.app.state),false);
+  assert.equal(f.app.state.project.assets,assets);
+  assert.equal(f.app.redoSource(),true);assert.equal(f.app.state.project.assets,assets);
+  f.app.change(project=>{project.library.tags=['local'];});
+  f.app.syncFavorite(p.id,false);
+  f.app.syncFavorite('another-id',true);
+  assert.equal(f.app.undoSource(),true);
+  assert.equal(selectors.dirty(f.app.state),true);
+  await f.app.save();
+  assert.deepEqual(f.saved[0].library,{tags:['local'],folder:'',favorite:false});
+});

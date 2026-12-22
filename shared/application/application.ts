@@ -1,5 +1,6 @@
 import { SHADER_LANGUAGES, SOURCE_FIELDS, COMMON_SOURCE_FIELDS, codeOf, codeTabs, createProject, LIMITS, PASS_IDS, PREVIEW_SCALES, passOf, revealCodeTab, validateProject, type CodeId, type ShaderLanguage, type ShaderProject, type ShaderDiagnostic } from '../domain/model.js';
-import { cloneValue } from '../domain/values.js';
+import { cloneValue, equalData } from '../domain/values.js';
+import { withFavorite } from '../domain/library.js';
 import { languageOf, sourceOf, defaultGlsl, defaultHlsl } from '../domain/sourceLanguage.js';
 import type { ShaderEnvironment, ShaderRequest, ShaderServices } from '../ports/services.js';
 import { Cancellation } from './cancellation.js';
@@ -20,7 +21,8 @@ export class ShaderApplication {
   private sequence = 0;
   private languageSequence = 0;
   private dead = false;
-  private sourceHistory=new SourceHistory();private replaying=false;
+  private sourceHistory=new SourceHistory();
+  private lastDraft: Pick<ShaderRequest,'session'|'revision'|'activePass'> | undefined;
   private pendingConversion:LanguageConversion|undefined;private savedProject:Readonly<ShaderProject>|undefined;
   private writes: Promise<unknown> = Promise.resolve();
   private services: Partial<Pick<ShaderServices, 'projects' | 'preview' | 'convertSource'>> = {};
@@ -34,21 +36,36 @@ export class ShaderApplication {
   get disposed() { return this.dead; }
   canUndoSource(pass=this.current.activePass){return this.sourceHistory.canUndo(pass);}
   canRedoSource(pass=this.current.activePass){return this.sourceHistory.canRedo(pass);}
-  markModified(){this.savedProject=undefined;this.update({savedRevision:0});}
+  markModified(){this.savedProject=undefined;this.lastDraft=undefined;this.update({savedRevision:0});}
+  /** Mirror a committed library change without marking any source edits as saved. */
+  syncFavorite(id: string, favorite: boolean) {
+    if (this.dead || this.current.project.id !== id) return;
+    if (this.savedProject) this.savedProject = withFavorite(this.savedProject, favorite);
+    this.update({project: withFavorite(this.current.project, favorite)});
+  }
   restoreSnapshot(project:ShaderProject){const value=validateProject(project);this.sourceHistory.clear();this.replace(value);}
   undoSource(pass=this.current.activePass){return this.replaySource(pass,false);}
   redoSource(pass=this.current.activePass){return this.replaySource(pass,true);}
   private replaySource(pass:CodeId,redo:boolean){
     const current=this.sourceState(pass);
     const next=redo?this.sourceHistory.redo(pass,current):this.sourceHistory.undo(pass,current);if(!next)return false;
-    this.replaying=true;try{this.change(p=>{
-      const names=SHADER_LANGUAGES.map(language=>(pass==='common'?COMMON_SOURCE_FIELDS:SOURCE_FIELDS)[language]);
-      const target=(pass==='common'?p:passOf(p,pass)) as unknown as Record<string,unknown>;
-      for(const[at,language]of SHADER_LANGUAGES.entries()){const value=next.variants?.[language];if(value===undefined)delete target[names[at]!];else target[names[at]!]=value;}
-      p.editorLanguages={...p.editorLanguages,[pass]:next.language};
-    });}finally{this.replaying=false;}
-    const canonical=(p:Readonly<ShaderProject>)=>JSON.stringify({...p,updatedAt:'',tabs:codeTabs(p),editorLanguages:Object.fromEntries(['common','sound',...PASS_IDS].map(id=>[id,languageOf(p,id as CodeId)]))});
-    if(this.savedProject&&canonical(this.savedProject)===canonical(this.current.project))this.markSaved();
+    // History is captured from validated sources. Copy only the edited branch.
+    const previous = this.current.project;
+    const project = {...previous, updatedAt:this.environment.clock.nowISO(),
+      editorLanguages:{...previous.editorLanguages, [pass]:next.language}};
+    if (pass === 'sound') project.sound = {...project.sound};
+    else if (pass !== 'common') project.passes = project.passes.map(p => p.id === pass ? {...p} : p);
+    const target = pass === 'common' ? project : passOf(project,pass);
+    const fields = pass === 'common' ? COMMON_SOURCE_FIELDS : SOURCE_FIELDS;
+    for (const language of SHADER_LANGUAGES) {
+      const value = next.variants?.[language], field = fields[language];
+      if (value === undefined) Reflect.deleteProperty(target, field);
+      else Reflect.set(target, field, value);
+    }
+    this.edit(project);
+    const canonical = (p:Readonly<ShaderProject>) => ({...p,updatedAt:'',tabs:codeTabs(p),
+      editorLanguages:['common','sound',...PASS_IDS].map(id=>languageOf(p,id as CodeId))});
+    if (this.savedProject && equalData(canonical(this.savedProject),canonical(project))) this.markSaved();
     return true;
   }
   private sourceState(pass:CodeId):SourceState{const p=this.current.project,target=pass==='common'?p:passOf(p as ShaderProject,pass),fields=pass==='common'?COMMON_SOURCE_FIELDS:SOURCE_FIELDS;return {source:sourceOf(p,pass),language:languageOf(p,pass),variants:Object.fromEntries(SHADER_LANGUAGES.flatMap(language=>{const source=(target as unknown as Record<string,unknown>)[fields[language]];return typeof source==='string'?[[language,source]]:[];}))};}
@@ -100,7 +117,7 @@ export class ShaderApplication {
     if (!SHADER_LANGUAGES.includes(language)) throw new Error('不支持的代码语言。');
     const previous = this.current.project;
     if (sourceOf(previous, pass) === source && languageOf(previous, pass) === language) return;
-    if(!this.replaying)this.sourceHistory.push(pass,this.sourceState(pass),group,Date.parse(this.environment.clock.nowISO()));
+    this.sourceHistory.push(pass,this.sourceState(pass),group,Date.parse(this.environment.clock.nowISO()));
     // Preserve immutable asset identities: typing must not copy 48 MB projects.
     const next = { ...previous, editorLanguages: { ...previous.editorLanguages, [pass]: language }, updatedAt: this.environment.clock.nowISO() };
     revealCodeTab(next, pass);
@@ -164,9 +181,12 @@ export class ShaderApplication {
         const project = validateProject(action.project);
         // Session changes cannot cancel a captured recovery write of the old
         // dirty work. The write queue orders it before the next session's draft.
-        if(this.current.route==='editor'&&this.current.revision!==this.current.savedRevision&&this.services.projects){
+        if(this.current.route==='editor'&&this.current.revision!==this.current.savedRevision&&this.services.projects&&!this.hasDraft(this.current)){
           const snapshot=this.snapshot(),context:ShaderRequest={session:this.current.session,revision:this.current.revision,activePass:this.current.activePass,request:++this.sequence,signal:new Cancellation()};
-          void this.enqueue(()=>this.services.projects!.saveDraft(snapshot,context)).catch(()=>{});
+          const projects = this.services.projects;
+          void this.enqueue(()=>this.writeDraft(projects,snapshot,context)).catch(error=>{
+            if (!this.dead) projects.onDraftError?.(error);
+          });
         }
         if (action.fork) { project.id = this.environment.ids.next(); project.updatedAt = this.environment.clock.nowISO(); }
         const session = this.environment.ids.next();
@@ -282,13 +302,27 @@ export class ShaderApplication {
     const job = this.writes.then(operation, operation); this.writes = job.catch(() => {}); return job;
   }
   whenWritesSettled() { return this.writes; }
+  private hasDraft(key: Pick<ShaderRequest,'session'|'revision'|'activePass'>) {
+    return this.lastDraft?.session === key.session && this.lastDraft.revision === key.revision
+      && this.lastDraft.activePass === key.activePass;
+  }
+  private async writeDraft(projects: ShaderServices['projects'], snapshot: ShaderProject, context: ShaderRequest) {
+    // Recheck inside the queue: a previous write may have completed while waiting.
+    if (this.hasDraft(context)) return;
+    await projects.saveDraft(snapshot,context);
+    const {session,revision,activePass} = context;
+    this.lastDraft = {session,revision,activePass};
+  }
   async save(): Promise<boolean> {
     this.assertLive(); const projects = this.projects(), snapshot = this.snapshot(), { context, signal } = this.request();
     this.update({ save: { status: 'saving', request: context.request } });
     try {
       const saved = await this.enqueue(() => this.owns(context) ? projects.save(snapshot, context) : Promise.resolve('cancelled' as const));
       if (!this.owns(context)) return false;
-      if (saved === 'saved') this.markSaved(context.revision, context.session,snapshot);
+      if (saved === 'saved') {
+        this.lastDraft = undefined;
+        this.markSaved(context.revision, context.session,snapshot);
+      }
       if (this.current.save.request === context.request) this.update({ save: { status: 'idle' } });
       return saved === 'saved';
     } catch (error) {
@@ -301,7 +335,7 @@ export class ShaderApplication {
     this.assertLive(); const projects = this.projects(), snapshot = this.snapshot(), { context, signal } = this.request();
     this.update({draft:{status:'saving',request:context.request}});
     try {
-      const saved=await this.enqueue(async () => { if (!this.owns(context)) return false; await projects.saveDraft(snapshot, context); return this.owns(context); });
+      const saved=await this.enqueue(async () => { if (!this.owns(context)) return false; await this.writeDraft(projects,snapshot,context); return this.owns(context); });
       if(saved&&this.current.draft.request===context.request)this.update({draft:{status:context.revision===this.current.revision?'saved':'idle',revision:context.revision}});return saved;
     } catch (error) { if (!this.owns(context)) return false;if(this.current.draft.request===context.request)this.update({draft:{status:'failed',error:String(error)}});throw error; }
     finally { this.requests.delete(signal); }

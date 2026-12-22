@@ -248,11 +248,15 @@ export function galleryPage() {
         const organize=imageButton('more','作品操作',async()=>{
             const choice=await pickNative(organize,'作品操作',[{value:'metadata',label:t('整理作品')},{value:'copy',label:t('复制作品')},{value:'favorite',label:t(project.library?.favorite?'取消收藏':'收藏')},{value:'contribute',label:t('投稿官方示例')}]);
             if(!choice||!galleryActive)return;
+            if (choice === 'favorite') {
+                await projects.archive.setFavorite(project.id, !project.library?.favorite);
+                await refresh();
+                return;
+            }
             const savedProject=await currentProject();
             if(!galleryActive)return;
             if(choice==='metadata')nativeMetadata(p,savedProject,async value=>{value.updatedAt=new Date().toISOString();await projects.save(value);await refresh();});
             else if(choice==='copy'){await projects.save(duplicateProject(savedProject,crypto.randomUUID(),new Date().toISOString()));await refresh();}
-            else if(choice==='favorite'){await projects.save({...savedProject,library:{folder:savedProject.library?.folder??'',tags:savedProject.library?.tags??[],favorite:!savedProject.library?.favorite}});await refresh();}
             else if(choice==='contribute')nativeExampleContribution(p,savedProject);
         });organize.accessibilityIdentifier='organize-'+project.id;GridLayout.setColumn(organize,2);footer.addChild(organize);GridLayout.setColumn(remove,3);
         footer.addChild(remove);
@@ -370,6 +374,7 @@ class MobileEditor {
                     }
                     return 'saved';
                 },
+                onDraftError: error => { if (!this.disposed) this.message(String(error)); },
                 saveDraft: async (snapshot, context) => {if(context.signal.aborted)return;const state=this.session.application.state;if(context.session===state.session&&context.revision<=state.savedRevision){if(context.revision===state.revision){await projects.ready();await projects.archive.discardDraft(snapshot.id,context.session);}return;}await projects.draft(snapshot as ShaderProject,context.activePass,context.session);},
                 checkpoint:async(snapshot,context)=>{if(!context.signal.aborted)await projects.checkpoint(snapshot as ShaderProject,'before-conversion',context.activePass);},
             },

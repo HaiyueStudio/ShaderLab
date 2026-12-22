@@ -28,16 +28,22 @@ jobs:
         with:
           node-version: '24.12'
           cache: npm
-      - name: Install dependencies
-        run: npm ci
+      - name: Install the Web workspace
+        run: npm run ci:web
+      - name: Verify Web dependency isolation
+        run: node scripts/check-workspace-install.mjs web
       - name: Check project boundaries
         run: npm run check:boundaries
       - name: Type check
-        run: npm run typecheck
+        run: npm run typecheck:web
       - name: Run tests
-        run: npm test
+        run: npm run test:web
       - name: Build web app
         run: npm run build
+      - name: Check workbench and HYA downloads in Chrome
+        env:
+          WEBGPU_ANGLE_BACKEND: swiftshader
+        run: npm run test:workbench -w ./web
       - name: Stage and check the published example catalog
         working-directory: web
         run: node ../scripts/run-editor-app-kit.mjs stage-pages

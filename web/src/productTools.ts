@@ -83,6 +83,7 @@ export function showExampleContribution(project:ShaderProject,download:ProductPo
 export function libraryCardActions(element: HTMLElement, summary: LibraryProject, options: {
   load(): Promise<ShaderProject>;
   onOpen(): void;
+  favorite(value: boolean): Promise<void>;
   save(project: ShaderProject): Promise<void>;
   contribute(project: ShaderProject): void;
   remove(): Promise<void>;
@@ -109,10 +110,7 @@ export function libraryCardActions(element: HTMLElement, summary: LibraryProject
   };
   const favorite = !!summary.library?.favorite;
   const star = item('favorite', favorite ? '取消收藏' : '收藏',
-    'star', async () => {
-      const project = await options.load();
-      await options.save({...project, library: {tags: [], folder: '', ...project.library, favorite: !project.library?.favorite}});
-    });
+    'star', () => options.favorite(!favorite));
   star.classList.toggle('is-favorite', favorite);
   star.autofocus = true;
   item('copy', '复制', 'copy', async () => {

@@ -16,9 +16,11 @@ App 的「设置 → 界面语言」支持中文、English、日本語。首次�
 需要 Node.js 24.12 或更新版本。在本仓库根目录执行：
 
 ```sh
-npm ci
+npm run ci:web
 npm run preview
 ```
+
+Web 独立安装只选择 Web 工作区，跳过安装脚本。日常验证可运行 `npm run typecheck:web`、`npm run test:web` 和 `npm run build`。移动端单独安装使用 `npm run ci:mobile`。两套工作区共用锁文件，切换安装模式会重建依赖目录。同时开发两端或需要完整 Electron 安装时，在根目录执行 `npm ci`。
 
 默认地址 http://127.0.0.1:4176 。端口可通过 EDITOR_APP_PORT 更改。已有浏览器作品仍绑定原来的地址和存储命名空间；更换地址或迁往手机前，请导出工程。完整 Web / Electron 功能说明见 [web/README.md](web/README.md)。
 
@@ -83,7 +85,7 @@ Three.js、Unity、Godot、PlayCanvas 和 Babylon.js 支持单个 Image Pass、C
 
 组件使用公开的 `@haiyue/engine/ecs` API，要求 Haiyue Engine 0.2.0，输出可供 `BasicMaterial.texture` 使用的纹理。支持 Image / Buffer A–D / Common、静态图片 / 立方体贴图 / 内置素材、8 槽参数与工程预设、鼠标输入、ECS 动画、暂停、重置、调整尺寸及释放资源。反馈 Buffer 保留当前/上一帧语义，格式为 `rgba16float`；与 Web 的 `rgba32float` 路径可能有精度差异。每帧在 `onTexture` 中更新材质纹理，避免持有交换前的旧纹理。
 
-Web 的「⋯ → 导出 HYA 素材」和 App 的「作品操作 → 导出 HYA 素材」可直接生成单个 `.hya` 文件。可设置画面宽高、播放时长和循环；勾选「持续播放（不限时长）」后，时间持续累加并保留反馈，直到播放器暂停或停止，此时无需填写时长或开启循环。定时循环回到起点时清空反馈。文件包含实时 WGSL、参数与预设、Image / Buffer、静态纹理和可编辑工程，播放时继续计算 Shader；不包含 Sound、相机、视频或键盘实时输入。
+Web 的「导出 → 导出 HYA 素材」和 App 的「作品操作 → 导出 HYA 素材」可直接生成单个 `.hya` 文件。可设置画面宽高、播放时长和循环；勾选「持续播放（不限时长）」后，时间持续累加并保留反馈，直到播放器暂停或停止，此时无需填写时长或开启循环。定时循环回到起点时清空反馈。文件包含实时 WGSL、参数与预设、Image / Buffer、静态纹理和可编辑工程，播放时继续计算 Shader；不包含 Sound、相机、视频或键盘实时输入。
 
 HYA 使用当前 v3 容器及 `org.haiyue.shader-effect@1` 必需扩展。接收端需要本次同步更新的 Haiyue HYA Shader 播放能力：从 `@haiyue/extensions/animation` 调用 `createAnimationShaderEffects({device: engine.device})`，将其 `parse` 传给 HYA parser/asset loader，将 `runtimeExtensions` 传给 `Animation2DComponent`。普通 `Animation2DSystem` / `Animation2DRenderSystem` 驱动播放；通过 `shaders.instances` 中实例的 `setParameter()`、`applyPreset()` 和 `setMouse()` 实时交互。旧播放器会明确报告缺少必需扩展。Native 接收端通过扩展的 `loadTexture` 端口上传静态图片。
 
@@ -168,6 +170,8 @@ Buffer A–D 和 Image 的通道支持“后置相机 / 前置相机 · 实时�
 
 ## 验证
 
+完整回归需要先执行根目录的 `npm ci`。移动端要求 Node.js 24.15 以上的 24.x 版本或 Node.js 26 及以上版本。构建命令会为 NativeScript 临时选择 npm 11.21.3，详情见[原生构建说明](docs/mobile-build.md)。
+
 ```sh
 npm run typecheck
 npm test
@@ -196,12 +200,14 @@ bundle 命令验证平台 JavaScript、原生桥接引用和随包资源，不�
 
 共享应用层的结构、异步取消与验收范围见 [G02 记录](review/m24-ui/g02/README.md) 和 [架构决策](docs/for-ai/adr/2026-10-16-g02-shared-application.md)。
 
-G07 默认启用共享工程信息、设置和预览工具栏；WebComponent 与 NativeScript 使用同一页面定义，CodeMirror/TextView 和 GPU Canvas 保留平台实现。见 [G07 验证记录](review/m24-ui/g07/README.md) 与 [页面架构决策](docs/for-ai/adr/2026-10-17-g07-shared-editor-views.md)。当前使用仓内锁定的私有 UI/Native 预览包，尚未达到完整发布验收条件。Web 可用 `?ui=legacy` 回退；原页面浏览器回归由 `test:browser` 显式运行 legacy 路径，同时先验证共享页面。
+G07 默认启用共享工程信息、设置和预览工具栏；WebComponent 与 NativeScript 使用同一页面定义，CodeMirror/TextView 和 GPU Canvas 保留平台实现。见 [G07 验证记录](review/m24-ui/g07/README.md) 与 [页面架构决策](docs/for-ai/adr/2026-10-17-g07-shared-editor-views.md)。当前使用 npm 发布的 UI 和仓内锁定的私有 Native 预览包，尚未达到完整发布验收条件。Web 可用 `?ui=legacy` 回退；原页面浏览器回归由 `test:browser` 显式运行 legacy 路径，同时先验证共享页面。
 
 ## 依赖与迁移
 
-Web 和移动端共用 npm 发布的 `@haiyue/ui@0.5.0`。当前私有 `@haiyue/native@0.1.4-p1.9` 的可选 peer 仍固定为旧版 UI，根目录的 `overrides` 仅为该适配器复用项目的 UI 版本。升级 Native 后，若它已声明兼容范围，可移除此覆盖并运行 `npm ls @haiyue/ui` 检查解析结果。
+Web 和移动端共用 npm 发布的 `@haiyue/ui@0.6.0`。当前私有 `@haiyue/native@0.1.4-p1.9` 的 peer 仍固定为旧版 UI 和 Core。根目录为该适配器指定项目使用的 UI 0.6.0 和 Core 9.1.4。升级 Native 后，若它已声明兼容范围，可移除相应覆盖并运行 `npm ls @haiyue/ui @nativescript/core` 检查解析结果。
 
-不引用相邻仓库源码。Engine/UI 使用公开包导出。尚未公开发布的 Editor 基础包、Native 桥接以私有 tarball 固定在 vendor/，Native 包内 provenance.json 记录来源文件哈希。Webpack 固定在与 NativeScript 5.0.38 兼容的 5.111.1；Canvas 2.1.18 两处桥接补丁按原文件 SHA256 验证后应用。
+NativeScript CLI 9.1.1 仍调用 `require('simple-git').default(dir)`。本地私有工作区 `scripts/native-git-compat` 为上游 `simple-git@4.3.0` 补充这一导出。CLI 原生支持 v4 后，可一并移除该工作区和对应的 override，并运行 `node --test mobile/test/toolchain.test.mjs` 验证 Git 状态读取和原生样式解析。
+
+产品构建不引用相邻仓库源码。Engine/UI 使用公开包导出。尚未公开发布的 Editor 基础包、Native 桥接以私有 tarball 固定在 vendor/，Native 包内 provenance.json 记录来源文件哈希。Webpack 固定在与 @nativescript/webpack 5.0.44 兼容的 5.111.1；Canvas 2.1.18 两处桥接补丁按原文件 SHA256 验证后应用。
 
 迁移文件及资源哈希见 [docs/migration-manifest.json](docs/migration-manifest.json)。Editor 的旧源码已从工作区构建列表移除，原目录保留迁移说明；本地原始目录暂存于 Editor/.migration-backups/shaderEditor-20261016，便于恢复生成物。

@@ -9,12 +9,16 @@
   },
   "workspaces": [
     "web",
-    "mobile"
+    "mobile",
+    "scripts/native-git-compat",
+    "scripts/native-tar-compat"
   ],
   "scripts": {
+    "ci:web": "npm ci --workspace=./web --ignore-scripts",
+    "ci:mobile": "npm ci --workspace=./mobile --workspace=./scripts/native-git-compat --workspace=./scripts/native-tar-compat --ignore-scripts",
     "build": "node scripts/build.mjs app",
-    "typecheck": "npm run build:types -w ./web && npm run typecheck -w ./web && npm run typecheck -w ./mobile",
-    "test": "npm run test:shared && npm run test:shared-ui && npm test -w ./web && npm test -w ./mobile",
+    "typecheck": "npm run typecheck:web && npm run typecheck -w ./mobile",
+    "test": "npm run test:web && npm test -w ./mobile",
     "preview": "npm run preview -w ./web",
     "test:browser": "npm run test:browser -w ./web",
     "build:android": "npm run build:android -w ./mobile",
@@ -28,23 +32,49 @@
     "test:shared-ui": "npm run build:shared && node --test test/shared-ui/*.test.mjs",
     "test:shared-ui:browser": "node test/shared-ui/browser.mjs",
     "test:shared-ui:performance": "node test/shared-ui/performance.mjs",
-    "test:shared-ui:fresh": "node test/shared-ui/fresh-build.mjs"
+    "test:shared-ui:fresh": "node test/shared-ui/fresh-build.mjs",
+    "typecheck:web": "npm run build:types -w ./web && npm run typecheck -w ./web",
+    "test:web": "npm run test:shared && npm run test:shared-ui && npm test -w ./web"
   },
   "devDependencies": {
     "@haiyue/animation-spec": "file:vendor/haiyue-animation-spec-0.3.0.tgz",
     "@haiyue/editor-plugin-sdk": "file:vendor/haiyue-editor-plugin-sdk-0.1.0.tgz",
     "@haiyue/editor-platform": "file:vendor/haiyue-editor-platform-0.1.0.tgz",
     "@haiyue/editor-app-kit": "file:vendor/haiyue-editor-app-kit-0.1.0.tgz",
-    "@rollup/plugin-terser": "^1.0.0",
-    "@haiyue/native": "file:vendor/haiyue-native-0.1.4-p1.9.tgz",
     "esbuild": "0.25.0",
-    "webpack": "5.111.1",
-    "@haiyue/ui": "file:vendor/haiyue-ui-0.5.0-icons.tgz"
+    "@haiyue/ui": "0.6.0",
+    "@haiyue/native": "file:vendor/haiyue-native-0.1.4-p1.9.tgz"
   },
   "overrides": {
     "@haiyue/native": {
-      "@haiyue/ui": "$@haiyue/ui"
+      "@haiyue/ui": "$@haiyue/ui",
+      "@nativescript/core": "9.1.4"
     },
-    "webpack": "5.111.1"
+    "webpack": "5.111.1",
+    "nativescript": {
+      "simple-git": "4.3.0-shaderlab.1",
+      "axios": "1.22.0",
+      "ws": "8.23.4",
+      "tar": "8.1.12-shaderlab.1",
+      "plist": "5.0.1",
+      "jimp": "2.3.1",
+      "minimatch": "11.0.21",
+      "glob": "14.0.9",
+      "pacote": "22.0.2"
+    },
+    "ios-sim-portable": {
+      "lodash": "4.18.1",
+      "plist": "5.0.1"
+    },
+    "semver@5": "5.7.3",
+    "semver@6": "6.3.2",
+    "semver@7": "7.8.6",
+    "ws@7": "7.5.16",
+    "serialize-javascript@7": "7.1.6",
+    "css-what@7": "8.1.0",
+    "@nativescript/webpack": {
+      "copy-webpack-plugin": "14.0.0",
+      "css": "npm:@adobe/css-tools@5.0.0"
+    }
   }
 }

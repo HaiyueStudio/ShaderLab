@@ -1,0 +1,9 @@
+{
+  "name": "tar",
+  "private": true,
+  "version": "8.1.12-shaderlab.1",
+  "main": "index.cjs",
+  "dependencies": {
+    "tar-v8": "npm:tar@8.1.12"
+  }
+}

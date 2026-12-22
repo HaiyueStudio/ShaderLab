@@ -2,7 +2,7 @@
 import {nativeMessages} from './native-messages.js';
 import {tutorialMessages} from './tutorial-messages.js';
 export const japanese:Record<string,string> = {
-  '参数':'パラメーター','导出':'エクスポート','编译选项':'コンパイル設定','HYA 实时素材':'HYA リアルタイム素材',
+  '参数':'パラメーター','导出':'エクスポート','编译选项':'コンパイル設定','打开 {name}':'{name}を開く','草稿保存失败：{error}':'下書きを保存できませんでした：{error}',
   'Shader · 参数 · 纹理':'Shader · パラメーター · テクスチャ','工程文件':'プロジェクトファイル','引擎组件':'エンジンコンポーネント',
   ...Object.fromEntries(Object.entries(nativeMessages).map(([key,value])=>[key,value[1]])),
   ...Object.fromEntries(Object.entries(tutorialMessages).map(([key,value])=>[key,value[1]])),

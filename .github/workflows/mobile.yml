@@ -1,0 +1,42 @@
+name: Verify mobile bundles
+
+on:
+  pull_request:
+    paths: &mobile-paths
+      - 'mobile/**'
+      - 'shared/**'
+      - 'scripts/**'
+      - 'vendor/**'
+      - 'web/src/**'
+      - 'web/assets/**'
+      - 'package*.json'
+      - 'tsconfig*.json'
+      - '.github/workflows/mobile.yml'
+  push:
+    branches: [main]
+    paths: *mobile-paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mobile-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mobile:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.19'
+          cache: npm
+      - run: npm run ci:mobile
+      - run: node scripts/check-workspace-install.mjs mobile
+      - run: npm run native:version -w ./mobile
+      - run: npm run typecheck -w ./mobile
+      - run: npm test -w ./mobile
+      - run: npm run bundle:android
+      - run: npm run bundle:ios

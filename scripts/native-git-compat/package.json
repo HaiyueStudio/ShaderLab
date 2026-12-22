@@ -1,0 +1,9 @@
+{
+  "name": "simple-git",
+  "private": true,
+  "version": "4.3.0-shaderlab.1",
+  "main": "index.cjs",
+  "dependencies": {
+    "simple-git-v4": "npm:simple-git@4.3.0"
+  }
+}

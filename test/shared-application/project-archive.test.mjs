@@ -59,3 +59,46 @@ test('discard reclaims draft-only media and preserves blobs used by saved versio
  assert.deepEqual((await f.archive.loadWork(saved.id)).project.assets,saved.assets);
  assert.equal([...f.values.keys()].filter(key=>key.startsWith('blob:')).length,1);
 });
+
+test('damaged records are isolated from healthy drafts and trash without destructive repair', async () => {
+  const f=fixture(), draft=f.project(), removed=f.project();
+  await f.archive.draft(draft);
+  await f.archive.save(removed);
+  await f.archive.remove(removed.id);
+  f.values.set('record:bad',{format:0});
+  const broken=structuredClone(f.values.get('record:'+draft.id));
+  broken.id='malformed';broken.draft.snapshot.project.id='malformed';broken.draft.at=null;
+  f.values.set('record:malformed',broken);
+  const drafts=await f.archive.listDrafts(),trash=await f.archive.listTrash();
+  assert.deepEqual(drafts.items.map(item=>item.id),[draft.id]);
+  assert.deepEqual(drafts.unreadable,['bad','malformed']);
+  assert.deepEqual(trash.items.map(item=>item.id),[removed.id]);
+  assert.deepEqual(trash.unreadable,['bad']);
+  assert.equal((await f.archive.restoreDraft()).project.id,draft.id);
+  await f.archive.recover(removed.id);
+  assert.equal((await f.archive.loadWork(removed.id)).project.id,removed.id);
+  assert.deepEqual(f.values.get('record:bad'),{format:0});
+  assert.deepEqual(f.values.get('record:malformed'),broken);
+  f.fail();
+  await assert.rejects(f.archive.listDrafts(),/quota/);
+});
+
+test('favorite updates merge with saved and draft metadata, leaving history unchanged', async () => {
+  const f=fixture(), p=f.project();
+  await f.archive.save(p,'poster');
+  const history=await f.archive.history(p.id);
+  const draft={...p,name:'unsaved',library:{tags:['draft'],folder:'edits',favorite:false}};
+  await f.archive.draft(draft);
+  await f.archive.setFavorite(p.id,true);
+  const work=await f.archive.loadWork(p.id);
+  assert.equal(work.project.name,p.name);
+  assert.equal(work.project.library.favorite,true);
+  assert.equal(work.thumbnail,'poster');
+  assert.deepEqual((await f.archive.restoreDraft(p.id)).project.library,{...draft.library,favorite:true});
+  assert.deepEqual(await f.archive.history(p.id),history);
+  assert.equal((await f.archive.loadVersion(p.id,history[0].id)).library,undefined);
+  await f.archive.setFavorite(p.id,false);
+  assert.equal((await f.archive.loadWork(p.id)).project.library.favorite,false);
+  await f.archive.remove(p.id);
+  await assert.rejects(f.archive.setFavorite(p.id,true));
+});

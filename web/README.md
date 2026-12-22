@@ -4,7 +4,7 @@
 `@haiyue/engine` 的 WebGPU 设备、画布、帧循环、Scene、BasicMaterial 和 OrbitControl。
 只使用公开包导出，不依赖相邻仓库源码。Web/PWA 与 Electron 通过 Editor App Kit 使用同一构建产物。
 
-网页操作图标使用 `@haiyue/ui/icon` 的 `hy-icon`。由于 npm 上的 0.5.0 尚未包含该入口，项目将带图标的 Haiyue UI 本地构建固定在 `vendor/haiyue-ui-0.5.0-icons.tgz`。升级图标后，在项目根目录先运行 `npm run build`，再运行 `npm run snapshots:icons -w ./mobile`，将原生端需要的 SVG 和 PNG 同步到 `mobile/resources/gallery-actions`。
+Web 与移动端统一使用 npm 发布的 `@haiyue/ui@0.6.0`，网页图标通过 `@haiyue/ui/icon` 的 `hy-icon` 展示。升级图标后，在项目根目录先运行 `npm run build`，再运行 `npm run snapshots:icons -w ./mobile`，将原生端需要的 SVG 和 PNG 同步到 `mobile/resources/gallery-actions`。
 
 默认构建先用 tsc 增量检查类型并生成 JavaScript，再由 esbuild 分包和压缩。增量缓存随编译产物保存在 shared/dist 和 web/dist 中。TypeScript、Naga 和 Slang 编译器仍按需加载。打包默认超时为 5 分钟，沿用环境变量 `ROLLUP_BUILD_TIMEOUT_MS`（正整数毫秒）。需要和原构建对照时，在仓库根目录运行 `npm run build:rollup -w ./web`，该命令只生成浏览器文件，不组装 App。
 
@@ -13,9 +13,11 @@
 在 ShaderLab 仓库根目录（Shader Editor 的转换编译器需要 Node.js 24.12+；浏览器使用时不需要安装 Node）：
 
 ```sh
-npm ci
+npm run ci:web
 npm run preview
 ```
+
+Web 独立安装跳过依赖安装脚本及移动端工具链。需要 Electron 桌面运行环境或全部工作区时，改用根目录的 `npm ci`。Web 检查入口为 `npm run typecheck:web` 和 `npm run test:web`。
 
 预览默认地址为 `http://127.0.0.1:4176`；可用 `EDITOR_APP_PORT` 更改端口。
 原生移动端工程与构建见仓库根 README 和 docs/mobile-build.md。
@@ -35,7 +37,7 @@ npm run app:check -w ./web
 - 网页工作台使用石墨黑与青蓝配色。代码区的「运行」支持 Ctrl/⌘+Enter；「编译选项」集中管理自动编译与粘贴识别。
   项目栏可直接打开参数或导出菜单（HYA、工程、引擎 ZIP、GLSL、PNG）；预览下方的「通道」可收起纹理面板并恢复原有分割比例。
   Gallery 的筛选折叠在「筛选与排序」中。界面适配桌面与窄屏，支持中文、英文、日文。
-  构建后可运行 `npm run test:workbench -w ./web` 验证真实浏览器交互与响应式布局。
+  构建后可运行 `npm run test:workbench -w ./web` 验证真实浏览器交互、响应式布局与 HYA 下载。
 - Gallery 包含八个可编辑的内置示例，分别是 Aurora ribbons、Liquid chrome、Neon passage、Afterglow、Key light、Sliding city、Minefield 和 Local time。
   内置示例、官方示例和「我的作品」均以满幅画面展示，叠加分类和名称。鼠标悬停或键盘聚焦时实时播放，移开后恢复静态图。
   「我的作品」预览已保存的版本。分类优先显示第一个标签，其次是文件夹名，未设置时显示 Shader 语言。

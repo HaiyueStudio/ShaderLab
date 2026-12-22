@@ -1,3 +1,15 @@
+/** Compare JSON values without serializing media. Shared subtrees stop at identity. */
+export function equalData(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  if (Array.isArray(a) && a.length !== (b as unknown[]).length) return false;
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every(key =>
+    Object.prototype.hasOwnProperty.call(b,key) &&
+    equalData((a as Record<string,unknown>)[key],(b as Record<string,unknown>)[key]));
+}
+
 /** Project values are JSON data. No platform structuredClone/TextEncoder dependency. */
 export function cloneValue<T>(value: T): T {
   if (Array.isArray(value)) {

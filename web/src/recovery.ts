@@ -21,8 +21,48 @@ function comparison(host:HTMLElement,before:string,after:string,from:ReturnType<
 export function createRecoveryUI(ports:Ports){
   const {store,app}=ports;
   let opening=false;
-  async function drafts(){await store.ready();const view=dialog('恢复草稿');view.root.id='drafts-dialog';const items=await store.archive.drafts();if(!items.length)view.body.textContent=t('暂无可恢复草稿');for(const item of items){const row=document.createElement('article');row.className='recovery-entry';const text=document.createElement('p');text.textContent=item.name+' · '+new Date(item.modifiedAt).toLocaleString()+' · '+PASS_LABELS[item.pass];row.append(text,button('恢复到编辑器',async()=>{ports.flush();if(app.state.revision!==app.state.savedRevision)await app.saveDraft();const draft=await store.archive.restoreDraft(item.id);if(!draft)throw Error(t('草稿不存在。'));view.root.close();await ports.open(draft.project,draft.pass);}));view.body.append(row);}}
-  async function trash(){await store.ready();const view=dialog('回收站');view.root.id='trash-dialog';const items=await store.archive.trash();if(!items.length)view.body.textContent=t('回收站为空');for(const item of items){const row=document.createElement('article');row.className='recovery-entry';const text=document.createElement('p');text.textContent=item.name+' · '+new Date(item.deletedAt).toLocaleString();row.append(text,button('恢复作品',async()=>{await store.archive.recover(item.id);row.remove();await ports.refresh();}));view.body.append(row);}}
+  function recoveryList(title:string, id:string, unreadable:string[], empty:string) {
+    const view = dialog(title);
+    view.root.id = id;
+    if (unreadable.length) view.error.textContent = t('有 {count} 个作品暂时无法读取，原始数据已保留。', {count:unreadable.length});
+    if (empty) view.body.textContent = t(empty);
+    return view;
+  }
+  async function drafts() {
+    await store.ready();
+    const {items, unreadable} = await store.archive.listDrafts();
+    const view = recoveryList('恢复草稿', 'drafts-dialog', unreadable, items.length ? '' : '暂无可恢复草稿');
+    for (const item of items) {
+      const row = document.createElement('article'), text = document.createElement('p');
+      row.className = 'recovery-entry';
+      text.textContent = item.name+' · '+new Date(item.modifiedAt).toLocaleString()+' · '+PASS_LABELS[item.pass];
+      row.append(text, button('恢复到编辑器', async () => {
+        ports.flush();
+        if (app.state.revision !== app.state.savedRevision) await app.saveDraft();
+        const draft = await store.archive.restoreDraft(item.id);
+        if (!draft) throw Error(t('草稿不存在。'));
+        view.root.close();
+        await ports.open(draft.project, draft.pass);
+      }));
+      view.body.append(row);
+    }
+  }
+  async function trash() {
+    await store.ready();
+    const {items, unreadable} = await store.archive.listTrash();
+    const view = recoveryList('回收站', 'trash-dialog', unreadable, items.length ? '' : '回收站为空');
+    for (const item of items) {
+      const row = document.createElement('article'), text = document.createElement('p');
+      row.className = 'recovery-entry';
+      text.textContent = item.name+' · '+new Date(item.deletedAt).toLocaleString();
+      row.append(text, button('恢复作品', async () => {
+        await store.archive.recover(item.id);
+        row.remove();
+        await ports.refresh();
+      }));
+      view.body.append(row);
+    }
+  }
   async function history(){ports.flush();const owner={id:app.state.project.id,session:app.state.session};await store.ready();const view=dialog('版本历史');view.root.id='history-dialog';const note=document.createElement('p');note.textContent=t('保留最近 30 个保存或检查点版本；恢复后需手动保存。');view.body.append(note);const entries=await store.archive.history(owner.id),list=document.createElement('div'),preview=document.createElement('div');view.body.append(list,preview);if(!entries.length)list.textContent=t('保存作品或应用语言转换后，这里会出现版本。');let destroy=()=>{};view.root.addEventListener('close',()=>destroy(),{once:true});
     let selection=0;
     for(const entry of entries){const labels={saved:'手动保存','before-conversion':'转换前检查点','before-restore':'恢复前检查点','draft-checkpoint':'草稿接续检查点'};const choice=button(new Date(entry.createdAt).toLocaleString()+' · '+t(labels[entry.reason]),async()=>{

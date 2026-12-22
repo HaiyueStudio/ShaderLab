@@ -13,7 +13,7 @@ export const getLocale = () => locale;
 export function setLocale(value: Locale) { if(!isLocale(value)||value===locale)return;locale=value;for(const listener of [...listeners])listener(); }
 export function onLocaleChange(listener:()=>void) { listeners.add(listener);return ()=>{listeners.delete(listener);}; }
 const english:Record<string,string> = {
-  '参数':'Parameters','导出':'Export','编译选项':'Compile options','HYA 实时素材':'Live HYA asset',
+  '参数':'Parameters','导出':'Export','编译选项':'Compile options','打开 {name}':'Open {name}','草稿保存失败：{error}':'Could not save draft: {error}',
   'Shader · 参数 · 纹理':'Shader · Parameters · Textures','工程文件':'Project file','引擎组件':'Engine component',
   ...nativeEnglish,
   ...practiceEnglish,

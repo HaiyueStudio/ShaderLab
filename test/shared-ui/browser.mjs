@@ -71,7 +71,23 @@ const report=await runEditorBrowserScenario({root,route:(process.env.SHADERLAB_T
   await evaluate(`shaderEditor.open(${JSON.stringify(persisted)})`);assert.deepEqual(await evaluate('shaderEditor.getProject()'),persisted);checks.push('save while name still focused, Unicode retained, persisted project reopens identically');
   await waitFor(()=>evaluate("shaderEditor.getApplicationState().compile.status==='ready' && shaderEditor.getStatus()?.frame>3"),'reopened preview settled');await nextPaint();
   await evaluate('document.getElementById("nav-editor").focus()');await nextPaint();
-  const cycles=await evaluate(`(async()=>{const before=shaderEditor.getSharedUI(),listeners=__editorE2EListenerCount();for(let i=0;i<50;i++){document.getElementById('nav-gallery').click();await new Promise(requestAnimationFrame);document.getElementById('nav-editor').click();await new Promise(requestAnimationFrame);}return {before,after:shaderEditor.getSharedUI(),listenersBefore:listeners,listenersAfter:__editorE2EListenerCount()};})()`);
+  // Thumbnail GPU initialization and disposal can span several animation frames.
+  // Compare idle states and fail if the runtime never completes disposal.
+  const idleGallery = () => waitFor(() => evaluate('!document.querySelector(".thumb-render")'), 'gallery GPU runtime disposed in editor');
+  await idleGallery();
+  const cycles = await evaluate(`(async()=>{
+    const before=shaderEditor.getSharedUI(), listenersBefore=__editorE2EListenerCount();
+    for(let i=0;i<50;i++){
+      document.getElementById('nav-gallery').click();
+      await new Promise(requestAnimationFrame);
+      document.getElementById('nav-editor').click();
+      await new Promise(requestAnimationFrame);
+    }
+    return {before, listenersBefore, thumbnailPending:!!document.querySelector('.thumb-render'), listenersOnReturn:__editorE2EListenerCount()};
+  })()`);
+  await idleGallery();
+  cycles.listenersAfter = await evaluate('__editorE2EListenerCount()');
+  cycles.after = await evaluate('shaderEditor.getSharedUI()');
   assert.equal(cycles.listenersAfter,cycles.listenersBefore,'settled window listeners after 50 route cycles');
   assert.deepEqual(cycles.after.parts.map(p=>[p.created,p.activeNodes,p.activeResources,p.activeListeners]),cycles.before.parts.map(p=>[p.created,p.activeNodes,p.activeResources,p.activeListeners]));
   checks.push('50 Gallery/editor suspend-resume cycles retain node/resource/listener counts (page disposal tested separately)');

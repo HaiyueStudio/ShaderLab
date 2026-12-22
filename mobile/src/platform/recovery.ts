@@ -20,12 +20,25 @@ function comparison(content:StackLayout,before:string,after:string,from:ShaderLa
   for(const[label,source,language]of [[t('当前代码'),before,from],[t('预览代码'),after,to]] as const){content.addChild(text(label+' · '+LANGUAGE_LABELS[language]));const editor=new TextView();editor.text=source;editor.editable=false;editor.height=240;editor.className='editor-source';editor.padding=12;editor.fontFamily='monospace';editor.accessibilityLabel=label;const highlight=bindShaderHighlight(editor,()=>language);disposers.push(()=>highlight.dispose());content.addChild(editor);}
   content.addChild(text(t('逐行差异')+'\n'+diff.lines.filter(line=>line.kind!=='same').slice(0,400).map(line=>(line.kind==='added'?'+ ':'− ')+line.text).join('\n')));return()=>disposers.forEach(dispose=>dispose());
 }
+function recoveryList(unreadable:string[], empty:string) {
+  const content = body(), error = text('');
+  content.addChild(error);
+  if (unreadable.length) error.text = t('有 {count} 个作品暂时无法读取，原始数据已保留。', {count:unreadable.length});
+  if (empty) content.addChild(text(t(empty)));
+  return {content, error};
+}
 export async function showNativeDrafts(page:Page,projects:MobileProjects,open:(project:ShaderProject,pass:CodeId)=>void){
-  await projects.ready();const content=body(),error=text(''),items=await projects.archive.drafts();content.addChild(error);if(!items.length)content.addChild(text(t('暂无可恢复草稿')));const modal=overlay(page,'恢复草稿',content);
+  await projects.ready();
+  const {items, unreadable} = await projects.archive.listDrafts();
+  const {content, error} = recoveryList(unreadable, items.length ? '' : '暂无可恢复草稿');
+  const modal = overlay(page,'恢复草稿',content);
   for(const item of items){content.addChild(text(item.name+' · '+new Date(item.modifiedAt).toLocaleString(getLocale())+' · '+PASS_LABELS[item.pass]));const button=action('恢复到编辑器',async()=>{const draft=await projects.restoreDraft(item.id);if(!draft)throw Error(t('草稿不存在。'));modal.close();await modal.closed;open(draft.project,draft.pass);},error);button.accessibilityIdentifier='restore-draft-'+item.id;content.addChild(button);}
 }
 export async function showNativeTrash(page:Page,projects:MobileProjects,refresh:()=>Promise<void>){
-  await projects.ready();const content=body(),error=text(''),items=await projects.archive.trash();content.addChild(error);if(!items.length)content.addChild(text(t('回收站为空')));overlay(page,'回收站',content);
+  await projects.ready();
+  const {items, unreadable} = await projects.archive.listTrash();
+  const {content, error} = recoveryList(unreadable, items.length ? '' : '回收站为空');
+  overlay(page,'回收站',content);
   for(const item of items){const row=body();row.addChild(text(item.name+' · '+new Date(item.deletedAt).toLocaleString(getLocale())));row.addChild(action('恢复作品',async()=>{await projects.archive.recover(item.id);content.removeChild(row);await refresh();},error));content.addChild(row);}
 }
 export async function reviewNativeConversion(page:Page,app:ShaderApplication,plan:LanguageConversion):Promise<boolean>{

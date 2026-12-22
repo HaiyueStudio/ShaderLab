@@ -3,12 +3,8 @@ import assert from 'node:assert/strict';
 import {MobileSession} from '../src/session.ts';
 import {mobileLayout} from '../src/layout.ts';
 import {shaderSpans} from '../src/highlight-tokens.ts';
-import {createProject,parseProject,passOf} from '../../web/dist/model.js';
-import {examples} from '../../web/dist/examples.js';
-import {TUTORIAL_CHAPTERS} from '../../web/dist/tutorialContent.js';
-import {tutorialProject} from '../../web/dist/tutorialLabs.js';
-import {refreshProjectGlsl} from '../../web/dist/glslProject.js';
-import {createSourceConverter} from '../../web/dist/sourceConversion.js';
+import {createProject,parseProject,passOf} from '../src/project.ts';
+import {examples,TUTORIAL_CHAPTERS,tutorialProject,refreshProjectGlsl,createSourceConverter} from './compiler-fixture.mjs';
 test('native language action converts current source and retains invalid drafts on failure',async()=>{
  const session=new MobileSession();
  session.application.connect({convertSource:createSourceConverter({

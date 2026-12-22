@@ -26,6 +26,12 @@ try {
     readinessExpression:'window.shaderEditor && document.getElementById("retry-published-examples")?.hidden === false',
     scenario:async({evaluate,click,nextPaint,waitFor,getBrowserErrors})=>{
       assert.equal(await evaluate('document.querySelectorAll("#examples .shader-card").length'),8);
+      // Suspend any active batch, then publish a new example while the tab is hidden.
+      await evaluate(`(() => {
+        Object.defineProperty(document,'hidden',{configurable:true,value:true});
+        document.dispatchEvent(new Event('visibilitychange'));
+      })()`);
+      await waitFor(()=>evaluate('!document.querySelector(".thumb-render")'),'hidden gallery releases its thumbnail runtime');
       mkdirSync(resolve(site,'examples/patterns'),{recursive:true});
       writeFileSync(resolve(site,'examples/patterns/waves.hyshader'),JSON.stringify(project));
       const retry='document.getElementById("retry-published-examples")';
@@ -35,6 +41,13 @@ try {
       const card='document.querySelector("[data-example=waves] .card-open")';
       await waitFor(()=>evaluate('!!('+card+')'),'published example card');
       assert.ok(await evaluate(card+'.closest("shader-gallery-card:defined")!==null'));
+      await nextPaint();
+      assert.equal(await evaluate('!!document.querySelector(".thumb-render, [data-example=waves] img[src]")'),false);
+      await evaluate(`(() => {
+        delete document.hidden;
+        document.dispatchEvent(new Event('visibilitychange'));
+      })()`);
+      await waitFor(()=>evaluate('document.querySelector("[data-example=waves] img")?.naturalWidth > 0'),'visible gallery resumes missing posters');
       assert.match(await evaluate('('+card+').getAttribute("aria-description")'),/Wave Artist.*2026-05-12/);
       assert.equal(await evaluate('('+card+').querySelector(".card-tag").textContent'),'Patterns');
       await waitFor(()=>evaluate('('+card+').querySelector("img")?.naturalWidth>0'),'published shader poster');

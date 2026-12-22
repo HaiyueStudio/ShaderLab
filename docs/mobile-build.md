@@ -2,7 +2,24 @@
 
 ## 环境
 
-Node.js >= 24.12。依赖在 ShaderLab 根目录安装，根 package-lock.json 固定 Web / Native 共用代码和桥接版本。不要单独在 mobile/ 安装另一套依赖。
+移动端使用 Node.js 24.15 以上的 24.x 版本，或 Node.js 26 及以上版本。这个范围来自 CLI 依赖的 pacote 22。请在 ShaderLab 根目录安装依赖，根 package-lock.json 固定 Web 与移动端共用的包和桥接版本。
+
+单独开发移动端时运行 `npm run ci:mobile`。这个命令安装移动端及其两个兼容工作区，跳过 Electron 和 CodeMirror。两端同时开发时使用根目录的 `npm ci`。在干净安装后，可运行 `node scripts/check-workspace-install.mjs mobile` 核对依赖是否隔离。
+
+### NativeScript 和 npm
+
+NativeScript CLI 9.1.2 按对象解析 npm view 的结果。npm 12 会返回数组，导致在线检查拿不到版本号。移动端的 build、run、prepare 和版本检查命令都通过 npm exec 临时使用 npm 11.21.3。首次执行需要从配置的 npm 仓库下载该版本，后续优先使用缓存。全局 npm 和直接调用 Webpack 的 JS 打包命令保持原样。
+
+在仓库根目录运行 `npm run native:version -w ./mobile` 可以验证在线版本检查。运行 `node --test mobile/test/toolchain.test.mjs` 可以离线检查 Core 解析路径、Git 状态、CSS 加载、图像处理、Apple 配置和本地归档解包。升级 CLI 时先验证新版能否读取 npm 12 的 dist-tags 和 Android version_info，再考虑移除 npm 11 限定。
+
+### 兼容性约束
+
+- 私有 Native 适配器的 peer 仍锁定旧版 UI 和 Core。根目录限定适配器使用项目选定的 UI 0.6.0 和 Core 9.1.4，避免同时加载两份运行库。
+- CLI 使用 simple-git 的旧默认导出，私有工作区 `scripts/native-git-compat` 转接到 v4。CLI 导出的图片处理、plist、解包和路径匹配相关依赖由根 overrides 管理。iOS 模拟器包独立锁定了 plist，也需要对应覆盖。
+- 私有工作区 `scripts/native-tar-compat` 将 NativeScript、pacote 和 node-gyp 使用的 Node 流接到 tar 8 的 Web Streams 接口。归档解析及路径检查由上游 tar 执行。升级相关工具时应重测文件与流式解包、目录打包、损坏归档报错，确认所有调用方支持 tar 8 后再移除此适配器。
+- Webpack 插件使用 copy-webpack-plugin 14，并通过 npm 别名让 CSS 加载器使用 @adobe/css-tools 的 parse 接口，避免引入已停止维护的 source-map-resolve。升级时复测两端资源复制、CSS 导入和选择器。
+
+### 平台要求
 
 | 平台 | 工具链 | 项目配置 |
 | --- | --- | --- |
@@ -15,7 +32,7 @@ Node.js >= 24.12。依赖在 ShaderLab 根目录安装，根 package-lock.json �
 
 ```sh
 cd /path/to/ShaderLab
-npm ci --ignore-scripts
+npm run ci:mobile
 cd mobile
 bundle install
 node scripts/doctor.mjs ios
@@ -47,7 +64,7 @@ npm run run:ios -w ./mobile
 
 ```powershell
 cd D:\HaiyueStudio\ShaderLab
-npm ci --ignore-scripts
+npm run ci:mobile
 node mobile/scripts/doctor.mjs android
 npm run build:android
 # 或：powershell -File mobile/scripts/build-android.ps1

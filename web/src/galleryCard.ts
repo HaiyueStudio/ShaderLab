@@ -20,6 +20,11 @@ export class ShaderGalleryCard extends HTMLElement {
   private stopPreview: (() => void) | undefined;
   private tiltFrame = 0;
   projectId = '';
+  private name = '';
+
+  localize() {
+    this.querySelector('.card-open')?.setAttribute('aria-label', t('打开 {name}', {name:this.name}));
+  }
 
   configure({project, category, description, open, preview}: GalleryCardOptions) {
     this.resetTilt();
@@ -31,7 +36,7 @@ export class ShaderGalleryCard extends HTMLElement {
     button.type = 'button';
     button.className = 'card-open';
     button.dataset.project = project.id;
-    button.setAttribute('aria-label', `打开 ${project.name}`);
+    this.name = project.name;
     if (description) button.setAttribute('aria-description', description);
     button.onclick = () => { this.resetTilt(); open(); };
     button.onpointermove = button.onpointerenter = this.tilt;
@@ -53,6 +58,7 @@ export class ShaderGalleryCard extends HTMLElement {
     this.face.replaceChildren(this.art, info);
     button.append(this.face);
     this.replaceChildren(button);
+    this.localize();
     this.stopPreview = preview?.player.attach(button, this.art, preview.source);
     return this;
   }
