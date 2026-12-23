@@ -8,7 +8,7 @@ import {hyaExportOptions, hyaFilename, type HyaExportOptions} from '../../shared
 import {utf8Bytes, type EffectManifest} from '../../shared/dist/domain/engineExport.js';
 
 /** Encode the already validated/linked GPU modules. Static media uses HYA's byte pools. */
-export function createHyaAsset(project: ShaderProject, manifest: EffectManifest, input: Partial<HyaExportOptions> = {}) {
+export function createHyaAsset(project: ShaderProject, manifest: EffectManifest, input: Partial<HyaExportOptions> = {}, includeProject = true) {
   const original = validateProject(project), options = hyaExportOptions(input);
   const resources: AnimationImageResource[] = [];
   const textureIds = new Map(manifest.assets.map((asset,index) => [asset.id,'texture-'+index]));
@@ -24,7 +24,7 @@ export function createHyaAsset(project: ShaderProject, manifest: EffectManifest,
   });
   const component: AnimationShaderEffectComponent = {
     type: ANIMATION_SHADER_EFFECT_EXTENSION_ID, abi: 'frame-uniforms-v1', size: [options.width, options.height],
-    position: [options.width / 2, options.height / 2], parameters: manifest.parameters, presets: manifest.presets, textures,
+    position: [options.width / 2, options.height / 2], parameters: manifest.parameters.map(({keys,group,...p})=>p), presets: manifest.presets, textures,
     passes: manifest.passes.map(pass => ({...pass, channels: pass.channels.map(channel => {
       if (channel.kind === 'none' || channel.kind === 'buffer') return channel;
       if (channel.kind === 'image' || channel.kind === 'cubemap') return {kind: 'texture' as const, texture: textureIds.get(channel.assetId)!};
@@ -35,7 +35,7 @@ export function createHyaAsset(project: ShaderProject, manifest: EffectManifest,
     format: 'haiyue-animation', version: '1.0', name: original.name,
     canvas: {width: options.width, height: options.height, coordinateSystem: 'screen-y-down'},
     duration: options.duration, frameRate: 60, endBehavior: options.unlimited ? 'continue' : options.loop ? 'loop' : 'hold',
-    resources: [...resources, {id: 'shaderlab-project', type: 'binary', mimeType: 'application/vnd.haiyue.shader-project+json', uri: encodeHyaDataUri(utf8Bytes(JSON.stringify(original)), 'application/vnd.haiyue.shader-project+json')}],
+    resources: !includeProject ? resources : [...resources, {id: 'shaderlab-project', type: 'binary', mimeType: 'application/vnd.haiyue.shader-project+json', uri: encodeHyaDataUri(utf8Bytes(JSON.stringify(original)), 'application/vnd.haiyue.shader-project+json')}],
     extensionsUsed: [ANIMATION_SHADER_EFFECT_EXTENSION_ID], extensionsRequired: [ANIMATION_SHADER_EFFECT_EXTENSION_ID],
     nodes: [{id: 'shader-effect', name: original.name, components: [component]}], tracks: [],
   };

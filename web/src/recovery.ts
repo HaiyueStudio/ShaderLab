@@ -5,7 +5,7 @@ import {codeTabs,PASS_LABELS,type CodeId,type ShaderProject} from './model.js';
 import {sourceOf,languageOf} from './sourceLanguage.js';
 import {sourceDiff} from '../../shared/dist/domain/source-diff.js';
 import {WgslPreview} from './codeEditor.js';
-import {t} from '../../shared/dist/views/i18n.js';
+import {localizeText as L,t} from '../../shared/dist/views/i18n.js';
 interface Ports {store:GalleryStore;app:ShaderApplication;flush():void;open(project:ShaderProject,pass:CodeId):Promise<void>;openSaved(project:ShaderProject):Promise<void>;refresh():Promise<void>;changed():void}
 function button(text:string,run:()=>unknown){const b=document.createElement('button');b.type='button';b.textContent=t(text);b.onclick=()=>{if(b.disabled)return;b.disabled=true;void Promise.resolve().then(run).catch(error=>{const message=String(error instanceof Error?error.message:error),target=b.closest('dialog')?.querySelector<HTMLElement>('.recovery-error');if(target)target.textContent=message;else window.dispatchEvent(new CustomEvent('shaderlab-recovery-error',{detail:message}));}).finally(()=>{b.disabled=false;});};return b;}
 function dialog(title:string){
@@ -66,7 +66,24 @@ export function createRecoveryUI(ports:Ports){
   async function history(){ports.flush();const owner={id:app.state.project.id,session:app.state.session};await store.ready();const view=dialog('版本历史');view.root.id='history-dialog';const note=document.createElement('p');note.textContent=t('保留最近 30 个保存或检查点版本；恢复后需手动保存。');view.body.append(note);const entries=await store.archive.history(owner.id),list=document.createElement('div'),preview=document.createElement('div');view.body.append(list,preview);if(!entries.length)list.textContent=t('保存作品或应用语言转换后，这里会出现版本。');let destroy=()=>{};view.root.addEventListener('close',()=>destroy(),{once:true});
     let selection=0;
     for(const entry of entries){const labels={saved:'手动保存','before-conversion':'转换前检查点','before-restore':'恢复前检查点','draft-checkpoint':'草稿接续检查点'};const choice=button(new Date(entry.createdAt).toLocaleString()+' · '+t(labels[entry.reason]),async()=>{
-      const selected=++selection,project=await store.archive.loadVersion(owner.id,entry.id);if(!view.root.isConnected||selected!==selection)return;destroy();preview.replaceChildren();const pass=codeTabs(project).includes(app.state.activePass)?app.state.activePass:'image';destroy=comparison(preview,sourceOf(app.state.project,pass),sourceOf(project,pass),languageOf(app.state.project,pass),languageOf(project,pass));
+      const selected=++selection,project=await store.archive.loadVersion(owner.id,entry.id);if(!view.root.isConnected||selected!==selection)return;destroy();preview.replaceChildren();const current=app.state.project;
+      const list=document.createElement('select'),host=document.createElement('div'),details=document.createElement('p');
+      list.ariaLabel=L('比较页签','Compare pass');
+      for(const id of new Set([...codeTabs(current),...codeTabs(project)])){
+        const changed=sourceOf(current,id)!==sourceOf(project,id)||languageOf(current,id)!==languageOf(project,id);
+        list.add(new Option((changed?'● ':'')+PASS_LABELS[id],id));
+      }
+      const diff:string[]=[];
+      for(const key of ['parameters','parameterPresets','assets','preview','library','name','description'] as const)if(JSON.stringify(current[key])!==JSON.stringify(project[key]))diff.push(key);
+      for(const pass of [...current.passes,current.sound]){
+        const before=[...project.passes,project.sound].find(v=>v.id===pass.id)!;
+        if(pass.enabled!==before.enabled||JSON.stringify(pass.channels)!==JSON.stringify(before.channels))diff.push(PASS_LABELS[pass.id]+' · '+L('通道 / 启用','Channels / enabled'));
+      }
+      details.textContent=L('恢复将覆盖整个工程。● 标记代码变更。','Restore replaces the whole project. ● marks changed code. ')+diff.join(', ');
+      preview.append(details,list,host);
+      list.value=app.state.activePass;
+      const render=()=>{destroy();host.replaceChildren();const pass=list.value as CodeId;destroy=comparison(host,sourceOf(current,pass),sourceOf(project,pass),languageOf(current,pass),languageOf(project,pass));};
+      list.onchange=render;render();
       preview.append(button('恢复此版本',async()=>{if(owner.session!==app.state.session)throw Error(t('作品已切换，请重新打开版本历史。'));ports.flush();const revision=app.state.revision;await store.checkpoint(app.snapshot(),'before-restore',app.state.activePass);if(owner.session!==app.state.session||revision!==app.state.revision)throw Error(t('作品已修改，请重新选择历史版本。'));project.updatedAt=new Date().toISOString();app.restoreSnapshot(project);if(!codeTabs(project).includes(app.state.activePass))app.dispatch({type:'pass.select',pass:'image'});await app.saveDraft();ports.changed();view.root.close();}));
     });choice.dataset.version=entry.id;list.append(choice);}
   }

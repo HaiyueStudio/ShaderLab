@@ -16,6 +16,10 @@ export function detectShaderLanguage(source: string, preferred?: ShaderLanguage)
 export function languageOf(project: Readonly<Pick<ShaderProject,'editorLanguages'|'passes'|'sound'|typeof COMMON_SOURCE_FIELDS[ShaderLanguage]>>, pass: CodeId): ShaderLanguage {
   return project.editorLanguages?.[pass] ?? SHADER_LANGUAGES.slice().reverse().find(language=>language!=='wgsl'&&(pass==='common'?project[COMMON_SOURCE_FIELDS[language]]:passOf(project,pass)[SOURCE_FIELDS[language]])!==undefined) ?? 'wgsl';
 }
+/** Translated passes may already contain their Common library. */
+export function includesCommon(source: string) {
+  return /^\s*(?:\/\/[^\n]*\n)*\/\/ @haiyue-common-included(?:\r?\n|$)/.test(source);
+}
 export function sourceOf(project: Readonly<ShaderProject>, pass: CodeId): string {
   const language=languageOf(project,pass);
   return (pass==='common'?project[COMMON_SOURCE_FIELDS[language]]:passOf(project as ShaderProject,pass)[SOURCE_FIELDS[language]])??'';

@@ -99,6 +99,7 @@ const babylonBackend = `function createBackend(BABYLON, scene) {
         e.setInt('iFrame', u.iFrame);
         e.setFloat('iFrameRate', u.iFrameRate);
         e.setFloat('iSampleRate', u.iSampleRate);
+        e.setArray3('iGyro', u.iGyro);
         e.setArray4('iMouse', u.iMouse);
         e.setArray4('iDate', u.iDate);
         e.setArray4('iParams', u.iParams);
@@ -153,7 +154,7 @@ export async function loadShaderLabEffect(sdk, host, base = new URL('./', import
   const uniforms = {
     iResolution: new Float32Array(3),
     iTime: 0, iTimeDelta: 0, iFrame: 0, iFrameRate: 0, iSampleRate: 44100,
-    iMouse: mouse, iDate: new Float32Array(4), iParams: parameters,
+    iGyro: new Float32Array(3), iMouse: mouse, iDate: new Float32Array(4), iParams: parameters,
     iChannelResolution: new Float32Array(12), iChannelTime: new Float32Array(4)
   };
   let draw;

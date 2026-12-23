@@ -1,3 +1,4 @@
+import {suggestions,colorWidgets,helpTooltip} from './assist.js';
 import {shaderCodeMenu} from './codeContextMenu.js';
 import { basicSetup } from 'codemirror';
 import { invertedEffects } from '@codemirror/commands';
@@ -15,7 +16,7 @@ import {typescriptParser} from './typescriptLanguage.js';
 import {LANGUAGE_LABELS} from './model.js';
 import { hlslParser } from './hlslLanguage.js';
 
-export const BUILTINS = ['iResolution', 'iTime', 'iTimeDelta', 'iFrame', 'iFrameRate', 'iMouse', 'iDate', 'iSampleRate', 'iChannelResolution', 'iChannelTime', 'iParams', 'iChannel0', 'iChannel1', 'iChannel2', 'iChannel3', 'iSampler', 'channel0', 'channel1', 'channel2', 'channel3'];
+export const BUILTINS = ['iResolution', 'iTime', 'iTimeDelta', 'iFrame', 'iFrameRate', 'iMouse', 'iGyro', 'iDate', 'iSampleRate', 'iChannelResolution', 'iChannelTime', 'iParams', 'iChannel0', 'iChannel1', 'iChannel2', 'iChannel3', 'iSampler', 'channel0', 'channel1', 'channel2', 'channel3'];
 const keywords = new Set('fn var let const override struct return if else for while loop continuing break continue switch case default discard enable requires diagnostic true false'.split(' '));
 const types = /^(?:[fiub]32|f16|bool|vec[234][fhiu]?|mat[234]x[234][fh]?|array|ptr|atomic|sampler|texture_\w+)$/;
 export const wgslParser: StreamParser<{ depth: number }> = {
@@ -53,6 +54,8 @@ const languageExtensions = (language: ShaderLanguage) => [
 ];
 export class CodeEditor {
   readonly view: EditorView;
+  project?:()=>Readonly<import('./model.js').ShaderProject>;
+  find?:(mode:string)=>void;
   private pass: CodeId = 'image';
   private states = new Map<string, EditorState>();
   private readonly languageConfig = new Compartment();
@@ -80,8 +83,9 @@ export class CodeEditor {
         const detected = detectShaderLanguage(tr.newDoc.toString(), tr.startState.field(languageState));
         return detected && detected !== tr.startState.field(languageState) ? { effects: [languageEffect.of(detected), this.languageConfig.reconfigure(languageExtensions(detected))] } : null;
       }),
-      autocompletion({ override: [context => { const word = context.matchBefore(/(?:gpu\.|Math\.)?\w*/); return !word || word.from === word.to && !context.explicit ? null : { from: word.from, options: [...BUILTINS, ...(['hlsl','slang'].includes(context.state.field(languageState)) ? ['float2', 'float3', 'float4', 'float', 'int', 'mul', 'lerp', 'saturate', 'frac', 'Texture2D', 'SampleLevel'] : context.state.field(languageState)==='typescript'?['vec2f','vec3f','vec4f','number','function','gpu.add','gpu.sub','gpu.mul','gpu.div','Math.sin','Math.cos']:context.state.field(languageState) === 'glsl' ? ['vec2', 'vec3', 'vec4', 'float', 'int', 'texture', 'void', 'mix'] : ['vec2f', 'vec3f', 'vec4f', 'textureSampleLevel', 'mix']), 'mainImage', 'mainSound', 'sin', 'cos', 'tanh', 'smoothstep', 'length', 'normalize', 'dot'].map(label => ({ label, type: label.startsWith('i') ? 'variable' : 'function' })) }; }] }),
-      Prec.highest(keymap.of([{ key: 'Mod-Enter', run: () => { compile(); return true; } },{key:'Mod-z',run:()=>this.history?.undo()??false},{key:'Mod-Shift-z',run:()=>this.history?.redo()??false},{key:'Mod-y',run:()=>this.history?.redo()??false}])),
+      colorWidgets,helpTooltip,
+      autocompletion({ override: [context => { const word = context.matchBefore(/(?:gpu\.|Math\.)?\w*/); return !word || word.from === word.to && !context.explicit ? null : { from: word.from, options: [...suggestions(context.state.doc.toString(),context.state.field(languageState),this.project?.(),this.pass),...[...BUILTINS, ...(['hlsl','slang'].includes(context.state.field(languageState)) ? ['float2', 'float3', 'float4', 'float', 'int', 'mul', 'lerp', 'saturate', 'frac', 'Texture2D', 'SampleLevel'] : context.state.field(languageState)==='typescript'?['vec2f','vec3f','vec4f','number','function','gpu.add','gpu.sub','gpu.mul','gpu.div','Math.sin','Math.cos']:context.state.field(languageState) === 'glsl' ? ['vec2', 'vec3', 'vec4', 'float', 'int', 'texture', 'void', 'mix'] : ['vec2f', 'vec3f', 'vec4f', 'textureSampleLevel', 'mix']), 'mainImage', 'mainSound', 'sin', 'cos', 'tanh', 'smoothstep', 'length', 'normalize', 'dot'].map(label => ({ label, type: label.startsWith('i') ? 'variable' : 'function' }))] }; }] }),
+      Prec.highest(keymap.of([...Object.entries({'Mod-Shift-f':'find',F12:'definition','Shift-F12':'refs',F2:'rename'}).map(([key,mode])=>({key,run:()=>{this.find?.(mode);return !!this.find;}})),{ key: 'Mod-Enter', run: () => { compile(); return true; } },{key:'Mod-z',run:()=>this.history?.undo()??false},{key:'Mod-Shift-z',run:()=>this.history?.redo()??false},{key:'Mod-y',run:()=>this.history?.redo()??false}])),
       EditorView.updateListener.of(update => { if (update.docChanged && !this.replacing) onChange(this.pass, update.state.doc.toString(), update.state.field(languageState),update.transactions.every(tr=>tr.isUserEvent('input.type')||tr.isUserEvent('delete'))); }),
       editorTheme] });
   }

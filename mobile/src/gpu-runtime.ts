@@ -1,3 +1,5 @@
+import { NO_GYRO, usesGyro, writeGyro } from '../../shared/dist/domain/gyroscope.js';
+import { startGyroscope } from './gyroscope';
 import {decodeReadback} from '../../shared/dist/domain/inspection.js';
 import {orientPreviewSphere} from '../../shared/dist/domain/previewGeometry.js';
 import {PassProfiler} from '../../web/src/gpuProfiler.js';
@@ -37,6 +39,7 @@ type Pipeline = {
 type PipelineCache = { code: string; common: string; dimensions: string; layout: GPUBindGroupLayout; pipeline: GPURenderPipeline; diagnostics: ShaderDiagnostic[] };
 type InputBinding = { views: GPUTextureView[]; group: GPUBindGroup };
 export type Prepared = {
+    gyro: boolean;
     generation: number;
     project: ShaderProject;
     passes: Pipeline[];
@@ -71,6 +74,7 @@ export class NativeShaderRuntime {
     private readonly pipelineCache = new Map<PassId, PipelineCache>();
     private cameraTexture?: Texture;
     private cameraTime = 0;
+    private gyro?: ReturnType<typeof startGyroscope>;
     private captureVisible = true;
     private cameraInput = new LiveCamera(openCamera, () => { this.dirty = true; this.requestFrame(); }, message => this.onCameraError?.(message));
     onCameraError?: (message: string) => void;
@@ -233,7 +237,7 @@ export class NativeShaderRuntime {
         const live=()=>{if(this.dead)throw Error('预览会话已失效。');};
         live();
         const generation = ++this.generation;
-        const next: Prepared = { generation, project: snapshot, passes: [], images: new Map(), videos: new Map(), diagnostics: await refreshProjectSources(snapshot, this.hlsl, this.wgsl) };
+        const next: Prepared = { gyro: usesGyro(snapshot), generation, project: snapshot, passes: [], images: new Map(), videos: new Map(), diagnostics: await refreshProjectSources(snapshot, this.hlsl, this.wgsl) };
         live();
         if (next.diagnostics.length)
             throw new NativeCompileError(next.diagnostics);
@@ -256,7 +260,7 @@ export class NativeShaderRuntime {
                 }
                 const diagnosticStart = next.diagnostics.length;
                 const layout = this.device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } }, ...binding.dimensions.map((viewDimension, i) => ({ binding: i + 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' as const, viewDimension } }))] });
-                const wrapped = wrapShader(pass, snapshot.common);
+                const wrapped = wrapShader(pass, snapshot.common, snapshot.parameters);
                 this.device.pushErrorScope('validation');
                 const module = this.device.createShaderModule({ label: 'ShaderLab.' + pass.id, code: wrapped.code });
                 const scope = this.device.popErrorScope();
@@ -416,6 +420,7 @@ export class NativeShaderRuntime {
             }
             const encoder = this.device.createCommandEncoder();
             this.uploadKeyboard();
+            const gyro = this.gyro?.read() ?? NO_GYRO;
             const next = 1 - this.current;this.profiler.begin();
             for (const compiled of this.active.passes) {
                 const inputs = this.inputs(this.active, compiled.pass, next, compiled.dimensions), data = this.uniformData;
@@ -433,6 +438,7 @@ export class NativeShaderRuntime {
                     data[32 + i] = usesCurrentFrame(compiled.pass.id, (compiled.pass.channels[i] as {
                         pass: BufferId;
                     }).pass) ? this.time : Math.max(0, this.time - dt); });
+                writeGyro(data, gyro);
                 this.device.queue.writeBuffer(compiled.uniform, 0, data);
                 const group = this.bindInputs(compiled, inputs, next);
                 const pass = encoder.beginRenderPass({ ...this.profiler.pass(compiled.pass.id),colorAttachments: [{ view: this.targets.get(compiled.pass.id)![next]!.view, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }] });
@@ -492,7 +498,17 @@ export class NativeShaderRuntime {
         }
     } this.dirty = true; this.requestFrame(); }
     releaseInput() { this.touchId = null; this.mouse[2] = -Math.abs(this.mouse[2]!); this.mouse[3] = -Math.abs(this.mouse[3]!); this.keyboard.release(); this.dirty = true; }
-    private syncCamera() { this.cameraInput.configure(this.active ? cameraFacing(this.active.project) : null, this.playing && this.captureVisible && !this.dead); }
+    private syncCamera() {
+        const enabled = this.playing && this.captureVisible && !this.dead;
+        this.cameraInput.configure(this.active ? cameraFacing(this.active.project) : null, enabled);
+        if (enabled && this.active?.gyro && !this.offscreenRendering) {
+            try { this.gyro ??= startGyroscope(); }
+            catch { /* No motion access. The frame keeps its zero vector. */ }
+        } else {
+            this.gyro?.stop();
+            this.gyro = undefined;
+        }
+    }
     setCaptureVisible(value: boolean) { if(value!==this.captureVisible)this.frameRate.reset();this.captureVisible = value; this.syncCamera(); }
     setPlaying(value: boolean) { if(value!==this.playing)this.frameRate.reset();this.playing = value; this.syncCamera(); this.requestFrame(); }
     step() { this.setPlaying(false); this.stepPending = true; this.requestFrame(); }
@@ -526,7 +542,7 @@ export class NativeShaderRuntime {
         this.clearTargets(true);
         if (this.active) this.release(this.active, true);
         this.active = undefined; this.pipelineCache.clear();
-        this.cameraInput.dispose(); this.cameraTexture?.texture.destroy(); this.cameraTexture = undefined;
+        this.gyro?.stop(); this.gyro = undefined; this.cameraInput.dispose(); this.cameraTexture?.texture.destroy(); this.cameraTexture = undefined;
         for (const t of [this.black, this.cube, this.keys]) t?.texture.destroy();
         this.profiler?.dispose();this.presentSize?.destroy(); this.scene?.destroy();
         this.onFrame = undefined; this.onCameraError = undefined;

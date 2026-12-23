@@ -237,7 +237,7 @@ export async function translateWgsl(source: string, options: WgslTranslationOpti
     const initializers = builtins.filter(name => !direct.has(name) && new RegExp(`\\b${names[name]}\\b`).test(code)).map(name => {
       const dest = names[name];
       if (sound) {
-        const values: Record<string, string> = { iResolution: 'vec3(1024.0,64.0,1.0)', iTime: prefix + 'TimeInput', iTimeDelta: '(1.0/iSampleRate)', iFrameRate: 'iSampleRate', iFrame: '0', iMouse: 'vec4(0.0)', iDate: 'vec4(0.0)' };
+        const values: Record<string, string> = { iResolution: 'vec3(1024.0,64.0,1.0)', iTime: prefix + 'TimeInput', iTimeDelta: '(1.0/iSampleRate)', iFrameRate: 'iSampleRate', iFrame: '0', iMouse: 'vec4(0.0)', iGyro: 'vec3(0.0)', iDate: 'vec4(0.0)' };
         if (values[name]) return `${dest} = ${values[name]};`;
       }
       if (name === 'iParams') return `for (int ${prefix}I=0; ${prefix}I<8; ${prefix}I++) { ${dest}[${prefix}I] = iParams[${prefix}I]; }`;

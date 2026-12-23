@@ -1,3 +1,4 @@
+import {parameterAnimation,floatLiteral} from '../../shared/dist/domain/automation.js';
 import {FRAME_BYTES} from '../../shared/dist/domain/parameters.js';
 import { compactWgslFloatLiterals } from './shaderFloatLiterals.js';
 import type { MainModule, GlobalSession } from '../../vendor/slang-2026.19/slang-wasm.js';
@@ -18,6 +19,7 @@ function header(options: HlslTranslationOptions) {
 ${Array.from({ length: 4 }, (_, i) => `[[vk::binding(${i + 1}, 2)]] Texture${options.channelTypes?.[i] === 'cube' ? 'Cube' : '2D'}<float4> iChannel${i};`).join('\n')}
 static float3 iResolution; static float iTime; static float iTimeDelta;
 static int iFrame; static float iFrameRate; static float4 iMouse; static float4 iDate;
+static float3 iGyro;
 static float4 iParams[8];
 static float iSampleRate; static float3 iChannelResolution[4]; static float iChannelTime[4];
 ${Array.from({ length: 4 }, (_, i) => options.channelTypes?.[i] === 'cube'
@@ -25,7 +27,9 @@ ${Array.from({ length: 4 }, (_, i) => options.channelTypes?.[i] === 'cube'
     : `float4 channel${i}(float2 uv) { return iChannel${i}.SampleLevel(iSampler, float2(uv.x, 1.0 - uv.y), 0.0); }`).join('\n')}
 `;
 }
-function entry(sound: boolean) {
+function entry(sound: boolean,options:HlslTranslationOptions) {
+  const animation=parameterAnimation(options.parameters).replaceAll('vec4f(', 'float4(').replaceAll('mix(', 'lerp(');
+  const shift=options.startTime?'iTime += '+floatLiteral(options.startTime)+';':'';
   return `\n#line 1 "shaderlab-entry.slang"
 [shader("fragment")]
 float4 hy_fragment(float4 position : SV_Position) : SV_Target {
@@ -34,6 +38,7 @@ float4 hy_fragment(float4 position : SV_Position) : SV_Target {
   iTimeDelta = hy_uniforms.timing.x; iFrame = int(hy_uniforms.timing.y);
   iFrameRate = hy_uniforms.timing.z; iSampleRate = hy_uniforms.timing.w;
   iMouse = hy_uniforms.mouse; iDate = hy_uniforms.date;
+  iGyro = float3(hy_uniforms.channelResolution[0].w, hy_uniforms.channelResolution[1].w, hy_uniforms.channelResolution[2].w);
   for (int i = 0; i < 4; i++) {
     iChannelResolution[i] = hy_uniforms.channelResolution[i].xyz;
     iChannelTime[i] = hy_uniforms.channelTime[i];
@@ -44,7 +49,8 @@ float4 hy_fragment(float4 position : SV_Position) : SV_Target {
   iSampleRate = 44100.0; iResolution = float3(1024.0, 64.0, 1.0);
   iTime = hy_uniforms.timing.y + (index < base ? 4294967296.0 / iSampleRate : 0.0) + float(index) / iSampleRate;
   iTimeDelta = 1.0 / iSampleRate; iFrameRate = iSampleRate; iFrame = 0;
-  return float4(mainSound(int(index), iTime), 0.0, 1.0);` : 'return mainImage(float2(position.x, iResolution.y - position.y));'}
+  ${animation}
+  return float4(mainSound(int(index), iTime), 0.0, 1.0);` : shift+animation+'return mainImage(float2(position.x, iResolution.y - position.y));'}
 }
 `;
 }
@@ -71,7 +77,7 @@ export function createHlslTranslator(load: () => Promise<MainModule>): HlslTrans
     const commonOnly = options.entryPoint === 'common';
     const common = commonOnly ? source : options.common ?? '';
     const pass = commonOnly ? 'float4 mainImage(float2 p) { return float4(0.0); }' : source;
-    const wrapped = header(options) + '\n#line 1 "common.hlsl"\n' + common + '\n#line 1 "pass.hlsl"\n' + pass + entry(options.entryPoint === 'sound');
+    const wrapped = header(options) + '\n#line 1 "common.hlsl"\n' + common + '\n#line 1 "pass.hlsl"\n' + pass + entry(options.entryPoint === 'sound',options);
     try {
       compiler ??= load().then(module => {
         const global = module.createGlobalSession();

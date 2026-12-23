@@ -104,6 +104,8 @@ function beginChannelUpload(target:ChannelTarget,kind:'image'|'video'|'cubemap')
 }
 function updateBufferPreviews(){workspace.runtime?.setBufferPreviews(workspace.document.state.id,[...bufferPreviews,...drawerBufferPreviews]);}
 const editor = new CodeEditor($('code-editor'), (pass, code, language,group) => { void run(() => app.setSource(pass,code,language,group)); }, () => { void run(compile); },{undo:()=>app.undoSource(),redo:()=>app.redoSource()});
+editor.project=()=>app.state.project;
+editor.find=mode=>{sharedUI?.controller.flushEdits();void import('./find.js').then(m=>m.findAcross(app,editor.view,selectPass,mode));};
 let draftTimer:ReturnType<typeof setTimeout>|undefined;let draftSession='';
 const recovery=createRecoveryUI({store,app,flush:()=>{if(opened)sharedUI?.controller.flushEdits();},open:async(project,pass)=>{await open(project);app.markModified();selectPass(pass);},openSaved:project=>open(project),refresh:refreshSavedWorks,changed:()=>{controlSignature='';sync();queueDraft();}});
 async function refreshSavedWorks() {
@@ -167,7 +169,7 @@ function clearReadOnly(){readOnlyPayload='';document.body.classList.remove('read
 function playerLayout(){for(const id of ['workspace-split','preview-split']){const split=$(id);viewerSplits.set(split,Object.fromEntries(['ratio','min-second','bar-size'].map(key=>[key,split.getAttribute(key)])));split.setAttribute('min-second','0');split.setAttribute('bar-size','0');split.setAttribute('ratio','1');}const field=document.querySelector('[data-hy-key="/shader-project/name/field"]') as HTMLElement&{readOnly:boolean};if(field)field.readOnly=true;}
 const library=installLibraryFilters(()=>{savedGalleryState=undefined;renderGallery();});
 const creationTools=installCreationTools({app,library:store.creations,selection:()=>{const r=editor.view.state.selection.main;return editor.view.state.sliceDoc(r.from,r.to);},runtime:()=>workspace.runtime,compile,flush:()=>sharedUI?.controller.flushEdits(),changed:()=>{queueDraft();sync();},download,open:project=>open(project)});
-const productTools=installProductTools({app,runtime:()=>workspace.runtime,compile,flush:()=>sharedUI?.controller.flushEdits(),changed:()=>{queueDraft();sync();},download,open:project=>open(project),creations:()=>creationTools.show(),engineExport:()=>creationTools.engineExport()});
+const productTools=installProductTools({app,runtime:()=>workspace.runtime,compile,flush:()=>sharedUI?.controller.flushEdits(),changed:()=>{queueDraft();sync();},download,open:project=>open(project),find:()=>editor.find?.('find'),selectPass,creations:()=>creationTools.show(),engineExport:()=>creationTools.engineExport()});
 async function showReadOnly(payload:string){const project=decodeShare(payload);clearReadOnly();await open(project);readOnlyPayload=payload;document.body.classList.add('readonly-player');playerLayout();setRoute('editor');history.replaceState(null,'','#view/'+payload);const previous=document.getElementById('viewer-copy');previous?.remove();const copy=button('复制并创作',async()=>{clearReadOnly();await open(project,true);app.markModified();});copy.id='viewer-copy';document.querySelector('.project-bar')!.append(copy);}
 function basename() { return workspace.document.state.name.replace(/[<>:"/\\|?*\x00-\x1f]/g, '-').trim() || 'shader'; }
 function exportProject() { download(JSON.stringify(workspace.document.serialize(), null, 2), `${basename()}.hyshader`, 'application/json'); }
@@ -777,13 +779,18 @@ async function start() {
   bind('translate-glsl', translateSource);
   bind('apply-glsl', async () => { if (!translation) return; workspace.applyGlsl(app.state.activePass, glslEditor.value); editor.show(app.state.activePass, sourceOf(workspace.document.state, app.state.activePass), languageOf(workspace.document.state, app.state.activePass)); $<HTMLDialogElement>('glsl-dialog').close(); await compile(); });
   bind('gpu-retry', () => location.reload());
+  const timeControl=$('time-label');timeControl.role='button';timeControl.tabIndex=0;timeControl.style.cursor='pointer';timeControl.title='Timeline · 60 FPS';
+  timeControl.onclick=()=>void run(productTools.timeline);
+  timeControl.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();timeControl.click();}};
   const workbench = installWorkbench({app,
     parameters: () => { void run(productTools.parameters); },
     hya: () => { void run(() => creationTools.engineExport(true)); },
     project: () => { void run(() => { sharedUI?.controller.flushEdits(); exportProject(); }); },
     engine: () => { void run(() => creationTools.engineExport()); },
     glsl: () => { void run(showShadertoyExport); },
-    image: () => $('capture').click(),
+    image: () => productTools.sharing('png'),
+    media: () => productTools.sharing('video'),
+    audio: () => $('sound-export').click(),
   });
   window.addEventListener('keydown', event => { if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') { if(route!=='editor')return;event.preventDefault();void run(save); } });
   window.addEventListener('beforeunload', event => { if(opened&&workspace.document.dirty)void app.saveDraft().catch(()=>{});if (hasUnsavedChanges()) { event.preventDefault(); event.returnValue = ''; } });

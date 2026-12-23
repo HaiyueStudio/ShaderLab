@@ -330,3 +330,25 @@ dialog::backdrop {background:#03080dcc;backdrop-filter:blur(5px)}
   .topbar nav,html[lang=en] .topbar nav {gap:0}
   .topbar .nav,html[lang=en] .topbar nav .nav {font-size:10px;padding:0 6px}
 }
+
+/* Studio inspector */
+.studio-checker,.inspection-image{background:repeating-conic-gradient(#232c35 0 25%,#394654 0 50%) 0 0/24px 24px}
+.studio-fps{width:100%;height:60px;background:linear-gradient(transparent 95%,#283644 95%) 0 0/100% 15px,#0b141e}
+.pass-graph{display:grid;grid-template-columns:repeat(auto-fit,minmax(146px,1fr));gap:10px}
+.pass-node{border:1px solid #314658;border-radius:10px;padding:9px;display:grid;gap:6px;align-content:start;min-width:0}
+.pass-node small{font:11px monospace;color:#b6ccdd}
+.pass-thumb{display:grid;place-items:center;height:84px;background:#050b10;border-radius:5px;cursor:grab}
+.pass-thumb canvas{pointer-events:none;max-width:100%}
+.pass-slot{color:#8ba8be;background:#0b141e;font:11px monospace;border-radius:5px;padding:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pass-slot[data-frame=current]{color:#4cebd7}.pass-slot[data-frame=previous]{color:#ffb274}
+.pass-slot:hover{outline:1px solid #4cebd7}
+.product-body output,.product-body details code{white-space:pre-wrap}
+.product-body details summary{cursor:pointer;color:#91dfea;padding:8px 0}
+.studio-results{display:grid;min-width:0;gap:5px}.studio-results button{text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cm-editor .shader-color{display:inline-block;width:14px;height:14px;vertical-align:middle;padding:0;margin:0 4px;border:0;background:transparent;cursor:pointer}
+.cm-editor .shader-color::-webkit-color-swatch-wrapper{padding:0}
+#time-label:hover{color:#4cebd7}
+#timeline-dialog .product-field input[type=range]{flex:1;min-width:128px}
+#material-panel [hidden]{display:none}
+
+.pass-graph{position:relative;gap:22px;padding:6px}.pass-wires{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible}

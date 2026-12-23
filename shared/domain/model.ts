@@ -27,7 +27,8 @@ export type PreviewMesh = 'sphere' | 'box' | 'torus';
 // Shared by project validation and both editors so every offered scale can be saved and reopened.
 export const PREVIEW_SCALES = [1, 0.75, 0.5, 0.25] as const;
 export type PreviewScale = typeof PREVIEW_SCALES[number];
-export interface ShaderPass extends ShaderSources { id: PassId; enabled: boolean; code: string; channels: Channel[] }
+export interface ChannelSampling {filter:'nearest'|'linear';wrap:'repeat'|'clamp-to-edge'|'mirror-repeat';lod:number}
+export interface ShaderPass extends ShaderSources {sampling?:(ChannelSampling|null)[]; id: PassId; enabled: boolean; code: string; channels: Channel[] }
 export interface ImageAsset { id: string; name: string; kind?: 'image'; dataUrl: string }
 export interface CubeAsset { id: string; name: string; kind: 'cubemap'; faces: Record<CubeFace, string> }
 export interface VideoAsset { id: string; name: string; kind: 'video'; dataUrl: string }
@@ -130,6 +131,7 @@ export function validateProject(value: unknown): ShaderProject {
       if (c.kind === 'buffer') assert(PASS_IDS.includes(c.pass) && c.pass !== ('image' as string) && p.passes.some(b => b.id === c.pass && b.enabled), '通道引用的 Buffer 必须启用。');
     }
   }
+  for(const pass of p.passes)if(pass.sampling!==undefined)assert(Array.isArray(pass.sampling)&&pass.sampling.length===4&&pass.sampling.every(s=>s===null||s&&['nearest','linear'].includes(s.filter)&&['repeat','mirror-repeat','clamp-to-edge'].includes(s.wrap)&&Number.isFinite(s.lod)&&s.lod>=0&&s.lod<=12),'纹理采样设置无效');
   validateParameters(p.parameters,p.parameterPresets);validateLibrary(p.library);
   cameraFacing(p);
   for (const [id, language] of Object.entries(p.editorLanguages ?? {})) {

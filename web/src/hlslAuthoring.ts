@@ -26,7 +26,7 @@ export function hlslAuthoringWgsl(
     'iTimeDelta',
     'iFrame',
     'iFrameRate',
-    'iMouse',
+    'iMouse', 'iGyro',
     'iDate',
     'iSampleRate',
     'iChannelResolution',

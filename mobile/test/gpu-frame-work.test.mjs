@@ -1,3 +1,4 @@
+import {NO_GYRO,writeGyro} from '../../shared/dist/domain/gyroscope.js';
 import {FRAME_BYTES,FRAME_FLOATS,parameterData} from '../../shared/dist/domain/parameters.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -10,7 +11,7 @@ const load=(file,require)=>{const exports={};vm.runInNewContext(ts.transpileModu
 const {KeyboardState}=load('../../web/src/keyboardTexture.ts',()=>({}));
 function fixture(optimized=true, embedded=false){
  const noop=class{},writes=[],submissions=[],encoders=[],outputs=[];
- const fake={FRAME_BYTES,FRAME_FLOATS,parameterData,cameraFacing:()=>null,SphericalTransform3D:noop,BasicMaterial:noop,KeyboardState,LiveCamera:class{read(){return null;}configure(){}},orientPreviewSphere,createSphere3D:()=>({getTextureCoordinatesForChannel:()=>null}),createBox3D:()=>({}),createTorus3D:()=>({})};
+ const fake={NO_GYRO,writeGyro,FRAME_BYTES,FRAME_FLOATS,parameterData,cameraFacing:()=>null,SphericalTransform3D:noop,BasicMaterial:noop,KeyboardState,LiveCamera:class{read(){return null;}configure(){}},orientPreviewSphere,createSphere3D:()=>({getTextureCoordinatesForChannel:()=>null}),createBox3D:()=>({}),createTorus3D:()=>({})};
  const {NativeShaderRuntime}=load('../src/gpu-runtime.ts',name=>name.endsWith('/frame-rate.js')?{FrameRate}:fake);
  const device={features:new Set(),queue:{writeTexture(d,data){writes.push({kind:'keys',data:Uint8Array.from(data)});},writeBuffer(b,o,data){writes.push({kind:b.name,data:Array.from(data)});},submit(buffers){submissions.push(buffers);}},createCommandEncoder(){const record=[];encoders.push(record);return {beginRenderPass(d){record.push(d);return {setPipeline(){},setBindGroup(){},draw(){},end(){}};},finish(){return record;}};}};
  const engine={device,width:512,height:288,getOutputView:()=> 'screen'};
@@ -54,3 +55,16 @@ test('embedded/scene output keeps graph submission and paused Canvas still prese
 
 test('manual export frames only submit offscreen work and never acquire a surface outside the host frame',()=>{const f=fixture();f.runtime.reset=()=>{f.runtime.frame=0;f.runtime.time=0;};f.engine.getOutputView=()=>{throw Error('Surface unavailable outside host frame');};f.runtime.renderExportFrame(0,15);f.runtime.renderExportFrame(1,15);assert.equal(f.submissions.length,2);assert.equal(f.submissions.flat(2).length,2);assert.equal(f.runtime.frame,2);assert.equal(f.runtime.offscreenRendering,false);});
 test('GPU preparation keeps demand rendering alive until every overlapping request settles',async()=>{const f=fixture(),states=[],complete=[];f.runtime.requestFrame=()=>states.push(f.runtime.hasPendingGpuWork);f.runtime.prepareSnapshot=()=>new Promise((resolve,reject)=>complete.push({resolve,reject}));const a=f.runtime.prepareOwnedSnapshot({}),b=f.runtime.prepareOwnedSnapshot({});assert.equal(f.runtime.hasPendingGpuWork,true);complete[0].resolve('a');assert.equal(await a,'a');assert.equal(f.runtime.hasPendingGpuWork,true);complete[1].reject(Error('invalid pipeline'));await assert.rejects(b,/invalid pipeline/);assert.equal(f.runtime.hasPendingGpuWork,false);assert.deepEqual(states,[true,true,true,false]);});
+
+test('native gyro values reach the Image frame and clear when capture is hidden', () => {
+  const {runtime, writes} = fixture();
+  let stopped = 0;
+  runtime.active.gyro = true;
+  runtime.gyro = {read: () => [1, -2, 3], stop() { stopped++; }};
+  runtime.render(1/60);
+  runtime.setCaptureVisible(false);
+  runtime.render(1/60);
+  const vectors = writes.filter(w => w.kind === 'frame').map(({data}) => [data[19],data[23],data[27]]);
+  assert.deepEqual(vectors, [[1, -2, 3], [0, 0, 0]]);
+  assert.equal(stopped, 1);
+});

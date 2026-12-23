@@ -7,6 +7,7 @@ uniform float iFrameRate;
 uniform float iSampleRate;
 uniform int iFrame;
 uniform vec4 iMouse;
+uniform vec3 iGyro;
 uniform vec4 iDate;
 uniform vec4 iParams[8];
 uniform vec3 iChannelResolution[4];
@@ -63,7 +64,7 @@ export async function loadShaderLabEffect(base = new URL('./', import.meta.url))
   const uniforms = {
     iResolution: {value: new THREE.Vector3()}, iTime: {value: 0}, iTimeDelta: {value: 0},
     iFrame: {value: 0}, iFrameRate: {value: 0}, iSampleRate: {value: 44100},
-    iMouse: {value: new THREE.Vector4()}, iDate: {value: new THREE.Vector4()},
+    iGyro: {value: new THREE.Vector3()}, iMouse: {value: new THREE.Vector4()}, iDate: {value: new THREE.Vector4()},
     iParams: {value: manifest.parameterVectors.map(v => new THREE.Vector4(...v))},
     iChannelTime: {value: new Float32Array(4)},
     iChannelResolution: {value: channels.map((t, i) => manifest.channels[i] ? new THREE.Vector3(t.image.width, t.image.height, 1) : new THREE.Vector3())}
@@ -300,6 +301,7 @@ ${channels.map(i => `    iChannel${i} ("iChannel${i}", 2D) = "black" {}`).join('
 `,
     'Effect.hlsl': `CBUFFER_START(UnityPerMaterial)
 float3 iResolution;
+float3 iGyro;
 float iTime, iTimeDelta, iFrameRate, iSampleRate;
 int iFrame;
 float4 iMouse, iDate, iParams[8];

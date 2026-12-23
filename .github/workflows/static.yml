@@ -44,6 +44,10 @@ jobs:
         env:
           WEBGPU_ANGLE_BACKEND: swiftshader
         run: npm run test:workbench -w ./web
+      - name: Check studio tools and media exports in Chrome
+        env:
+          WEBGPU_ANGLE_BACKEND: swiftshader
+        run: npm run test:studio -w ./web
       - name: Stage and check the published example catalog
         working-directory: web
         run: node ../scripts/run-editor-app-kit.mjs stage-pages

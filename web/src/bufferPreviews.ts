@@ -1,6 +1,6 @@
 import type { PassId } from './model.js';
 
-export type BufferPreview = { pass: Exclude<PassId, 'image'>; canvas: HTMLCanvasElement };
+export type BufferPreview = { pass: PassId; canvas: HTMLCanvasElement };
 type Source = { view: GPUTextureView; width: number; height: number };
 type Surface = BufferPreview & { context: GPUCanvasContext; size: GPUBuffer; source?: GPUTextureView; group?: GPUBindGroup; frame: number };
 

@@ -3,6 +3,8 @@ import type { ChannelDimension } from './glslChannels.js';
 export interface HlslTranslationOptions {
   entryPoint?: 'image' | 'sound' | 'common';
   common?: string;
+  parameters?: readonly import('../../shared/dist/domain/parameters.js').ShaderParameter[];
+  startTime?: number;
   channelTypes?: readonly (ChannelDimension | null)[];
 }
 export interface HlslTranslationResult {

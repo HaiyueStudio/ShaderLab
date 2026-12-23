@@ -25,7 +25,7 @@ export async function projectHlslOptions(project: ShaderProject, pass: CodeId, w
 
 /** Work only on a renderer/export snapshot; authored drafts are never replaced
  * by generated WGSL or by another language's Common cache. */
-export async function refreshProjectSources(project: ShaderProject, hlsl?: HlslTranslator, wgsl?: WgslTranslator): Promise<ShaderDiagnostic[]> {
+export async function refreshProjectSources(project: ShaderProject, hlsl?: HlslTranslator, wgsl?: WgslTranslator, startTime=0): Promise<ShaderDiagnostic[]> {
   const authoringLanguages=new Map([...project.passes,project.sound].map(pass=>[pass.id,languageOf(project,pass.id)]));
   const extended=await normalizeExtendedSources(project,wgsl);if(extended.length)return extended;
   const diagnostics: ShaderDiagnostic[] = [];
@@ -58,6 +58,8 @@ export async function refreshProjectSources(project: ShaderProject, hlsl?: HlslT
       else diagnostics.push({pass:'common',language:commonLanguage,severity:'error',line:1,column:1,message:String(error instanceof Error?error.message:error)});
       continue;
     }
+    if(project.parameters?.some(v=>v.keys?.length))options.parameters=project.parameters;
+    if(startTime)options.startTime=startTime;
     const result = await hlsl(pass.hlsl ?? '', options);
     if (result.code !== null) pass.code = result.code;
     else {const language:'slang'|'hlsl'=authoringLanguages.get(pass.id)==='slang'?'slang':'hlsl';diagnostics.push(...result.diagnostics.map(d => ({ pass: d.source === 'common' ? 'common' as const : pass.id, language, severity: 'error' as const, line: d.line, column: d.column, message: (language==='slang'?'Slang: ':'HLSL: ') + d.message })));}

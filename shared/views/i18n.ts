@@ -39,6 +39,7 @@ const english:Record<string,string> = {
   '选择页签，将 GLSL 粘贴到 Shadertoy 对应页签。Common 已合并，无需另外粘贴。此预览来自打开时的源码。':'Select a tab and paste its GLSL into the matching Shadertoy tab. Common is already included. This preview uses the source at the time it was opened.',
   '粘贴当前 Common 或 Pass 的 GLSL。Common 无需入口函数；其他 Pass 会自动使用已导入的 Common。支持 #define 宏、#if 条件编译与常用语法子集。错误会给出行号提示。':'Paste GLSL for Common or the current pass. Common needs no entry function; other passes include imported Common definitions. Supports #define, #if and common GLSL syntax, with line-numbered errors.',
   '导出到引擎':'Export to engine','目标引擎':'Target engine','导出引擎 ZIP':'Export engine ZIP',
+  '视频与序列帧':'Video & frames','导出音频':'Export audio','附带完整工程（含未使用的素材及源码）':'Include the project, unused assets and sources',
   '导出 HYA 素材':'Export HYA asset','画面宽度':'Frame width','画面高度':'Frame height','播放时长（秒）':'Duration (seconds)','循环播放':'Loop playback',
   '实时 Shader、参数、预设与静态纹理保存在单个 HYA 文件中。需要 Haiyue 的 HYA Shader 扩展；循环时重置反馈。':'Saves live shaders, parameters, presets and static textures in one HYA file. Requires the Haiyue HYA shader extension. Looping resets feedback.',
   'HYA 素材已导出，Shader 与参数可在播放器中实时运行。':'HYA exported. Shaders and parameters run live in the player.',

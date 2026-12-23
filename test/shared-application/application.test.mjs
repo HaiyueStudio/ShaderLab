@@ -188,3 +188,64 @@ test('undo shares media and matching favorite metadata while retaining unrelated
   await f.app.save();
   assert.deepEqual(f.saved[0].library,{tags:['local'],folder:'',favorite:false});
 });
+
+test('automatic parameter declarations are committed only with the accepted preview', async () => {
+  const {app, prepared}=fixture();
+  app.setSource('image','// @slider Speed 0 4 2\n'+app.state.project.passes[4].code,'wgsl');
+  const request=app.renderingSnapshot();
+  const pending=await app.prepareCompilation();
+  assert.equal(prepared[0].snapshot.parameters[0].value,2);
+  assert.equal(app.state.project.parameters,undefined);
+  pending.release();
+  assert.equal(app.state.project.parameters,undefined);
+  const before=app.state.revision;
+  assert.equal(await app.compile(),true);
+  assert.equal(app.state.revision,before+1);
+  assert.equal(app.state.compile.acceptedRevision,app.state.revision);
+  assert.equal(request.matches(),true);
+  assert.equal(app.state.project.parameters[0].name,'Speed');
+  assert.equal(await app.compile(),true);
+  assert.equal(app.state.revision,before+1);
+  app.setSource('image','// @slider Bad 1 0 2','wgsl');
+  assert.equal(request.matches(),false);
+  assert.equal(await app.compile(),false);
+  assert.equal(app.state.project.parameters.length,1);
+});
+
+test('only compiled modules allocate annotation slots and errors point at their source', async () => {
+  const {app} = fixture();
+  app.change(p => {
+    p.common = '// @toggle CommonFlag true';
+    p.sound.code = '// @slider Disabled 0 2 1';
+    p.passes[0].code = '// draft\n// @slider Broken 3 1 2';
+    p.passes[4].code = '// @haiyue-common-included\n' + p.passes[4].code;
+  });
+  assert.equal(await app.compile(), true);
+  assert.equal(app.state.project.parameters, undefined);
+  app.change(p => {p.sound.enabled = true;});
+  assert.equal(await app.compile(), true);
+  assert.deepEqual(app.state.project.parameters.map(p => p.name).sort(), ['CommonFlag', 'Disabled']);
+  app.change(p => {p.passes[0].enabled = true;});
+  assert.equal(await app.compile(), false);
+  const [diagnostic] = app.state.compile.diagnostics;
+  assert.equal(diagnostic.pass, 'buffer-a');
+  assert.equal(diagnostic.line, 2);
+});
+
+test('deleting animated parameters invalidates compiled code even after reusing the slot', async () => {
+  const {app, setPrepare} = fixture();
+  const param = {slot:0, name:'Speed', kind:'float', value:1, initial:1, min:0, max:3, step:0.1};
+  const animated = {...param, keys:[{time:0, value:2}]};
+  const other = {...animated, slot:1, name:'Size'};
+  assert.equal(app.configureParameters([animated, other]).recompile, true);
+  assert.equal(await app.compile(), true);
+  assert.equal(app.configureParameters([other, {...animated, value:2}]).recompile, false);
+  assert.equal(selectors.compiled(app.state), true);
+  assert.equal(app.configureParameters([other]).recompile, true);
+  assert.equal(selectors.compiled(app.state), false);
+  app.configureParameters([other, {...param, name:'Replacement'}]);
+  assert.equal(selectors.compiled(app.state), false);
+  setPrepare(async () => { throw Error('test compilation error'); });
+  assert.equal(await app.compile(), false);
+  assert.equal(selectors.compiled(app.state), false);
+});

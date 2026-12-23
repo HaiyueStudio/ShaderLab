@@ -7,6 +7,7 @@ import { Cancellation } from './cancellation.js';
 import { selectors, type ShaderAction, type ShaderApplicationState } from './state.js';
 import {preferredSource} from '../domain/preferences.js';
 import {SourceHistory,type SourceState} from './source-history.js';
+import {animationSignature, renderingParameters} from '../domain/automation.js';
 import {validateParameters,type ShaderParameter,type ParameterPreset} from '../domain/parameters.js';
 
 export interface LanguageConversion {readonly session:string;readonly revision:number;readonly pass:CodeId;readonly from:ShaderLanguage;readonly to:ShaderLanguage;readonly before:string;readonly after:string}
@@ -80,10 +81,31 @@ export class ShaderApplication {
     return this.subscribe(() => { const next = selector(this.current); if (!equal(value, next)) { value = next; listener(next); } });
   }
   snapshot(): ShaderProject { return cloneValue(this.current.project); }
+
+  /** Capture a render/export request before an async compile. The only
+   * acceptable revision change is that compile publishing its own annotations. */
+  renderingSnapshot() {
+    const {project, session, revision} = this.current;
+    const snapshot = this.snapshot(), previous = snapshot.parameters ?? [];
+    const declared = renderingParameters(snapshot);
+    const added = declared.length !== previous.length;
+    if (added) snapshot.parameters = declared;
+    const matches = () => {
+      const state = this.current;
+      if (session !== state.session) return false;
+      return state.revision === revision || (added && state.revision === revision + 1 &&
+        state.project.passes === project.passes && state.project.sound === project.sound &&
+        state.compile.acceptedRevision === state.revision && equalData(state.project.parameters, declared));
+    };
+    return {snapshot, matches};
+  }
   configureParameters(parameters:ShaderParameter[],presets=this.current.project.parameterPresets??[]){
-    validateParameters(parameters,presets);const compiled=selectors.compiled(this.current);
+    validateParameters(parameters,presets);
+    const compiled = selectors.compiled(this.current);
+    const recompile = !equalData(animationSignature(this.current.project.parameters), animationSignature(parameters));
     this.edit({...this.current.project,parameters:cloneValue(parameters),parameterPresets:cloneValue(presets),updatedAt:this.environment.clock.nowISO()});
-    if(compiled)this.acknowledgeCompiled(this.current.revision);
+    if(compiled && !recompile)this.acknowledgeCompiled(this.current.revision);
+    return { recompile };
   }
   private assertLive() { if (this.dead) throw new Error('编辑会话已关闭。'); }
   private update(patch: Partial<ShaderApplicationState>) {
@@ -261,7 +283,7 @@ export class ShaderApplication {
   async prepareCompilation(): Promise<{ commit(): boolean; release(): void }> {
     this.assertLive(); const preview = this.preview();
     this.compileRequest?.abort(); const { context, signal } = this.request(); this.compileRequest = signal;
-    const snapshot = this.snapshot();
+    let declared:ShaderParameter[]|undefined;
     this.update({ compile: { ...this.current.compile, status: 'compiling', request: context.request } });
     let unsubscribe = () => {};
     let handle: string | undefined, diagnostics: readonly ShaderDiagnostic[] = [], finished = false;
@@ -271,6 +293,10 @@ export class ShaderApplication {
       this.requests.delete(signal); if (this.compileRequest === signal) this.compileRequest = undefined;
     };
     try {
+      const {snapshot}=this.renderingSnapshot();
+      if (snapshot.parameters && snapshot.parameters.length !== this.current.project.parameters?.length) {
+        declared = cloneValue(snapshot.parameters);
+      }
       const result = await preview.prepare(snapshot, context); handle = result.handle; diagnostics = result.diagnostics;
     } catch (error) { diagnostics = diagnosticErrors(error, context.activePass); }
     unsubscribe = signal.onAbort(release);
@@ -289,7 +315,14 @@ export class ShaderApplication {
           }
           preview.commit(handle, context); handle = undefined;
           preview.play(this.current.playing);
-          this.update({ compile: { status: 'ready', request: context.request, acceptedRevision: context.revision, diagnostics } });
+          // Publish new annotation slots only after an accepted compile. A failed
+          // or cancelled preview must not mutate the document or invalidate a save.
+          const added=declared!==undefined;
+          const revision=context.revision+(added?1:0);
+          this.update({
+            ...(added?{project:{...this.current.project,parameters:declared!,updatedAt:this.environment.clock.nowISO()},revision,draft:{status:'idle' as const}}:{}),
+            compile:{status:'ready',request:context.request,acceptedRevision:revision,diagnostics}
+          });
           return true;
         } catch (error) {
           if (this.owns(context, true)) this.update({ compile: { ...this.current.compile, status: 'failed', diagnostics: diagnosticErrors(error, context.activePass) } });

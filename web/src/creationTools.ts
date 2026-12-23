@@ -7,7 +7,7 @@ import {ENGINE_TARGETS, ENGINE_TARGET_NAMES, effectArchive, type EngineTarget} f
 import {engineExportDescription, engineExportMessages} from '../../shared/dist/views/engineExport.js';
 import type {CreationLibrary} from '../../shared/dist/application/creation-library.js';
 import {t} from '../../shared/dist/views/i18n.js';
-import {productDialog,productElement as el,type ProductPorts} from './productTools.js';
+import {productDialog,input,productElement as el,type ProductPorts} from './toolDialog.js';
 import {createEngineManifest,createEnginePackage} from './enginePackage.js';
 import {translateHlsl} from './hlsl.js';
 import {translateWgsl} from './wgsl.js';
@@ -65,6 +65,48 @@ export function installCreationTools(p:CreationPorts){
   const playbackNote = el('p',t('持续推进时间并保留反馈，直到手动停止。'),'muted hya-export-playback-note');
   settings.append(unlimitedLabel,loopLabel,playbackNote);
   settings.hidden = !hya;
+  const include = el('input'), lock = el('input'), preset = el('select'), stats = el('p','','muted');
+  include.type = lock.type = 'checkbox'; include.id='hya-include-project';
+  const checkbox=(control:HTMLInputElement,name:string)=>{const row=el('label','','product-field');row.append(control,el('span',name));return row;};
+  const preview=el('button',L('预览 HYA','Preview HYA'),'secondary'),canvas=el('canvas','','studio-checker');
+  canvas.hidden=true; canvas.style.cssText='width:100%;max-height:36vh;object-fit:contain';
+  const offset=input(L('开始时间（秒）','Start (seconds)'),'0','number');offset.field.min='0';offset.field.max='3600';offset.field.step='0.01';
+  const key='shaderlab.hya.'+p.app.state.project.id;
+  if(hya)try{
+    const saved=JSON.parse(localStorage.getItem(key)??'null');
+    if(saved){offset.field.value=String(saved.startTime??0);const opts=hyaExportOptions(saved);inputs[0]!.value=String(opts.width);inputs[1]!.value=String(opts.height);inputs[2]!.value=String(opts.duration);loop.checked=opts.loop;unlimited.checked=opts.unlimited;lock.checked=saved.lock===true;include.checked=saved.include===true;}
+  }catch{}
+  preset.ariaLabel=L('尺寸预设','Size preset');
+  for(const size of [L('自定义','Custom'),'512×512','1024×1024','2048×2048','1920×1080','1080×1920'])preset.add(new Option(size,size));
+  let ratio=+inputs[0]!.value/+inputs[1]!.value;
+  lock.onchange=()=>{ratio=+inputs[0]!.value/+inputs[1]!.value||1;};
+  preset.onchange=()=>{if(preset.selectedIndex){const [w,h]=preset.value.split('×');inputs[0]!.value=w!;inputs[1]!.value=h!;ratio=Number(w)/Number(h);}};
+  inputs.slice(0,2).forEach((field,i)=>field.oninput=()=>{preset.selectedIndex=0;if(lock.checked&&field.valueAsNumber>0)inputs[1-i]!.value=String(Math.max(1,Math.round(field.valueAsNumber*(i?ratio:1/ratio))));});
+  let player:AbortController|undefined;
+  const stop=()=>{player?.abort();canvas.hidden=true;};
+  const project=p.app.state.project;
+  const sourceBytes=project.passes.filter(v=>v.enabled).reduce((n,v)=>n+v.code.length+project.common.length,0);
+  const used=new Set(project.passes.filter(v=>v.enabled).flatMap(v=>v.channels.map(c=>'assetId' in c?c.assetId:'')));
+  const textures=project.assets.filter(a=>used.has(a.id)).reduce((sum,a)=>sum+('faces' in a?Object.values(a.faces):[a.dataUrl]).reduce((n,uri)=>n+uri.length*.75,0),0);
+  let projectBytes:number|undefined;
+  const estimate=()=>{
+    stop();
+    const bytes=sourceBytes+textures+(include.checked?(projectBytes??=new TextEncoder().encode(JSON.stringify(project)).length):0);
+    stats.textContent=L('引用纹理约 ','Textures ≈ ')+(textures/1024).toFixed(1)+' KiB · '+L('文件预估 ','File ≈ ')+(bytes/1024).toFixed(1)+' KiB · '+L('预览后显示准确大小','Preview for exact file size');
+  };
+  settings.prepend(preset,checkbox(lock,L('锁定宽高比','Lock aspect ratio')));
+  settings.append(offset.row);
+  const interval=p.runtime()?.loop;
+  if(hya&&interval){
+    const use=el('button',L('使用时间轴区间','Use timeline range'),'secondary');
+    use.onclick=()=>{if(exporting)return;offset.field.value=String(interval.start);inputs[2]!.value=String(interval.end-interval.start);unlimited.checked=false;loop.checked=true;syncPlayback();estimate();};
+    settings.append(use);
+  }
+  settings.append(checkbox(include,L('附带完整工程（含未使用的素材及源码）','Include project, unused assets and sources')),stats);
+  if(hya)settings.append(el('p',L('文件始终包含实时 WGSL。起点偏移仅作用于 iTime，反馈从空白开始。','Includes WGSL. Offset shifts iTime. Feedback starts empty.'),'muted'));
+  if(p.app.state.project.passes.some(v=>v.enabled&&v.sampling?.some(Boolean)))settings.append(el('p',L('HYA 播放器使用默认采样设置。','HYA uses the default sampler.'),'muted'));
+  settings.oninput=estimate;settings.onchange=estimate;
+  view.root.addEventListener('close',stop,{once:true});if(hya)estimate();
   view.error.setAttribute('role', 'status');
   const currentTarget = () => hya ? 'haiyue' : select.value as EngineTarget;
   let exporting = false;
@@ -80,22 +122,24 @@ export function installCreationTools(p:CreationPorts){
    const issues = engineExportMessages(p.app.state.project, target);
    view.error.dataset.state = 'message';
    view.error.textContent = issues.join('\n');
-   button.disabled = issues.length > 0;
+   preview.disabled=button.disabled = issues.length > 0;
   }
   select.onchange = update;
-  button.onclick = async () => {
+  button.onclick = () => generate(false);
+  preview.onclick = () => generate(true);
+  async function generate(play:boolean) {
    if (exporting || button.disabled) return;
    p.flush();
    update();
    if (button.disabled) return;
    const target = currentTarget();
-   const {session, revision} = p.app.state;
-   const snapshot = p.app.snapshot();
-   const matches = () => p.app.state.session === session && p.app.state.revision === revision && view.root.isConnected;
-   select.disabled = button.disabled = true;
+   const startTime=offset.field.valueAsNumber;
+   stop();offset.field.disabled=preview.disabled=include.disabled=lock.disabled=preset.disabled=select.disabled=button.disabled=true;
    exporting = true; for (const input of [...inputs, loop, unlimited]) input.disabled = true;
    view.error.textContent = t('正在编译并打包…');
    try {
+    const {snapshot,matches:current}=p.app.renderingSnapshot();
+    const matches=()=>current()&&view.root.isConnected;
     const options = hya ? hyaExportOptions({width:Number(inputs[0]!.value),height:Number(inputs[1]!.value),duration:Number(inputs[2]!.value),loop:loop.checked,unlimited:unlimited.checked}) : undefined;
     await p.compile();
     if (!matches()) throw Error(t('作品已修改，已取消导出'));
@@ -112,11 +156,14 @@ export function installCreationTools(p:CreationPorts){
      });
     };
     if (hya) {
-     const manifest = await createEngineManifest(snapshot, translateHlsl, translateWgsl, builtin);
+     const manifest = await createEngineManifest(snapshot, translateHlsl, translateWgsl, builtin,startTime);
      if (!matches()) throw Error(t('作品已修改，已取消导出'));
      const {createHyaAsset} = await import('./hyaPackage.js');
      if (!matches()) throw Error(t('作品已修改，已取消导出'));
-     const asset = createHyaAsset(snapshot, manifest, options);
+     const asset = createHyaAsset(snapshot, manifest, options, include.checked);
+     stats.textContent='HYA · '+(asset.bytes.byteLength/1024).toFixed(1)+' KiB';
+     try{localStorage.setItem(key,JSON.stringify({...options,startTime,lock:lock.checked,include:include.checked}));}catch{}
+     if(play){const {previewHya}=await import('./hyaPreview.js');if(!matches())return;player=new AbortController();canvas.hidden=false;await previewHya(canvas,p.runtime()!.engine.device,asset.bytes,player.signal);view.error.textContent='';return;}
      if (!matches()) throw Error(t('作品已修改，已取消导出'));
      p.download(asset.bytes, asset.filename, asset.mimeType);
      view.error.dataset.state = 'success';
@@ -132,16 +179,16 @@ export function installCreationTools(p:CreationPorts){
     view.error.dataset.state = 'error';
     view.error.textContent = t(String(error instanceof Error ? error.message : error));
    } finally {
-    select.disabled = false;
+    offset.field.disabled=preview.disabled=include.disabled=lock.disabled=preset.disabled=select.disabled=false;
     exporting = false; for (const input of [...inputs, loop, unlimited]) input.disabled = false;
     syncPlayback();
-    button.disabled = engineExportMessages(p.app.state.project, target).length > 0;
+    preview.disabled=button.disabled = engineExportMessages(p.app.state.project, target).length > 0;
    }
   };
   const field = el('label', t('目标引擎'));
   field.htmlFor = select.id;
   field.hidden = select.hidden = hya;
-  if(hya)view.body.append(description,settings,button);
+  if(hya)view.body.append(description,settings,preview,canvas,button);
   else view.body.append(field,select,description,button);
   update();
   syncPlayback();

@@ -15,19 +15,20 @@ export async function createEnginePackage(project:ShaderProject,hlsl:HlslTransla
  return{manifest,files:engineExportFiles(original,manifest)};
 }
 /** Compile the shared Haiyue ABI without serializing ZIP-only modules or editable sources. */
-export async function createEngineManifest(project:ShaderProject,hlsl:HlslTranslator,wgsl:WgslTranslator,builtin:(id:string)=>Promise<string>):Promise<EffectManifest>{
- return compileEffectManifest(validateProject(project),hlsl,wgsl,builtin);
+export async function createEngineManifest(project:ShaderProject,hlsl:HlslTranslator,wgsl:WgslTranslator,builtin:(id:string)=>Promise<string>,startTime=0):Promise<EffectManifest>{
+ if(!Number.isFinite(startTime)||startTime<0||startTime>3600)throw Error('Invalid start time');
+ return compileEffectManifest(validateProject(project),hlsl,wgsl,builtin,startTime);
 }
-async function compileEffectManifest(original:ShaderProject,hlsl:HlslTranslator,wgsl:WgslTranslator,builtin:(id:string)=>Promise<string>):Promise<EffectManifest>{
+async function compileEffectManifest(original:ShaderProject,hlsl:HlslTranslator,wgsl:WgslTranslator,builtin:(id:string)=>Promise<string>,startTime=0):Promise<EffectManifest>{
  const issues=engineExportIssues(original);if(issues.length)throw Error(issues.join('\n'));
- const snapshot=validateProject(original),diagnostics=await refreshProjectSources(snapshot,hlsl,wgsl);if(diagnostics.length)throw Error(diagnostics.map(v=>v.pass+': '+v.message).join('\n'));
+ const snapshot=validateProject(original),diagnostics=await refreshProjectSources(snapshot,hlsl,wgsl,startTime);if(diagnostics.length)throw Error(diagnostics.map(v=>v.pass+': '+v.message).join('\n'));
  const passes=snapshot.passes.filter(v=>v.enabled),used=new Set(passes.flatMap(p=>p.channels.flatMap(c=>c.kind==='image'||c.kind==='cubemap'?[c.assetId]:[])));
  const manifest:EffectManifest={format:'haiyue-shader-effect',version:1,name:original.name,parameters:original.parameters??[],presets:original.parameterPresets??[],assets:snapshot.assets.filter(v=>used.has(v.id)),passes:[]};
  const validated=[];
  for(const pass of passes){
    const binding=resolveChannelBindings(pass,snapshot.common);
    if(binding.diagnostics.some(d=>d.severity==='error'))throw Error(binding.diagnostics.map(d=>d.message).join('\n'));
-   const wrapped=wrapShader(pass,snapshot.common),checked=await wgsl(wrapped.code,{validateModule:true});
+   const wrapped=wrapShader(pass,snapshot.common,snapshot.parameters,startTime),checked=await wgsl(wrapped.code,{validateModule:true});
    if(checked.code===null)throw Error(checked.diagnostics.map(d=>{
      const location=wrapped.sourceLocation(d.line);return `${location.pass}:${location.line}:${d.column} ${d.message}`;
    }).join('\n'));

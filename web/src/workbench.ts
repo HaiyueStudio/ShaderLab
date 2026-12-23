@@ -11,6 +11,8 @@ export function installWorkbench(options: {
   engine(): void;
   glsl(): void;
   image(): void;
+  media():void;
+  audio():void;
 }) {
   const labels: (() => void)[] = [];
   const button = (id: string, label: string, className = 'secondary') => {
@@ -59,6 +61,8 @@ export function installWorkbench(options: {
     ['engine', '引擎组件', 'ZIP', options.engine],
     ['glsl', '导出到 Shadertoy', 'GLSL', options.glsl],
     ['image', '保存 PNG 图像', 'PNG', options.image],
+    ['media', '视频与序列帧', 'WebM · PNG ZIP', options.media],
+    ['audio', '导出音频', 'WAV', options.audio],
   ] as const) {
     const entry = document.createElement('button'); entry.id = `quick-export-${id}`;
     entry.type = 'button'; entry.className = 'export-entry';

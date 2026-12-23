@@ -1,3 +1,4 @@
+import {usesGyro} from '../../shared/dist/domain/gyroscope.js';
 import {orientPreviewSphere} from '../../shared/dist/domain/previewGeometry.js';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
@@ -5,7 +6,7 @@ import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
 import {FrameRate} from '../../shared/dist/views/frame-rate.js';
-const sphereFixture={orientPreviewSphere,createSphere3D:()=>({getTextureCoordinatesForChannel:()=>null})};
+const sphereFixture={usesGyro,orientPreviewSphere,createSphere3D:()=>({getTextureCoordinatesForChannel:()=>null})};
 
 test('final GPU disposal destroys resources before the host destroys the device, without a deferred fence',()=>{
  const destroyed=[],exports={};let fences=0;

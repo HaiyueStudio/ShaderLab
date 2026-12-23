@@ -13,7 +13,6 @@
   "staticFiles": [
     "styles.css",
     "workbench.css",
-    "assets/icon.png",
     "assets/favicon.png",
     "assets/icon-192.png",
     "assets/icon-512.png",

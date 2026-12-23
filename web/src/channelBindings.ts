@@ -1,4 +1,5 @@
 import { PASS_LABELS, type ShaderDiagnostic, type RenderPass } from './model.js';
+import { includesCommon } from './sourceLanguage.js';
 import type { ChannelDimension } from './glslChannels.js';
 
 /** Code-owned ABI hints survive copy/paste, shader.code.set and project export.
@@ -39,7 +40,7 @@ export function cubemapRequirements(types: readonly ChannelDimension[]) {
   return types.flatMap((type, index) => type === 'cube' ? [`// @haiyue-channel iChannel${index} cube\n`] : []).join('');
 }
 export function passCommon(pass: RenderPass, common: string) {
-  return /^\s*(?:\/\/[^\n]*\n)*\/\/ @haiyue-common-included(?:\n|$)/.test(pass.code) ? '' : common;
+  return includesCommon(pass.code) ? '' : common;
 }
 export function resolveChannelBindings(pass: RenderPass, common = '') {
   common = passCommon(pass, common);

@@ -64,3 +64,19 @@ test('HLSL graph compilation uses snapshots, enforces Common compatibility and n
  w.application.restoreLanguageDraft('image','wgsl');assert.ok((await refreshProjectSources(w.document.serialize(),translate)).some(d=>d.pass==='image'&&/Common/.test(d.message)));
  const exported=await exportShadertoyPass(original,'image');assert.equal(exported.code,null);assert.match(exported.diagnostics[0].message,/HLSL/);
 });
+
+test('HLSL parameter keys and start time compile with the native uniform layout',async()=>{
+ const p=createProject();
+ p.parameters=[{slot:0,name:'Speed',kind:'float',min:0,max:5,initial:1,value:1,step:.01,keys:[{time:0,value:1},{time:2,value:3}]}];
+ p.passes[4].hlsl='float4 mainImage(float2 p){return float4(iParams[0].x,iTime,p);}';
+ p.editorLanguages={image:'hlsl'};
+ assert.deepEqual(await refreshProjectSources(p,translate,undefined,1.5),[]);
+ valid(wrapShader(p.passes[4]).code);
+});
+
+test('HLSL iGyro uses the shared frame layout alongside parameter slots', async () => {
+  const result = await translate('float4 mainImage(float2 p) { return float4(iGyro, iParams[7].x); }');
+  assert.deepEqual(result.diagnostics, []);
+  assert.ok(result.code);
+  valid(result.code);
+});

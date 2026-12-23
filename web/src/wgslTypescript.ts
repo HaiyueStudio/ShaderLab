@@ -51,7 +51,7 @@ export function wgslToTypescript(source:string,common=''):string {
     const inner=/^(?:array|ptr)<(.+)>$/.exec(t)?.[1];if(!inner)return;
     let depth=0;for(let i=0;i<inner.length;i++){if(inner[i]==='<')depth++;else if(inner[i]==='>')depth--;else if(inner[i]===','&&!depth)return inner.slice(0,i).trim();}return inner.trim();
   };
-  const scopes=[new Map<string,string>([['iResolution','vec3f'],['iMouse','vec4f'],['iDate','vec4f'],['iTime','number'],['iTimeDelta','number'],['iFrame','i32'],['iFrameRate','number'],['iSampleRate','number'],['iChannelTime','array<number, 4>'],['iChannelResolution','array<vec3f, 4>'],['iParams','array<vec4f, 8>']])];
+  const scopes=[new Map<string,string>([['iResolution','vec3f'],['iMouse','vec4f'],['iGyro','vec3f'],['iDate','vec4f'],['iTime','number'],['iTimeDelta','number'],['iFrame','i32'],['iFrameRate','number'],['iSampleRate','number'],['iChannelTime','array<number, 4>'],['iChannelResolution','array<vec3f, 4>'],['iParams','array<vec4f, 8>']])];
   const lookup=(n:string)=>{for(let i=scopes.length-1;i>=0;i--)if(scopes[i]!.has(n))return scopes[i]!.get(n);return undefined;};
   const atom=(code:string,t?:string):Expr=>({...primaryExpression(code),type:t});
   const operationType=(left:Expr,right:Expr):string|undefined=>scalar(left.type)&&scalar(right.type)?left.type:vector(left.type)?left.type:vector(right.type)?right.type:undefined;

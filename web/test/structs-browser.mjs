@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { build } from 'esbuild';
+import { compilerWasm } from '../compiler-assets.mjs';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { runEditorBrowserScenario } from '../../scripts/editor-e2e/browserDriver.mjs';
@@ -71,6 +72,8 @@ import { translateGlsl } from './web/dist/glsl.js';
 window.structResults = (async () => {
   const canvas = document.createElement('canvas');
   canvas.style.cssText = 'width:256px;height:256px'; document.body.append(canvas);
+  // This isolated page supplies a permission stub and synthetic motion events.
+  Object.defineProperty(window, 'DeviceMotionEvent', {value: class { static async requestPermission(){ return 'granted'; } }});
   const runtime = new ShaderRuntime(canvas);
   const results = [];
   try {
@@ -86,12 +89,33 @@ window.structResults = (async () => {
       const samples = points.map(([x,y]) => Array.from(pixels.slice((y*width+x)*4, (y*width+x)*4+4)));
       results.push({ name, expected, points, samples });
     }
+    const project = createProject('gyroscope');
+    project.passes[4].code = 'fn mainImage(p: vec2f) -> vec4f { return vec4f(iGyro / 3.14159265, 1.); }';
+    runtime.commit(await runtime.prepare(project));
+    const sampleGyro = async (name, expected) => {
+      const {pixels} = await runtime.readImage();
+      results.push({name, expected, samples: [Array.from(pixels.slice(0, 4))]});
+    };
+    runtime.step();
+    await sampleGyro('no gyroscope', [0,0,0,255]);
+    await runtime.gyro.requestPermission();
+    runtime.setPlaying(true);
+    window.dispatchEvent(Object.assign(new Event('devicemotion'), {rotationRate:{alpha:135,beta:45,gamma:90}}));
+    if (!runtime.gyro.read()[0]) throw Error('Motion sample was not received');
+    // Submit in the same task, before a desktop browser can send a null sensor event.
+    runtime.render(1/60, true);
+    await sampleGyro('angular velocity XYZ', [64,128,191,255]);
+    runtime.step();
+    await sampleGyro('paused gyroscope', [0,0,0,255]);
   } finally { await runtime.dispose(); }
   return results;
 })();`,
   },
   outfile: resolve(out, 'probe.bundle.js'),
   bundle: true,
+  alias: compilerWasm,
+  loader: { '.wasm': 'file' },
+  external: ['node:module'],
   format: 'esm',
   metafile: true,
 });
@@ -110,4 +134,4 @@ const failures = report.results.filter(result => result.samples.some(sample => s
 writeFileSync(resolve(out, 'report.json'), JSON.stringify({ ...report, uiModuleCount, status: failures.length || report.browserErrors.length ? 'failed' : 'passed' }, null, 2) + '\n');
 assert.deepEqual(report.browserErrors, []);
 assert.deepEqual(failures, [], JSON.stringify(failures));
-console.log(`Passed ${report.results.length} struct/matrix GPU cases without UI imports.`);
+console.log(`Passed ${report.results.length} struct, matrix and gyroscope GPU cases without UI imports.`);

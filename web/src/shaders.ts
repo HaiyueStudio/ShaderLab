@@ -1,3 +1,5 @@
+import {parameterAnimation} from '../../shared/dist/domain/automation.js';
+import type {ShaderParameter} from '../../shared/dist/domain/parameters.js';
 import type { RenderPass, CodeId } from './model.js';
 import { resolveChannelBindings, passCommon } from './channelBindings.js';
 
@@ -30,6 +32,7 @@ var<private> iTimeDelta: f32;
 var<private> iFrame: i32;
 var<private> iFrameRate: f32;
 var<private> iMouse: vec4f;
+var<private> iGyro: vec3f;
 var<private> iDate: vec4f;
 var<private> iSampleRate: f32;
 var<private> iChannelResolution: array<vec3f, 4>;
@@ -41,7 +44,7 @@ fn channel1(uv: vec2f) -> vec4f { return textureSampleLevel(iChannel1, iSampler,
 fn channel2(uv: vec2f) -> vec4f { return textureSampleLevel(iChannel2, iSampler, vec2f(uv.x, 1.0 - uv.y), 0.0); }
 fn channel3(uv: vec2f) -> vec4f { return textureSampleLevel(iChannel3, iSampler, vec2f(uv.x, 1.0 - uv.y), 0.0); }
 `;
-export function wrapShader(pass: RenderPass, common = '') {
+export function wrapShader(pass: RenderPass, common = '', parameters?:readonly ShaderParameter[],startTime=0) {
   // Slang already emitted the fragment entry and the product resource ABI.
   // Keep the generated module intact and add the shared fullscreen vertex.
   if (pass.code.startsWith('// @haiyue-hlsl-module\n')) return {
@@ -69,24 +72,25 @@ export function wrapShader(pass: RenderPass, common = '') {
   iResolution = vec3f(1024.0, 64.0, 1.0);
   iFrameRate = iSampleRate;
   for (var i = 0u; i < 4u; i++) { iChannelResolution[i] = hy_uniforms.channelResolution[i].xyz; }
-  for (var hy_param = 0u; hy_param < 8u; hy_param++) { iParams[hy_param] = hy_uniforms.params[hy_param]; }
+  for (var hy_param = 0u; hy_param < 8u; hy_param++) { iParams[hy_param] = hy_uniforms.params[hy_param]; } ${parameterAnimation(parameters)}
   ${commonInit ? commonInit + '(vec2f(0.0));' : ''}
   return vec4f(mainSound(i32(index), iTime), 0.0, 1.0);
 }` : `
 @fragment fn hy_fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
   iResolution = hy_uniforms.resolutionTime.xyz;
-  iTime = hy_uniforms.resolutionTime.w;
+  iTime = hy_uniforms.resolutionTime.w${startTime?' + '+startTime+'f':''};
   iTimeDelta = hy_uniforms.timing.x;
   iFrame = i32(hy_uniforms.timing.y);
   iFrameRate = hy_uniforms.timing.z;
   iSampleRate = hy_uniforms.timing.w;
   iMouse = hy_uniforms.mouse;
+  iGyro = vec3f(hy_uniforms.channelResolution[0].w, hy_uniforms.channelResolution[1].w, hy_uniforms.channelResolution[2].w);
   iDate = hy_uniforms.date;
   for (var i = 0u; i < 4u; i++) {
     iChannelResolution[i] = hy_uniforms.channelResolution[i].xyz;
     iChannelTime[i] = hy_uniforms.channelTime[i];
   }
-  for (var hy_param = 0u; hy_param < 8u; hy_param++) { iParams[hy_param] = hy_uniforms.params[hy_param]; }
+  for (var hy_param = 0u; hy_param < 8u; hy_param++) { iParams[hy_param] = hy_uniforms.params[hy_param]; } ${parameterAnimation(parameters)}
   ${commonInit ? commonInit + '(vec2f(position.x, iResolution.y - position.y));' : ''}
   return mainImage(vec2f(position.x, iResolution.y - position.y));
 }`;
@@ -107,5 +111,11 @@ export const PRESENT = VERTEX + `
 struct HySize { value: vec4f };
 @group(0) @binding(2) var<uniform> hy_size: HySize;
 @fragment fn hy_present(@builtin(position) position: vec4f) -> @location(0) vec4f {
-  return textureSampleLevel(hy_image, hy_sampler, position.xy / hy_size.value.xy, 0.0);
+  let color = textureSampleLevel(hy_image, hy_sampler, position.xy / hy_size.value.xy, 0.0);
+  if (hy_size.value.z > 0.5) {
+    let tile = vec2u(position.xy / 12.0);
+    let gray = select(0.2, 0.35, ((tile.x + tile.y) & 1u) == 1u);
+    return vec4f(mix(vec3f(gray),color.rgb,color.a),1.);
+  }
+  return color;
 }`;

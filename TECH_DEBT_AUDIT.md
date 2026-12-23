@@ -1,5 +1,133 @@
 # ShaderLab 技术债审计
 
+2026-12-23 · 基线 `01bbb60` 加审查开始时的工作区（31 个修改文件、16 个新增文件）· Web、共享层、移动端及构建发布链路
+
+## 2026-12-23 修复与复测
+
+**F017–F027 已修复（RESOLVED）。** 下表记录当前行为。下方折叠的原始审查保留问题首次发现时的行号、评级与复现条件。
+
+| ID | 状态 | 修复及回归证据 |
+|---|---|---|
+| F017 | RESOLVED | `web/src/assist.ts:32`、`web/src/find.ts:51` 校验标识符、跳过嵌套注释并在写回前核对原文。普通文本模式仍可匹配空格。 |
+| F018 | RESOLVED | `shared/application/application.ts:102` 按槽位比较动画。Web 和移动端在关键帧变化时请求重编译。测试覆盖排序、删除、复用槽位和失败提交。 |
+| F019 | RESOLVED | `web/src/mediaExport.ts:9`、`web/src/runtime.ts:66` 检查 GPU 错误、帧推进与读回状态。浏览器在第二帧注入无效行距，验证下载被阻止、画布被释放，同一窗口重试成功。 |
+| F020 | RESOLVED | `shared/domain/automation.ts:13` 只读取启用的 Pass 及适用的 Common，保留标签和参数槽位顺序。校验失败报告所属 Pass 与源码行。 |
+| F021 | RESOLVED | `web/src/runtime.ts:157` 在数据模式按需复制 Image 原始字节到线性纹理。单测核对格式与复用，浏览器覆盖 Normal、Roughness 等切换。 |
+| F022 | RESOLVED | `web/src/runtime.ts:94` 在反馈队列等待结束后复核取消令牌。模拟最后一批提交期间暂停，确认不会自动复播。 |
+| F023 | RESOLVED | `web/src/timeline.ts:75` 将默认编辑区间限定在有效范围，保留实际播放时间。覆盖 3600 秒及 3600.01 秒。 |
+| F024 | RESOLVED | `web/src/exportPlan.ts:9` 统一计算帧与时间。浏览器读取重试下载的序列清单，确认 15 FPS 请求 0.03 秒时记录实际起点 0 秒。 |
+| F025 | RESOLVED | `web/src/mediaExport.ts:95`、`web/src/mediaExport.ts:145` 增加成本提示、反馈重放进度及取消。估算达到 512 MiB 或首帧需要渲染超过 3600 帧时请求确认，不改变 HYA 限制。 |
+| F026 | RESOLVED | `.github/workflows/static.yml:47`、`web/package.json:21` 接入工作台套件，复用已有构建。HYA 预览校验实际渲染像素的红、蓝及透明度。 |
+| F027 | RESOLVED | `package-lock.json:9936` 将 postcss-selector-parser 更新到 7.1.8 并移除不再使用的 cssesc。完整 npm 审计为 0，NativeScript 选择器和 CSS 加载器测试通过。 |
+
+复测通过构建、双端类型检查、分层检查、单元测试和浏览器工作台及 HYA 下载用例。自动化用例通过 577 个，跳过 1 个 macOS 专属用例。`npm audit` 与 `npm audit --omit=dev` 均报告 0 项漏洞。未做移动真机、远程 CI、独立 Haiyue 播放器联调、峰值显存测量或 PBR 像素基准对比。
+
+<details>
+<summary>2026-12-23 修复前审查与复现记录</summary>
+
+## 执行摘要
+
+- 本轮新增 11 项，High 3 项、Medium 7 项、Low 1 项。优先保护用户源码、编译状态和导出内容。上轮 F001–F016 保持 **RESOLVED**，历史证据见文末。F027 涉及另一条依赖公告。
+- **F017** 全工程替换可能改写注释中的非匹配字符。标识符模式用单个空格搜索时，在一行样例中得到 14 个错误位置。
+- **F018** 移除动画参数后，应用可把仍含旧关键帧的 Shader 标为已编译。移动端直接更新 uniform，复用槽位时新值会被旧程序覆盖。
+- **F019** 离屏渲染失败后，导出器仍可继续读取上一次成功的画面。应让渲染错误直接终止导出。
+- **F020–F021** 禁用的 Buffer 也能阻断编译。法线和粗糙度使用 Image 输出时还存在颜色空间错误，值得增加像素级回归用例。
+- **F022–F025** 补齐播放中断、长时间运行、帧时间量化和高分辨率导出的边界处理。**F026–F027** 补上发布检查并更新间接开发依赖。
+
+## 架构模型
+
+`shared/domain` 定义工程、参数、动画和导出契约。`ShaderApplication` 维护会话、修订号、编译提交和存储顺序，平台预览适配器准备并提交 GPU 程序。参数既可能只更新 uniform，也可能通过关键帧改变生成的 WGSL。这两条路径需要共享同一个编译失效判断。参见 `docs/for-ai/adr/2026-10-16-g02-shared-application.md:7`、`shared/application/application.ts:87`、`shared/domain/automation.ts:37`。
+
+Web 入口 `web/src/main.ts` 和移动端 `mobile/src/pages.ts` 分别编排界面。Web 工作台中的 ShaderRuntime 持有反馈纹理、时间、场景和播放状态。媒体导出新建 runtime，独立重放工程并读回像素，HYA 走单独的实时 Shader 打包和播放器预览路径。编辑、播放、反馈回放是高频路径，导出和归档是低频但失败代价较高的路径。参见 `web/src/runtime.ts:222`、`web/src/mediaExport.ts:128`、`web/src/creationTools.ts:164`、`mobile/src/gpu-runtime.ts:326`。
+
+## 发现清单
+
+High 表示可能误改源码或静默产出错误结果，Medium 表示特定条件下的功能故障、资源风险或发布缺口，Low 表示当前影响有限。S 为局部改动，M 为跨模块或需要 GPU 验证，L 为跨层重构。探针结果、静态判断和容量估算分别标注。
+
+| ID | Category | File:Line | Severity | Effort | Description | Recommendation |
+|---|---|---|---|---|---|---|
+| F017 NEW | 编辑安全 | `web/src/assist.ts:32–33`、`web/src/assist.ts:204–217`、`web/src/find.ts:51–72` | High | S | 探针复现。标识符模式把注释和字符串遮成空格，再允许任意查询。全部替换按遮罩偏移写回原文，确认框只给出数量。 | 在入口和匹配函数校验标识符，应用前验证原始子串，发现偏差时整批中止。 |
+| F018 NEW | 编译状态与跨端一致性 | `shared/application/application.ts:102–105`、`mobile/src/platform/product-tools.ts:53–60`、`mobile/src/gpu-runtime.ts:62`、`web/src/shaders.ts:74` | High | M | 共享层探针复现。删除带关键帧的参数后，新修订直接被标为编译成功，旧程序仍向槽位赋值。Web 单独判断重编译，移动端只刷新参数。 | 共享层判断程序是否变化。仅纯数据修改可以沿用编译结果，关键帧变化由两端走正常编译提交。 |
+| F019 NEW | 导出错误传播 | `web/src/runtime.ts:65`、`web/src/runtime.ts:235`、`web/src/runtime.ts:421–422`、`web/src/runtime.ts:494–498`、`web/src/mediaExport.ts:128–140`、`web/src/mediaExport.ts:174–220` | High | M | 探针确认 failed 状态下导出帧调用正常返回。静态推断，若 GPU 报错后旧纹理仍能读回，序列帧和视频可能重复旧画面并提示完成。 | 保存首个错误，在渲染、读回及下载前检查有效状态，渲染失败立即取消编码并清理。 |
+| F020 NEW | 编译输入范围 | `shared/application/application.ts:87–92`、`shared/domain/model.ts:65–72`、`shared/domain/automation.ts:6–25` | Medium | S | 探针复现。禁用且编辑过的 Buffer 仍留在 codeTabs，非法参数注释导致有效 Image 编译失败。媒体导出也使用相同快照。 | 将自动扫描收窄到启用的 Pass 和适用的 Common，保留已编辑标签，错误指向来源和行号。 |
+| F021 NEW | 材质数据契约 | `web/src/runtime.ts:395–400`、`web/src/runtime.ts:415–417`、`web/src/runtime.ts:473–478` | Medium | M | 静态核对。Image 按原始字节写入 sRGB 纹理，Normal 和 Roughness 将纹理本体交给引擎按默认视图采样，数据通道被解码，可能使中性法线偏转、粗糙度偏小。 | 给数据贴图提供线性视图或线性副本，保留颜色贴图的现有转换。用中性法线和灰阶图验证。 |
+| F022 NEW | 播放竞态 | `web/src/runtime.ts:76–90`、`web/src/runtime.ts:227–228`、`web/src/runtime.ts:387–390` | Medium | S | 模拟队列复现。循环回跳等待反馈帧时点暂停会取消 seek，但已取消的操作也正常兑现 Promise，旧回调再次启动播放。 | seek 返回完成或取消状态，回跳仅在令牌仍有效且用户仍要求播放时恢复。 |
+| F023 NEW | 时间轴可用性 | `web/src/timeline.ts:85–92`、`web/src/timeline.ts:121–130` | Medium | S | 静态可判定。无循环且播放超过 3600 秒后，默认终点向上取整超过上限，首次 range() 在对话框初始化时抛错。 | 将默认编辑区间限制在合法范围，独立显示实际播放时间。覆盖 3600 和 3600.01 秒。 |
+| F024 NEW | 导出时间契约 | `web/src/mediaExport.ts:43–46`、`web/src/mediaExport.ts:87–100`、`web/src/mediaExport.ts:212–216`、`web/src/runtime.ts:80–87` | Medium | S | 静态可判定。允许 0.01 秒精度的输入，实际定位按帧率舍入，序列清单仍写请求值。例如 15 FPS 下请求 0.03 秒，首帧在 0 秒。 | 统一生成起始帧和实际时间，界面显示取整结果，清单保留实际值与请求值。 |
+| F025 NEW | GPU 资源与等待时间 | `web/src/mediaExport.ts:114–139`、`web/src/runtime.ts:79–87`、`web/src/runtime.ts:410–418` | Medium | M | 容量估算。4096×2048 PNG、四个 RGBA32F Buffer 加 Image 的双缓冲约需 1088 MiB。反馈工程从 3600 秒导出时，60 FPS 要重放 216001 帧。 | 分配前估算纹理和重放成本，显示预热进度与取消入口。无需更改 HYA 的尺寸或无限播放设置。 |
+| F026 NEW | 发布回归测试 | `.github/workflows/static.yml:46`、`web/package.json:21–23`、`web/test/studio-browser.mjs:78–83` | Medium | S | 配置确认。新工作台套件可单独运行，发布工作流和 test:browser 都未调用。HYA 预览仅等待画布宽度为 512，无法证明已画出正确首帧。 | 复用 CI 构建产物运行 test:studio，给已知测试工程增加首帧像素或渲染完成断言。 |
+| F027 NEW | 开发依赖与安全卫生 | `package-lock.json:2702`、`package-lock.json:9880`、`package-lock.json:9897`、`package-lock.json:9949–9953` | Low | S | npm audit 报告一项 moderate，postcss-selector-parser 7.1.6 在复杂选择器下可能消耗过多 CPU。当前仅开发依赖受影响，生产审计为 0。 | 在现有版本范围内定向更新到 7.1.8 或更高兼容修复版，复跑审计和移动端样式构建。见 [GitHub 安全公告](https://github.com/advisories/GHSA-67xj-gfww-g738)。 |
+
+## 最优先的五项修复
+
+1. **F017 · 保护批量替换的原文。** 在 `web/src/assist.ts:204` 给标识符查询和重命名共用词法检查。输入不合法时禁用 `web/src/find.ts:51` 的动作。写入前逐项验证 `source.slice(at, at + query.length) === query`，全部通过才调用 setSource。对 `let gain = 1.; // editable note` 查询单个空格，现有探针找到 14 个原文并非空格的位置。回归应验证标识符模式零命中、正常重命名只改代码、普通文本模式仍能搜索注释。
+2. **F018 · 将编译失效判断放回共享层。** 把 `web/src/productTools.ts:30–32` 的判断移至 `shared/application/application.ts:102`。按槽位排序，比较带关键帧参数的 slot、kind、keys。签名变化时返回需编译状态，提交成功后再接受修订。探针先为槽位 0 写入时间 0、值 2 的关键帧并编译，再删除参数。当前修订和已编译修订同为 3，旧 WGSL 仍含 `iParams[0] = vec4f(2.0f`。测试应覆盖删除后复用槽位、编译失败、仅修改普通值及预设。
+3. **F019 · 让离屏任务明确报告失败。** `web/src/runtime.ts:235` 保留首个失败原因，导出调用在帧未推进、读回映射结束时已失败或设备丢失时抛错。`web/src/mediaExport.ts:174` 的循环和最终下载共用这一检查，并沿用 finally 释放资源。用故障注入让第 2 帧失败但第 1 帧仍可读取，断言下载次数为零、显示原始错误、编码器和 runtime 均已关闭。
+4. **F020 · 分开标签可见性与编译依赖。** `shared/domain/model.ts:65` 继续保留用户写过的标签。`shared/application/application.ts:90` 按实际编译输入收集注释，给解析器传入 Pass 和行号。探针在禁用的 Buffer A 写入 `// @slider Broken 3 1 2`，有效 Image 仍报“参数范围无效”。回归应验证禁用时不分配槽位且能编译，启用后明确定位到 Buffer A 第 1 行，同时覆盖 Sound 和 Common。
+5. **F021 · 验证数据贴图的实际采样值。** `web/src/runtime.ts:400` 已有线性视图，但 `web/src/runtime.ts:476` 传给材质的是纹理本体。本机安装的 `node_modules/@haiyue/engine/dist/chunks/TransparentMegaBatch-Cqw7bODN.js:5257`、`:5285` 对该纹理调用无格式参数的 createView()。[WebGPU 纹理格式规范](https://www.w3.org/TR/webgpu/#texture-formats)说明 sRGB 读写会转换颜色。优先让材质接受线性视图，接口受限时只为数据模式准备 rgba8unorm 副本。用中性法线 (0.5, 0.5, 1) 和粗糙度 0.5 作对照，比较与线性参考纹理的结果，另验 Basic、Base 和 Emissive 无回归。
+
+## 低成本优先项
+
+- [ ] F017 校验标识符和原文，测试含注释的批量替换。
+- [ ] F020 共用编译输入筛选规则，验证禁用标签保留原文。
+- [ ] F022 回跳等待期间主动暂停，再释放队列，验证保持暂停。
+- [ ] F023 约束默认编辑区间，验证长时间播放后仍能打开时间轴。
+- [ ] F024 用同一帧号产生预览时间和序列清单时间。
+- [ ] F026 在现有构建之后执行工作台套件，验证预览首帧。
+
+## 看起来不好但实际合理的地方
+
+- `shared/domain/model.ts:64–72` 保留禁用标签能避免用户找不到自己编写的源码。只改自动注释扫描范围即可。
+- `web/src/runtime.ts:79–88` 对依赖上一帧的 Buffer 从零重放有正确性要求，直接跳到目标帧会丢反馈历史。F025 先解决成本提示和取消。
+- `web/src/runtime.ts:411` 的像素预算限制交互预览。HYA 使用 `shared/domain/hyaExport.ts:6–11` 的独立尺寸和播放规则，允许 2048×2048 与不限时播放。HYA 还承载其他类型动画，本轮按产品范围排除重新导入。
+- `web/src/mediaExport.ts:128–140` 建立独立 runtime，防止离屏重放污染正在编辑的时间和反馈状态。应保留隔离，补齐失败传播。
+
+## 给维护者的开放问题
+
+- `web/src/find.ts:36–38` 已提示包含同名局部变量。F2 是否计划提供作用域感知的重命名？本轮 F017 只要求匹配位置准确。
+- `web/src/creationTools.ts:99–103` 会把短于一秒的区间直接带入 HYA，`shared/domain/hyaExport.ts:10` 限定有限时长至少一秒。希望禁用该按钮并说明原因，还是扩展有限时长契约？这与不限时播放无关。
+
+## 验证、范围与限制
+
+- 已通过 `npm run build`、`npm run typecheck`、`npm run check:boundaries`、`npm test` 和 `npm run test:studio -w ./web`。自动化测试通过 570 个（共享层 100、共享 UI 17、Web 366、移动端 87），跳过 1 个 macOS 专属用例（`mobile/test/canvas-image-data.test.mjs:17`）。移动端测试只在子进程内指定相邻 Engine 目录为 Git 安全目录。浏览器套件覆盖搜索、时间轴、检查器、HYA 预览、PNG、视频与场景切换。
+- `npm audit` 为 1 项 moderate，`npm audit --omit=dev` 为 0。F027 的优先级按本仓库的实际暴露范围评估。架构与一致性见 F018、F020、F022，类型及契约见 F021、F023、F024，测试见 F026，依赖与安全卫生见 F027，资源与错误处理见 F025、F019，编辑输入边界见 F017。文档核对未发现其他重大偏差。
+- Node 探针调用构建产物。F018 用模拟预览端捕获真实生成代码，F019 只模拟 failed 状态，F022 用可控 Promise 代替 GPU 队列并复用循环回调逻辑。未在真实设备上制造 GPU 错误或测量 PBR 像素偏差。F025 按 `4096 × 2048 × 2 × (4 × 16 + 4)` 字节计算，未含读回、素材、编码器或工作台开销。没有实测显存峰值或预热耗时。
+- 本轮未做移动真机、Electron、外部 Haiyue 播放器联调或渗透测试。仓库未配置覆盖率脚本，未报告覆盖率。未安装额外分析工具。除本报告外未改产品代码、依赖或测试。
+
+## 规模与变更热点
+
+按工作区中 web、mobile、shared、test、scripts、config 下的源码、脚本、样式和页面统计，共 440 个文件、40510 行，排除产物、资源、生成和供应商代码。左侧按行数排序，右侧按近六个月 Git 历史中路径出现的提交次数排序，含文档及配置。未提交文件的历史次数可以为 0。两榜交集中的 `web/src/runtime.ts` 和 `mobile/src/gpu-runtime.ts` 涉及本轮多项状态问题。
+
+| 规模前 20 | 行数 | 近半年提交数 | 变更频次前 20 | 近半年提交数 |
+|---|---:|---:|---|---:|
+| web/src/tutorialContent.ts | 2441 | 1 | mobile/src/pages.ts | 15 |
+| mobile/src/pages.ts | 942 | 15 | README.md | 13 |
+| web/src/main.ts | 824 | 12 | web/src/main.ts | 12 |
+| web/test/browser-smoke.mjs | 749 | 4 | mobile/test/compiler-browser.mjs | 10 |
+| web/src/glsl.ts | 694 | 5 | web/styles.css | 10 |
+| scripts/editor-e2e/browserDriver.mjs | 614 | 2 | package-lock.json | 9 |
+| web/src/runtime.ts | 603 | 7 | shared/views/i18n.ts | 9 |
+| mobile/src/gpu-runtime.ts | 534 | 7 | package.json | 8 |
+| shared/views/japanese.ts | 525 | 5 | web/index.html | 8 |
+| shared/views/tutorial-messages.ts | 523 | 1 | web/package.json | 8 |
+| mobile/src/experiments/gui-ui/view.ts | 492 | 2 | web/src/wgsl.ts | 8 |
+| scripts/webgpu-gate/chrome-runner.mjs | 486 | 1 | mobile/package.json | 7 |
+| mobile/src/experiments/gui-ui/page.ts | 449 | 4 | mobile/src/gpu-runtime.ts | 7 |
+| web/src/portableEngineTargets.ts | 438 | 1 | mobile/src/practice.ts | 7 |
+| web/styles.css | 431 | 10 | web/app/descriptor.json | 7 |
+| shared/application/application.ts | 391 | 5 | web/src/runtime.ts | 7 |
+| web/src/wgslHlsl.ts | 357 | 3 | scripts/check-boundaries.mjs | 6 |
+| web/workbench.css | 354 | 2 | shared/views/editor-page.ts | 6 |
+| web/src/portableBrowserEngines.ts | 323 | 1 | web/README.md | 6 |
+| web/src/wgsl.ts | 322 | 8 | web/src/productTools.ts | 6 |
+
+---
+
+</details>
+
+<details>
+<summary>2026-12-20 至 2026-12-22 历史审计与复测记录（F001–F016 已解决）</summary>
+
 2026-12-20 审计 · 2026-12-21 首次复测 · 2026-12-22 工具链复测 · 基线 `e8560a7` · 对照 2026-12-19 首轮记录 · 本轮修复与复测记录
 
 ## 执行摘要
@@ -114,3 +242,5 @@ Web 入口负责编排 Gallery、编辑器、教程、练习场与编译器。�
 
 - 在固定环境中运行外部 HYA 播放器和移动端真机回归，重点复查原生选择器与资源释放。
 - 在 NativeScript 支持 npm 12、simple-git v4 和 tar 8 后，逐个移除兼容工作区与依赖覆盖，保留接口回归测试。
+
+</details>

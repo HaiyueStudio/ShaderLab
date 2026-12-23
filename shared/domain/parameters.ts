@@ -1,6 +1,6 @@
 /** Eight stable vec4 slots are shared by WGSL, GLSL and HLSL as iParams[0…7]. */
 export type ParameterValue = number | boolean | string;
-export interface ShaderParameter { slot:number; name:string; kind:'float'|'color'|'bool'; value:ParameterValue; initial:ParameterValue; min?:number; max?:number; step?:number }
+export interface ShaderParameter { slot:number; name:string; kind:'float'|'color'|'bool'; value:ParameterValue; initial:ParameterValue; min?:number; max?:number; step?:number; group?:string; keys?:{time:number;value:ParameterValue}[] }
 export interface ParameterPreset { name:string; values:Record<string,ParameterValue> }
 export const PARAMETER_SLOTS=8, FRAME_FLOATS=68, FRAME_BYTES=FRAME_FLOATS*4;
 export function validateParameters(parameters:unknown,presets:unknown){
@@ -12,6 +12,8 @@ export function validateParameters(parameters:unknown,presets:unknown){
   assert(typeof p.name==='string'&&p.name.trim()&&p.name.length<=60,'参数名称长度须为 1–60。');
   assert(['float','color','bool'].includes(p.kind),'参数类型无效。');
   if(p.kind==='float')assert([p.min,p.max,p.step].every(v=>typeof v==='number'&&Number.isFinite(v))&&p.min!<p.max!&&p.step!>0,'参数范围无效。');
+  assert(p.group===undefined||typeof p.group==='string'&&p.group.length<=60,'参数分组无效');
+  assert(p.keys===undefined||Array.isArray(p.keys)&&p.keys.length<=64&&p.keys.every((k,i,all)=>k&&Number.isFinite(k.time)&&k.time>=0&&k.time<=3600&&(!i||k.time-all[i-1]!.time>=0.001)&&validValue(p,k.value)&&Number.isFinite(Math.fround(Number(k.value)||0))),'关键帧无效或超出参数范围');
   for(const v of [p.value,p.initial])assert(validValue(p,v),'参数数值无效。');
  }
  assert(presets===undefined||Array.isArray(presets)&&presets.length<=20,'最多保存 20 个参数预设。');

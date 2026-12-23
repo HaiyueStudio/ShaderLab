@@ -21,7 +21,7 @@ export function cleanSample(value: number) { return Number.isFinite(value) ? Mat
 export async function createSoundRenderer(device: GPUDevice, project: ShaderProject, inputs: SoundTexture[], sampler: GPUSampler): Promise<SoundRenderer> {
   const pass = project.sound, binding = resolveChannelBindings(pass, project.common);
   if (binding.diagnostics.some(d => d.severity === 'error')) throw new SoundCompileError(binding.diagnostics);
-  const wrapped = wrapShader(pass, project.common);
+  const wrapped = wrapShader(pass, project.common, project.parameters);
   device.pushErrorScope('validation');
   const module = device.createShaderModule({ label: 'ShaderEditor.Sound', code: wrapped.code });
   const scope = device.popErrorScope();

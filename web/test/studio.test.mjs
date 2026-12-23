@@ -1,0 +1,289 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createProject, validateProject } from '../dist/model.js';
+import { createEngineManifest } from '../dist/enginePackage.js';
+import { createHyaAsset } from '../dist/hyaPackage.js';
+import { translateWgsl } from '../dist/wgsl.js';
+import { parseAnimation, createAnimationShaderParseOptions } from '@haiyue/animation-spec';
+import { annotatedParameters } from '../../shared/dist/domain/automation.js';
+import { decodeReadback, inspectPixel } from '../../shared/dist/domain/inspection.js';
+import { matches, suggestions } from '../dist/assist.js';
+import { readMesh, extraMesh, transformed, defaults } from '../dist/meshTools.js';
+import { sampledCode } from '../dist/sampling.js';
+import { WebGyroscope } from '../dist/gyroscope.js';
+import { NO_GYRO, writeGyro, usesGyro } from '../../shared/dist/domain/gyroscope.js';
+import { FRAME_FLOATS } from '../../shared/dist/domain/parameters.js';
+import { translateGlsl } from '../dist/glsl.js';
+import { exportPlan } from '../dist/exportPlan.js';
+import { ShaderRuntime } from '../dist/runtime.js';
+import { checkedFrame } from '../dist/mediaExport.js';
+import { timelineEnd } from '../dist/timeline.js';
+import { wrapShader } from '../dist/shaders.js';
+
+test('annotation slots survive reordering and animated values compile into compact HYA without source data', async () => {
+  const project = createProject();
+  project.parameters = annotatedParameters(
+    ['// @slider Speed 0 5 1\n// @toggle Glow true\n// @color Light #abcdef'],
+    [],
+  );
+  assert.deepEqual(
+    project.parameters.map((x) => x.value),
+    [1, true, '#abcdef'],
+  );
+  assert.deepEqual(annotatedParameters(['// @slider Speed 1 8 3'], project.parameters), project.parameters);
+  for (const p of project.parameters)
+    p.keys = [
+      { time: 0, value: p.value },
+      { time: 2, value: p.kind === 'float' ? 3 : p.kind === 'bool' ? false : '#0000ff' },
+    ];
+  project.passes[0].code = '// private disabled buffer';
+  const unexpected = () => {
+    throw Error('unexpected');
+  };
+  const manifest = await createEngineManifest(project, unexpected, translateWgsl, unexpected, 1.5);
+  assert.match(manifest.passes[0].wgsl, /resolutionTime.w \+ 1.5f/);
+  const asset = createHyaAsset(project, manifest, { unlimited: true }, false);
+  const parsed = parseAnimation(asset.bytes.buffer, createAnimationShaderParseOptions());
+  assert.equal(parsed.endBehavior, 'continue');
+  assert.ok(!parsed.resources.some((r) => r.id === 'shaderlab-project'));
+  assert.ok(!Buffer.from(asset.bytes).includes('private disabled buffer'));
+  assert.match(manifest.passes[0].wgsl, /mix\(iParams\[0\]/);
+  assert.ok(createHyaAsset(project, manifest).bytes.byteLength > asset.bytes.byteLength);
+  project.parameters[0].keys[1].time = -1;
+  assert.throws(() => validateProject(project));
+});
+test('inspection preserves negative, HDR, NaN and infinity samples beside display RGBA', () => {
+  const floats = new Float32Array([-1, 2, NaN, Infinity]);
+  const result = inspectPixel(decodeReadback(new Uint8Array(floats.buffer), 16, 1, 1, 'rgba32float', true), 0, 0);
+  assert.deepEqual(result.float, [-1, 2, 'NaN', 'Infinity']);
+  assert.deepEqual(result.rgba, [0, 255, 0, 0]);
+  const half = new Uint16Array([0xbc00, 0x4000, 0x7e00, 0xfc00]);
+  assert.deepEqual(
+    inspectPixel(decodeReadback(new Uint8Array(half.buffer), 8, 1, 1, 'rgba16float', true), 0, 0).float,
+    [-1, 2, 'NaN', '-Infinity'],
+  );
+});
+test('cross-pass symbols skip comments and longer names', () => {
+  const p = createProject();
+  p.common = 'fn paint() -> f32 { return 1.; }';
+  p.passes[4].code = '// paint\nlet paintRed = paint();';
+  assert.deepEqual(
+    matches(p, 'paint', true)
+      .map((m) => m.line)
+      .sort(),
+    [1, 2],
+  );
+  assert.ok(suggestions('', 'wgsl', p).some((c) => c.label === 'paint'));
+  const pass = p.passes[4];
+  pass.sampling = [null, { filter: 'nearest', wrap: 'repeat', lod: 2 }, null, null];
+  assert.match(sampledCode(wrapShader(pass).code, pass), /iChannel1, hy_sampler_1/);
+  pass.sampling[1].lod = Infinity;
+  assert.throws(() => validateProject(p));
+});
+test('GLB validates binary ranges and preserves source geometry when flipping UVs', () => {
+  const geometry = extraMesh('plane'),
+    uv = geometry.textureCoordinates.get(0);
+  assert.equal(transformed(geometry, { ...defaults, x: -1 }).textureCoordinates.get(0)[0], 1 - uv[0]);
+  assert.equal(transformed(geometry, { ...defaults, wire: true }).indices.length, geometry.indices.length * 2);
+  assert.throws(() => readMesh(new ArrayBuffer(20)));
+  const doc = {
+    buffers: [{ byteLength: 60 }],
+    meshes: [{ primitives: [{ attributes: { POSITION: 0, TEXCOORD_0: 1 } }] }],
+    accessors: [
+      { bufferView: 0, componentType: 5126, type: 'VEC3', count: 3 },
+      { bufferView: 1, componentType: 5126, type: 'VEC2', count: 3 },
+    ],
+    bufferViews: [
+      { buffer: 0, byteLength: 36 },
+      { buffer: 0, byteOffset: 36, byteLength: 24 },
+    ],
+  };
+  const json = JSON.stringify(doc),
+    len = Math.ceil(json.length / 4) * 4,
+    b = new ArrayBuffer(28 + len + 60);
+  new Uint32Array(b, 0, 5).set([0x46546c67, 2, b.byteLength, len, 0x4e4f534a]);
+  new Uint8Array(b, 20, len).set(new TextEncoder().encode(json.padEnd(len)));
+  new Uint32Array(b, 20 + len, 2).set([60, 0x004e4942]);
+  new Float32Array(b, 28 + len).set([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 1]);
+  assert.equal(readMesh(b).indices.length, 3);
+});
+
+test('whole identifier queries never substitute whitespace for comments or string literals', () => {
+  const p = createProject();
+  const code = 'let gain = 1.; // editable note\n/* nested /* inner */ gain */ "gain"';
+  p.passes[4].code = code;
+  for (const query of [' ', '.', '//', 'gain ', '1']) assert.deepEqual(matches(p, query, true), []);
+  assert.deepEqual(
+    matches(p, 'gain', true).map((hit) => hit.at),
+    [4],
+  );
+  assert.equal(matches(p, 'gain', false).length, 3);
+  assert.ok(matches(p, ' ', false).every((hit) => code[hit.at] === ' '));
+});
+
+test('export timing, feedback cost and timeline bounds use the actual frame', () => {
+  const p = createProject();
+  const spec = { width: 4096, height: 2048, fps: 15 };
+  assert.deepEqual(exportPlan(p.passes, spec, 0.03, 'rgba32float').timing, {
+    requestedStart: 0.03,
+    start: 0,
+    startFrame: 0,
+  });
+  assert.equal(exportPlan(p.passes, spec, 3600, 'rgba32float').replay, 1);
+  p.passes.forEach((pass) => {
+    pass.enabled = true;
+  });
+  p.passes[0].channels[0] = { kind: 'buffer', pass: 'buffer-a' };
+  const plan = exportPlan(p.passes, { ...spec, fps: 60 }, 3600, 'rgba32float');
+  assert.equal(plan.replay, 216001);
+  assert.equal(plan.targetMiB, 1088);
+  assert.equal(plan.warn, true);
+  assert.equal(exportPlan(p.passes, spec, 0, 'rgba16float').targetMiB, 576);
+  assert.deepEqual([0, 11.2, 3600, 3600.01].map(timelineEnd), [10, 12, 3600, 3600]);
+});
+
+function mockRuntime(device = {}) {
+  const pass = createProject().passes[0];
+  pass.enabled = true;
+  pass.channels[0] = { kind: 'buffer', pass: 'buffer-a' };
+  return Object.assign(Object.create(ShaderRuntime.prototype), {
+    active: { passes: [{ pass }], videos: new Map() },
+    engine: { device },
+    playing: true,
+    frame: 0,
+    seekId: 0,
+    frameRate: { reset() {} },
+    resize() {},
+    reset() {
+      this.frame = 0;
+    },
+    syncVideos() {},
+    syncSound() {},
+    render() {
+      this.frame++;
+    },
+  });
+}
+
+test('pause wins even when feedback rewind is waiting for its final GPU batch', async () => {
+  const gate = Promise.withResolvers();
+  const runtime = mockRuntime({ queue: { onSubmittedWorkDone: () => gate.promise } });
+  const seek = runtime.seek(11 / 60, 60, undefined, undefined, true);
+  assert.equal(runtime.frame, 12);
+  runtime.setPlaying(false);
+  gate.resolve();
+  assert.equal(await seek, false);
+  assert.equal(runtime.playing, false);
+  assert.equal(await runtime.seek(11 / 60, 60, undefined, undefined, true), true);
+  assert.equal(runtime.playing, true);
+});
+
+test('offline frames reject GPU errors even with readable stale pixels and always release error scopes', async () => {
+  const stack = [];
+  let bad = false;
+  const runtime = mockRuntime({
+    pushErrorScope(filter) {
+      stack.push(filter);
+    },
+    async popErrorScope() {
+      return stack.pop() === 'validation' && bad ? Error('bad render') : null;
+    },
+  });
+  const read = async () => 'old pixels';
+  assert.equal(await checkedFrame(runtime, read), 'old pixels');
+  bad = true;
+  await assert.rejects(checkedFrame(runtime, read), /bad render/);
+  assert.deepEqual(stack, []);
+  bad = false;
+  runtime.render = () => {};
+  assert.throws(() => runtime.renderExportFrame(1, 30), /未生成新帧/);
+  runtime.failure = Error('device error');
+  assert.throws(() => runtime.renderExportFrame(2, 30), /device error/);
+  await assert.rejects(runtime.readImage(), /device error/);
+  await assert.rejects(checkedFrame(runtime, read), /device error/);
+  assert.deepEqual(stack, []);
+});
+
+test('data channels copy raw Image bytes into a linear texture and bypass floating-point buffers', () => {
+  const copies = [];
+  const runtime = mockRuntime({
+    createCommandEncoder: () => ({
+      copyTextureToTexture(...args) {
+        copies.push(args);
+      },
+      finish() {},
+    }),
+    queue: { submit() {} },
+  });
+  runtime.texture = (width, height, format) => ({ texture: { format }, width, height });
+  const image = runtime.texture(10, 5, 'rgba8unorm-srgb');
+  const linear = runtime.dataTexture(image);
+  assert.equal(linear.format, 'rgba8unorm');
+  assert.deepEqual(copies, [[{ texture: image.texture }, { texture: linear }, [10, 5]]]);
+  assert.equal(runtime.dataTexture(image), linear);
+  const buffer = runtime.texture(10, 5, 'rgba16float');
+  assert.equal(runtime.dataTexture(buffer), buffer.texture);
+  assert.equal(copies.length, 1);
+});
+
+test('iGyro requests motion only for an active source, with stable frame offsets', async () => {
+  const project = createProject();
+  project.passes[0].code = 'iGyro';
+  project.passes[4].code = '// iGyro\n/* iGyro */';
+  assert.equal(usesGyro(project), false);
+  project.common = 'fn gyro() -> vec3f { return iGyro; }';
+  assert.equal(usesGyro(project), true);
+  project.common = '';
+  project.passes[4].code = 'fn mainImage(p: vec2f) -> vec4f { return vec4f(iGyro, 1.); }';
+  assert.equal(usesGyro(project), true);
+  const frame = new Float32Array(FRAME_FLOATS).fill(8);
+  writeGyro(frame, [1, 2, -3]);
+  assert.equal(frame.byteLength, 272);
+  assert.deepEqual(
+    Array.from(frame).filter((n) => n !== 8),
+    [1, 2, -3],
+  );
+  assert.deepEqual([frame[19], frame[23], frame[27]], [1, 2, -3]);
+  const result = await translateWgsl(project.passes[4].code);
+  assert.match(result.code, /\biGyro\b/);
+  assert.match(translateGlsl('void mainImage(out vec4 c, in vec2 p) { c=vec4(iGyro,1.); }').code, /\biGyro\b/);
+});
+
+test('motion input is zero without hardware or authorization and after stop', async () => {
+  const target = new EventTarget();
+  const fire = (rate) => target.dispatchEvent(Object.assign(new Event('devicemotion'), { rotationRate: rate }));
+  const motion = { alpha: 180, beta: 90, gamma: -45 };
+  const absent = new WebGyroscope(target, undefined);
+  absent.configure(true);
+  fire(motion);
+  assert.deepEqual(absent.read(), NO_GYRO);
+  let result = 'denied';
+  const sensor = new WebGyroscope(target, {
+    async requestPermission() {
+      return result;
+    },
+  });
+  sensor.configure(true);
+  assert.equal(await sensor.requestPermission(), false);
+  fire(motion);
+  assert.deepEqual(sensor.read(), NO_GYRO);
+  result = 'granted';
+  assert.equal(await sensor.requestPermission(), true);
+  fire(motion);
+  assert.deepEqual(sensor.read(), [Math.PI / 2, -Math.PI / 4, Math.PI]);
+  for (const rate of [null, { ...motion, beta: null }, { ...motion, alpha: NaN }]) {
+    fire(rate);
+    assert.deepEqual(sensor.read(), NO_GYRO);
+  }
+  fire(motion);
+  sensor.configure(false);
+  fire(motion);
+  assert.deepEqual(sensor.read(), NO_GYRO);
+  const late = new WebGyroscope(target, { requestPermission: async () => 'granted' });
+  late.configure(true);
+  const pending = late.requestPermission();
+  late.configure(false);
+  await pending;
+  fire(motion);
+  assert.deepEqual(late.read(), NO_GYRO);
+});

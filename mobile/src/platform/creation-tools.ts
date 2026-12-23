@@ -60,6 +60,8 @@ export function nativeEngineExport(p: NativeCreationPorts, hya = false) {
     const input = field(settings,t(['画面宽度','画面高度','播放时长（秒）'][index]!),String(DEFAULT_HYA_EXPORT[key]),'hya-export-'+key);
     input.keyboardType = 'number'; return input;
   });
+  const include = new Switch();include.checked=false;include.id='hya-include-project';
+  settings.addChild(text(t('附带完整工程（含未使用的素材及源码）')));settings.addChild(include);
   const loop = new Switch();loop.checked = true;loop.id = loop.accessibilityIdentifier = 'hya-export-loop';loop.accessibilityLabel = t('循环播放');
   const unlimited = new Switch();unlimited.checked = DEFAULT_HYA_EXPORT.unlimited;unlimited.id = unlimited.accessibilityIdentifier = 'hya-export-unlimited';unlimited.accessibilityLabel = t('持续播放（不限时长）');
   settings.addChild(text(t('持续播放（不限时长）')));settings.addChild(unlimited);
@@ -93,13 +95,12 @@ export function nativeEngineExport(p: NativeCreationPorts, hya = false) {
     p.flush();
     update();
     if (!download.isEnabled) return;
-    const {session, revision} = p.app.state;
-    const snapshot = p.app.snapshot();
-    const matches = () => !closed && p.app.state.session === session && p.app.state.revision === revision;
     selector.isEnabled = download.isEnabled = false;
-    exporting = true;for(const input of [...inputs,loop,unlimited])input.isEnabled = false;
+    exporting = true;for(const input of [...inputs,loop,unlimited,include])input.isEnabled = false;
     status.text = t('正在编译并打包…');
     try {
+      const {snapshot,matches:current}=p.app.renderingSnapshot();
+      const matches=()=>!closed&&current();
       const options = hya ? hyaExportOptions({width:Number(inputs[0]!.text),height:Number(inputs[1]!.text),duration:Number(inputs[2]!.text),loop:loop.checked,unlimited:unlimited.checked}) : undefined;
       await p.compile();
       if (!matches()) throw Error(t('作品已修改，已取消导出'));
@@ -110,7 +111,7 @@ export function nativeEngineExport(p: NativeCreationPorts, hya = false) {
         if(!matches())throw Error(t('作品已修改，已取消导出'));
         const {createHyaAsset}=await import('../../../web/src/hyaPackage.js');
         if(!matches())throw Error(t('作品已修改，已取消导出'));
-        const asset=createHyaAsset(snapshot,manifest,options);bytes=asset.bytes;filename=asset.filename;
+        const asset=createHyaAsset(snapshot,manifest,options,include.checked);bytes=asset.bytes;filename=asset.filename;
       }else{
         const result=await p.package(snapshot,target);
         if(!matches())throw Error(t('作品已修改，已取消导出'));
@@ -125,7 +126,7 @@ export function nativeEngineExport(p: NativeCreationPorts, hya = false) {
       status.text = t(String(error instanceof Error ? error.message : error));
     } finally {
       selector.isEnabled = true;
-      exporting = false;for(const input of [...inputs,loop,unlimited])input.isEnabled = true;
+      exporting = false;for(const input of [...inputs,loop,unlimited,include])input.isEnabled = true;
       syncPlayback();
       download.isEnabled = engineExportMessages(p.app.state.project, target).length === 0;
     }
