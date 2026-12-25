@@ -13,7 +13,7 @@ p.passes[4].channels[0] = { kind: 'buffer', pass: 'buffer-a' };
 p.passes[4].channels[1] = { kind: 'builtin', texture: 'noise-small' };
 p.passes[4].sampling = [null, { filter: 'linear', wrap: 'mirror-repeat', lod: 1 }, null, null];
 p.passes[4].code =
-  '// @slider Speed 0 2 1\nfn mainImage(p:vec2f)->vec4f{return vec4f(iParams[0].x,channel1(p/iResolution.xy).x,0.0,0.5);}';
+  '// @slider Speed 0 2 1\nfn mainImage(p:vec2f)->vec4f{return vec4f(iParams[0].x,channel1(p/iResolution.xy).x,iGyro.x+audioFFT(0.5)+audioWave(0.5)+iAudioBands.y,0.5);}';
 await runEditorBrowserScenario({
   root,
   route: 'web/app-dist/index.html#editor',
@@ -27,14 +27,31 @@ await runEditorBrowserScenario({
     const open = async (id) => {
       await tap('product-menu');
       await tap(id);
+      // Some tools are lazy-loaded and can mount after the next paint.
+      await waitFor(() => evaluate("!!document.querySelector('dialog.product-drawer[open][id]')"), id);
       await nextPaint();
     };
     const close = async () => {
       await evaluate('document.querySelector("dialog[open]").close()');
+      await waitFor(() => evaluate("!document.querySelector('dialog.product-drawer')"), 'tool closed');
       await nextPaint();
     };
     await evaluate('shaderEditor.open(' + JSON.stringify(p) + ')');
     assert.equal(await evaluate('shaderEditor.getProject().parameters?.[0]?.name'), 'Speed');
+    await open('input-button');
+    assert.equal(await evaluate("document.querySelectorAll('#input-lab .gyro-cube b').length"), 6);
+    await evaluate("document.querySelector('#input-lab input[type=checkbox]').click()");
+    await close();
+    await open('resources-button');
+    assert.ok(await evaluate("document.querySelector('#resource-panel input[type=file]')!==null"));
+    await close();
+    await open('parameters-button');
+    await evaluate("document.querySelector('#parameters-dialog header .secondary').click()");
+    await nextPaint();
+    await nextPaint();
+    assert.ok(await evaluate("!!document.querySelector('#parameters-dialog.studio-docked[open]')"));
+    await close();
+    console.log('Input, resources and parameter docking OK');
     await open('search-project');
     await evaluate(
       "(()=>{const q=document.querySelector('#project-search input');q.value='mainImage';q.dispatchEvent(new Event('input'));})()",
@@ -77,7 +94,9 @@ await runEditorBrowserScenario({
     console.log('Inspection OK');
     await tap('quick-export');
     await tap('quick-export-hya');
-    await evaluate(`document.querySelector('#hya-export .product-body button').click()`);
+    await evaluate(
+      `document.querySelector('#hya-export-duration').value='1';document.querySelector('#hya-export .product-body button').click()`,
+    );
     await waitFor(
       () =>
         evaluate(`new Promise(resolve => requestAnimationFrame(() => {
@@ -90,7 +109,13 @@ await runEditorBrowserScenario({
     }))`),
       'HYA rendered red channel and half alpha',
     );
-    await nextPaint();
+    await waitFor(
+      () => evaluate("document.querySelector('#hya-export').textContent.includes('64×64')"),
+      'loop comparison',
+    );
+    await evaluate("document.querySelector('#hya-export-download + p + button').click()");
+    await waitFor(() => readdirSync(out).includes('HYA-cover.png'), 'cover download');
+    assert.equal(readFileSync(resolve(out, 'HYA-cover.png')).readUInt32BE(16), 512);
     await close();
     console.log('HYA OK');
     await tap('quick-export');
@@ -156,6 +181,7 @@ await runEditorBrowserScenario({
     await open('material-button');
     for (const [index, value] of [
       [0, 'cylinder'],
+      [1, 'PBR Multi'],
       [1, 'PBR Base'],
       [1, 'PBR Normal'],
       [1, 'PBR Roughness'],
@@ -177,6 +203,24 @@ await runEditorBrowserScenario({
     assert.equal(await evaluate('document.getElementById("gpu-overlay").hidden'), true);
     await assertNoBrowserErrors();
     console.log('Scene OK');
+    await tap('quick-export');
+    await tap('quick-export-hya');
+    await evaluate("document.querySelector('#hya-export .product-body button:last-child').click()");
+    await waitFor(() => readdirSync(out).includes('ShaderLab-HYA.zip'), 'multi-size HYA ZIP');
+    const batch = readFileSync(resolve(out, 'ShaderLab-HYA.zip'));
+    for (const n of [512, 1024, 2048]) assert.ok(batch.includes(n + 'x' + n + '-'));
+    await close();
+    await assertNoBrowserErrors();
+    console.log('Batch export OK');
+    const translated = createProject('source worker');
+    translated.editorLanguages = { image: 'glsl' };
+    translated.passes[4].glsl = 'void mainImage(out vec4 c,in vec2 p){c=vec4(iAudioBands+vec3(audioFFT(0.2)),1.);}';
+    await evaluate('shaderEditor.open(' + JSON.stringify(translated) + ')');
+    await waitFor(
+      () => evaluate('shaderEditor.getApplicationState().compile.status==="ready"'),
+      'source worker GLSL with audio',
+    );
+    await assertNoBrowserErrors();
     return { ok: true };
   },
 });

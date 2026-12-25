@@ -10,7 +10,16 @@ export const LEARNING_PATHS=[
 ];
 export function learningSummary(records:PracticeRecords){return LEARNING_PATHS.map(path=>{const recordsIn=path.ids.map(id=>records[id]);return{...path,completed:recordsIn.filter(r=>r?.passed).length,attempts:recordsIn.reduce((n,r)=>n+(r?.attempts??0),0),struggling:recordsIn.filter(r=>r&&!r.passed&&(r.attempts??0)>=2).length};});}
 export function recommendPractice(records:PracticeRecords,current?:PracticeChallenge){const path=current&&LEARNING_PATHS.find(p=>p.ids.includes(current.id));const order=[...(path?.ids??[]),...PRACTICE_CHALLENGES.map(c=>c.id)];const id=order.find(id=>id!==current?.id&&!records[id]?.passed);return PRACTICE_CHALLENGES.find(c=>c.id===id);}
-export function practiceForChapter(chapter:string){const direct:Record<string,string>={pixels:'first-color',coordinates:'uv-map',color:'horizontal-gradient',functions:'vertical-gradient',circle:'disc','circle-distance':'disc',ellipse:'ellipse',segments:'capsule',curves:'wave',sdf:'ring','plane-distance':'rectangle',primitives:'rectangle','rounded-box':'rounded-box','capsule-distance':'capsule','triangle-distance':'triangle','polygon-distance':'hexagon','star-distance':'star','ellipse-distance':'ellipse','arc-distance':'ring',transforms:'rotation',boolean:'union',intersection:'intersection',difference:'cutout',smooth:'glow',patterns:'checkerboard',lighting:'sphere',normals:'sphere',glow:'glow'};return direct[chapter]??(['noise','warp','feedback','textures','voxel'].some(v=>chapter.includes(v))?'tiles':['rays','march','distance','sdf3d','shadows','occlusion','reflection','volume'].some(v=>chapter.includes(v))?'sphere':['mouse','keyboard','animation','interaction'].some(v=>chapter.includes(v))?'rotation':'landscape');}
+// Only link to a matching graded task. All other chapters have their own lab.
+const chapterPractice = new Map(Object.entries({
+  pixels:'first-color', coordinates:'uv-map', color:'horizontal-gradient', functions:'wave',
+  circle:'disc', 'circle-distance':'disc', ellipse:'ellipse', segments:'capsule', curves:'flower', sdf:'ring',
+  primitives:'rectangle', 'rounded-box':'rounded-box', 'capsule-distance':'capsule',
+  'triangle-distance':'triangle', 'polygon-distance':'hexagon', 'star-distance':'star','ellipse-distance':'ellipse',
+  transforms:'rotation', boolean:'union', intersection:'intersection', difference:'cutout', patterns:'bricks',
+  lighting:'sphere', normals:'sphere', glow:'glow'
+}));
+export function practiceForChapter(chapter:string){return chapterPractice.get(chapter);}
 export function practiceHints(c:PracticeChallenge):PracticeText[]{
  const formulas:Record<string,string>={Color:'uv = fragCoord / iResolution.xy; color = mix(a, b, weight)',Geometry:'p = (2.0 * fragCoord - iResolution.xy) / iResolution.y; mask(d) = 1.0 - smoothstep(-0.008, 0.008, d)',Patterns:'cell = floor(uv * count); local = fract(uv * count)',Lighting:'diffuse = max(dot(normalize(n), normalize(light)), 0.0)'};
  const lines=c.reference.split('\n'),snippet=lines.find(l=>/^  /.test(l)&&!l.includes('let uv')&&!l.includes('let p'))??lines.find(l=>l.includes('return'))??'';

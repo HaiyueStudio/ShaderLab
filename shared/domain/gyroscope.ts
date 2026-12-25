@@ -11,7 +11,7 @@ export function gyroVector(x: number, y: number, z: number): GyroVector {
 
 // Use the authored sources before translation adds builtin declarations.
 export function usesGyro(project: Readonly<ShaderProject>) {
-  const reads = (source: string) => /\biGyro\b/.test(source.replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, ' '));
+  const reads = (source: string) => /\bi(?:Gyro|Orientation|Accelerometer)\b/.test(source.replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, ' '));
   const common = reads(sourceOf(project, 'common'));
   return project.passes.some((p) => {
     if (!p.enabled) return false;

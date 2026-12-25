@@ -94,7 +94,7 @@ const report=await runEditorBrowserScenario({root,downloadDirectory:downloads,ro
  await call('shader.preview.set',{mode:'scene',mesh:'sphere'});await nextPaint();assert.equal(await evaluate('shaderEditor.getStatus().mode'),'scene');
  await call('shader.preview.set',{mode:'canvas',mesh:'sphere'});
  await evaluate('document.getElementById("save-project").scrollIntoView({block:"center"})');await click('document.getElementById("save-project")');
- await waitFor(()=>evaluate('document.getElementById("save-state").textContent.includes("已保存")'),'video save');
+ await waitFor(()=>evaluate('document.querySelector("#pass-tabs [aria-selected=true]")?.dataset.saveState==="saved"'),'video save');
  const origin=await evaluate('performance.timeOrigin');await cdp.call('Page.reload',{ignoreCache:true});
  await waitFor(()=>evaluate(`performance.timeOrigin !== ${origin} && shaderEditor.getStatus()?.ready && !document.getElementById("compile").disabled`),'video reload');
  assert.equal((await evaluate('shaderEditor.getProject()')).assets[0].dataUrl,asset.dataUrl);await call('shader.playback.set',{playing:false});await compile();

@@ -4,7 +4,7 @@ import ts from 'typescript';
 import { pathToFileURL } from 'node:url';
 // Existing shader/compiler content is still product code. Native consumes source,
 // never Web's generated page artifacts or browser UI/runtime entry points.
-const mobileWebSources = new Set(['enginePackage','hyaPackage','gpuProfiler','sound','wgsl','glslProject','sourceProject','sourceConversion','sourceCommon','hlslTypes','channelBindings','shaders','keyboardTexture','examples','tutorialContent','tutorialLabs','glsl']);
+const mobileWebSources = new Set(['enginePackage','hyaPackage','gpuProfiler','sound','wgsl','glslProject','sourceProject','sourceConversion','sourceCommon','hlslTypes','channelBindings','shaders','keyboardTexture','examples','glsl']);
 export function boundaryViolations(directory) {
 const root = resolve(directory), violations = [];
 const relativePath = file => relative(root, file).split(sep).join('/');

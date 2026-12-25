@@ -41,6 +41,8 @@ export interface AnimationShaderEffectOptions {
   /** Native hosts inject their image upload port. Returned textures use this device. */
   loadTexture?(device: GPUDevice, resources: readonly AnimationImageResource[], signal: AbortSignal): Promise<AnimationShaderTexture>;
   onTexture?(texture: GPUTexture): void;
+  /** Host-provided device angular velocity in radians per second. Defaults to zero. */
+  readGyro?(): readonly [number,number,number];
   signal?: AbortSignal;
 }
 /** Instance-owned offscreen GPU program; no authoring tool, eval, image frames or compiler. */
@@ -171,6 +173,8 @@ export class AnimationShaderEffect {
     const delta = this.lastTime < 0 ? 0 : Math.min(.1, Math.max(0, this.time - this.lastTime));
     const device = this.options.device, encoder = device.createCommandEncoder(), next = 1 - this.current;
     const parameters = new Float32Array(32), date = new Date();
+    const motion = this.options.readGyro?.();
+    const gyro = motion?.length === 3 && motion.every(Number.isFinite) ? motion : undefined;
     for (const parameter of this.parameters) {
       if (parameter.kind === 'color') {
         const rgb = parseInt(String(parameter.value).slice(1), 16);
@@ -193,6 +197,7 @@ export class AnimationShaderEffect {
         return channel.kind === 'texture' ? this.images.get(channel.texture)! : pass.dimensions[i] === 'cube' ? this.blackCube : this.black;
       });
       inputs.forEach((image, i) => {if (pass.channels[i]!.kind !== 'none') data.set([image.width, image.height, 1, 0], 16 + i * 4);});
+      if (gyro) { data[19] = gyro[0]; data[23] = gyro[1]; data[27] = gyro[2]; }
       device.queue.writeBuffer(pass.uniform, 0, data);
       const channels = device.createBindGroup({layout: pass.layout, entries: [{binding: 0, resource: this.sampler}, ...inputs.map((image, i) => ({binding: i + 1, resource: image.view}))]});
       const render = encoder.beginRenderPass({colorAttachments: [{view: pass.targets[next]!.view, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0]}]});

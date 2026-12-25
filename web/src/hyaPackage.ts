@@ -24,18 +24,22 @@ export function createHyaAsset(project: ShaderProject, manifest: EffectManifest,
   });
   const component: AnimationShaderEffectComponent = {
     type: ANIMATION_SHADER_EFFECT_EXTENSION_ID, abi: 'frame-uniforms-v1', size: [options.width, options.height],
-    position: [options.width / 2, options.height / 2], parameters: manifest.parameters.map(({keys,group,...p})=>p), presets: manifest.presets, textures,
+    position: [options.width / 2, options.height / 2], parameters: manifest.parameters.map(({keys,group,control,...p})=>p), presets: manifest.presets, textures,
     passes: manifest.passes.map(pass => ({...pass, channels: pass.channels.map(channel => {
       if (channel.kind === 'none' || channel.kind === 'buffer') return channel;
       if (channel.kind === 'image' || channel.kind === 'cubemap') return {kind: 'texture' as const, texture: textureIds.get(channel.assetId)!};
       throw Error('HYA 不支持此通道：' + channel.kind);
     })})),
   };
+  const controls=manifest.parameters.filter(p=>p.control||p.group).map(({slot,name,group,control,min,max})=>({slot,name,group,control,min,max}));
+  const mime='application/vnd.haiyue.shader-controls+json';
+  const data:NonNullable<AnimationDocument['resources']>[number][]=[...resources];
+  if(controls.length)data.push({id:'shaderlab-controls',type:'binary',mimeType:mime,uri:encodeHyaDataUri(utf8Bytes(JSON.stringify({version:1,controls})),mime)});
   const document: AnimationDocument = {
     format: 'haiyue-animation', version: '1.0', name: original.name,
     canvas: {width: options.width, height: options.height, coordinateSystem: 'screen-y-down'},
     duration: options.duration, frameRate: 60, endBehavior: options.unlimited ? 'continue' : options.loop ? 'loop' : 'hold',
-    resources: !includeProject ? resources : [...resources, {id: 'shaderlab-project', type: 'binary', mimeType: 'application/vnd.haiyue.shader-project+json', uri: encodeHyaDataUri(utf8Bytes(JSON.stringify(original)), 'application/vnd.haiyue.shader-project+json')}],
+    resources: !includeProject ? data : [...data, {id: 'shaderlab-project', type: 'binary', mimeType: 'application/vnd.haiyue.shader-project+json', uri: encodeHyaDataUri(utf8Bytes(JSON.stringify(original)), 'application/vnd.haiyue.shader-project+json')}],
     extensionsUsed: [ANIMATION_SHADER_EFFECT_EXTENSION_ID], extensionsRequired: [ANIMATION_SHADER_EFFECT_EXTENSION_ID],
     nodes: [{id: 'shader-effect', name: original.name, components: [component]}], tracks: [],
   };

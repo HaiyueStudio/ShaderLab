@@ -107,6 +107,34 @@ window.structResults = (async () => {
     await sampleGyro('angular velocity XYZ', [64,128,191,255]);
     runtime.step();
     await sampleGyro('paused gyroscope', [0,0,0,255]);
+
+    const signals=createProject('audio and motion');
+    signals.passes[4].code='fn mainImage(p:vec2f)->vec4f{return vec4f(iAccelerometer.x,iOrientation.y/3.14159265,audioFFT(0.)+audioWave(1.)+iAudioBands.z,1.);}';
+    runtime.commit(await runtime.prepare(signals));
+    runtime.setPlaying(true);
+    window.dispatchEvent(Object.assign(new Event('devicemotion'),{acceleration:{x:.25,y:0,z:0}}));
+    window.dispatchEvent(Object.assign(new Event('deviceorientation'),{beta:0,gamma:90,alpha:0}));
+    runtime.uploadedAudio=true; // Submit the synthetic spectrum as a full texture.
+    runtime.audio.pixels[0]=.5;runtime.audio.pixels[1023*4]=-.125;runtime.audio.pixels[4098]=.375;
+    runtime.render(1/60,true);
+    await sampleGyro('acceleration, orientation and spectrum rows',[64,128,191,255]);
+
+    const feedback=createProject('checkpoint');
+    feedback.passes[0].enabled=true;
+    feedback.passes[0].channels[0]={kind:'buffer',pass:'buffer-a'};
+    feedback.passes[0].code='fn mainImage(p:vec2f)->vec4f{return channel0(p/iResolution.xy)+vec4f(.03125);}';
+    feedback.passes[4].channels[0]={kind:'buffer',pass:'buffer-a'};
+    feedback.passes[4].code='fn mainImage(p:vec2f)->vec4f{return vec4f(channel0(p/iResolution.xy).rgb,1.);}';
+    runtime.commit(await runtime.prepare(feedback));
+    await runtime.seek(7/60);
+    await sampleGyro('feedback before cache',[64,64,64,255]);
+    if(!runtime.historyFrames.size)throw Error('No feedback checkpoint');
+    await runtime.seek(15/60);
+    await sampleGyro('feedback resumed from checkpoint',[128,128,128,255]);
+    await runtime.seek(7/60);
+    await sampleGyro('rewind using same checkpoint',[64,64,64,255]);
+    runtime.setParameters([]);
+    if(runtime.historyFrames.size)throw Error('Parameter changes must invalidate checkpoints');
   } finally { await runtime.dispose(); }
   return results;
 })();`,
@@ -134,4 +162,4 @@ const failures = report.results.filter(result => result.samples.some(sample => s
 writeFileSync(resolve(out, 'report.json'), JSON.stringify({ ...report, uiModuleCount, status: failures.length || report.browserErrors.length ? 'failed' : 'passed' }, null, 2) + '\n');
 assert.deepEqual(report.browserErrors, []);
 assert.deepEqual(failures, [], JSON.stringify(failures));
-console.log(`Passed ${report.results.length} struct, matrix and gyroscope GPU cases without UI imports.`);
+console.log(`Passed ${report.results.length} struct, matrix, motion, audio and feedback GPU cases without UI imports.`);

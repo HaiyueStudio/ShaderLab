@@ -3,6 +3,12 @@ import { gyroVector, NO_GYRO, type GyroVector } from '../../shared/dist/domain/g
 type MotionAPI = { requestPermission?: () => Promise<string> };
 
 export class WebGyroscope {
+  acceleration: GyroVector = NO_GYRO;
+  orientation: GyroVector = NO_GYRO;
+  private readonly orient = (e: DeviceOrientationEvent) => {
+    const k = Math.PI / 180;
+    this.orientation = gyroVector((e.beta ?? 0) * k, (e.gamma ?? 0) * k, (e.alpha ?? 0) * k);
+  };
   private listening = false;
   private enabled = false;
   private granted = false;
@@ -30,6 +36,8 @@ export class WebGyroscope {
   }
 
   private readonly motion = (event: DeviceMotionEvent) => {
+    const a = event.acceleration;
+    this.acceleration = gyroVector(a?.x ?? 0, a?.y ?? 0, a?.z ?? 0);
     const rate = event.rotationRate;
     const radians = Math.PI / 180;
     this.sample =
@@ -46,11 +54,15 @@ export class WebGyroscope {
     if (listen) {
       try {
         this.host.addEventListener('devicemotion', this.motion);
+        this.host.addEventListener('deviceorientation', this.orient);
       } catch {
+        this.host.removeEventListener('devicemotion', this.motion);
         return;
       } // Motion is unavailable in this browsing context.
     } else {
       this.host.removeEventListener('devicemotion', this.motion);
+      this.host.removeEventListener('deviceorientation', this.orient);
+      this.orientation = this.acceleration = NO_GYRO;
       this.sample = NO_GYRO;
     }
     this.listening = listen;

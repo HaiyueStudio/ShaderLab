@@ -56,14 +56,14 @@ scenario:async driver=>{
  assert.equal(diagnostics.length,1);assert.equal(diagnostics[0].pass,'common');assert.equal(diagnostics[0].line,changed.split('\n').length+1);
  assert.deepEqual(await pixel(),before);
  await tab('image');await click('document.querySelector("#diagnostics .error")');
- assert.equal(await evaluate('document.querySelector("#pass-tabs [aria-selected=true]").dataset.pass'),'common');
+ await waitFor(()=>evaluate('document.querySelector("#pass-tabs [aria-selected=true]")?.dataset.pass==="common"'),'Common diagnostic navigates to the source');
  await call('shader.code.set',{pass:'common',code:changed});
  await call('shader.code.set',{pass:'image',code:'// Image\nfn mainImage(p:vec2f)->vec4f {return missingImage;}'});
  const local=await call('shader.compile');assert.ok(local.diagnostics.some(d=>d.pass==='image' && d.line===2));
  await call('shader.code.set',{pass:'image',code:'fn mainImage(p:vec2f)->vec4f {return vec4f(sampleShared(p).value.rgb,1.0);}'});
  assert.equal((await call('shader.compile')).compiled,true);await call('shader.playback.step');
  await click('document.getElementById("save-project")');
- await waitFor(()=>evaluate('document.getElementById("save-state").textContent==="已保存到此浏览器"'),'Common saved');
+ await waitFor(()=>evaluate('document.querySelector("#pass-tabs [aria-selected=true]")?.dataset.saveState==="saved"'),'Common saved');
  const exported=await call('shader.project.export');
  await call('shader.code.set',{pass:'common',code:''});await call('shader.project.open',{resourceId:exported.resourceId});
  assert.equal(await evaluate('shaderEditor.getProject().common'),changed);

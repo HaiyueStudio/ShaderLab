@@ -352,3 +352,95 @@ dialog::backdrop {background:#03080dcc;backdrop-filter:blur(5px)}
 #material-panel [hidden]{display:none}
 
 .pass-graph{position:relative;gap:22px;padding:6px}.pass-wires{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible}
+
+.product-drawer.studio-docked{position:fixed;inset:68px 12px auto auto;margin:0;width:min(360px,92vw);max-height:calc(100dvh - 90px);z-index:90;box-shadow:0 12px 54px #0009;pointer-events:auto}
+.studio-docked .product-body{max-height:calc(100dvh - 215px);overflow:auto}
+.product-drawer .product-row{flex-wrap:wrap}
+.input-pad,.gyro-box,.key-track{position:relative;background-color:#101923;background-image:linear-gradient(#67e1ff13 1px,transparent 1px),linear-gradient(90deg,#67e1ff13 1px,transparent 1px);background-size:20px 20px;border:1px solid #52819360;border-radius:8px;height:118px;touch-action:none;user-select:none;cursor:crosshair;color:#8bb4bf;padding:6px;overflow:hidden}
+.input-pad i{position:absolute;width:11px;height:11px;border-radius:50%;background:#55ead7;box-shadow:0 0 14px #48efe9;transform:translate(-50%,50%);bottom:50%;left:50%}
+.gyro-box{perspective:350px;display:grid;place-items:center}
+.gyro-cube{width:60px;height:60px;transform-style:preserve-3d}
+.gyro-cube b{position:absolute;inset:0;border:1px solid #6ce7f8;background:#129bab55;display:grid;place-items:center;transform:translateZ(30px);color:white}
+.gyro-cube b:nth-child(2){transform:rotateY(90deg) translateZ(30px)}.gyro-cube b:nth-child(3){transform:rotateX(90deg) translateZ(30px)}.gyro-cube b:nth-child(4){transform:rotateY(-90deg) translateZ(30px)}.gyro-cube b:nth-child(5){transform:rotateX(-90deg) translateZ(30px)}.gyro-cube b:nth-child(6){transform:rotateY(180deg) translateZ(30px)}
+.key-track{height:34px;margin:8px;overflow:visible;background-size:10% 100%;padding:0}
+.key-track:before{content:'';position:absolute;inset:50% 0 auto;height:1px;background:#6dbacc}
+.product-drawer .key-track button{position:absolute;top:50%;width:13px;min-width:0;height:13px;min-height:0;transform:translate(-50%,-50%) rotate(45deg);padding:0;border-radius:3px;background:#54dfd0;cursor:ew-resize;touch-action:none}
+.product-drawer .key-track button:focus{outline:2px solid white}
+.gradient-strip{height:22px;border-radius:5px}
+.product-drawer code{overflow-wrap:anywhere}
+
+.cm-shader-error{display:inline-block;vertical-align:bottom;max-width:min(35vw,52ch);overflow:hidden;white-space:nowrap;text-overflow:ellipsis;margin-left:1.6em;padding:0 .5em;border-radius:4px;color:#ffa4ae;background:#ff556621;font:inherit;cursor:help}
+
+/* Tutorial reader and interactive lessons */
+#tutorial {max-width:1320px;padding-top:22px}
+.tutorial-progress,.lesson-tools,.lesson-tabs,.lesson-label {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.tutorial-progress {justify-content:space-between;gap:14px}
+.tutorial-progress>div {flex:1;display:flex;align-items:center;gap:16px;color:var(--muted);font-size:12px}
+.tutorial-progress progress {width:min(200px,20vw);height:6px;accent-color:var(--lime)}
+#tutorial-intro {border-bottom:1px solid var(--line);margin-bottom:24px}
+#tutorial-intro summary {cursor:pointer;color:var(--muted);padding:10px 0 18px;width:fit-content}
+#tutorial-intro[open] summary,.tutorial-stage[aria-current] strong {color:var(--lime)}
+#tutorial-menu {display:none}
+#tutorial-drawer {inset:0 auto 0 0;margin:0;height:100dvh;max-height:100dvh;width:min(88vw,350px);max-width:none;background:var(--surface);color:var(--text);padding:16px;border:0}
+#tutorial-drawer::backdrop {background:#0009}
+#tutorial-close {float:right;margin-bottom:10px}
+body:has(#tutorial-drawer[open]) {overflow:hidden}
+#tutorial .tutorial-sidebar {scrollbar-width:thin;scrollbar-color:var(--line) transparent}
+#tutorial .tutorial-sidebar label {color:var(--text);line-height:32px}
+#tutorial-outline a[aria-current=page] {background:#143338}
+#tutorial-outline h3 {color:var(--lime)}
+#tutorial-article>.eyebrow {margin:0;font-size:11px}
+#tutorial-article .tutorial-goal {margin:0 0 16px}
+#tutorial-article .product-row {display:flex;gap:8px;flex-wrap:wrap}
+.lesson {margin:16px 0 22px;scroll-margin:18px;background:var(--surface);border-radius:14px;border:1px solid var(--line);padding:14px;container-type:inline-size}
+.lesson-grid {display:grid;grid-template-columns:minmax(0,1.8fr) minmax(224px,1fr);align-items:start;gap:18px}
+.lesson-stage,.lesson-panel {min-width:0}
+.lesson-frame {position:relative;aspect-ratio:16/9;isolation:isolate}
+.lesson-frame .shader-card,.lesson-frame .card-open,.lesson-frame canvas,.lesson-divider {position:absolute;inset:0;width:100%;height:100%;border-radius:9px}
+.lesson-frame .card-face {transform:none}
+.lesson-frame .card-info,.lesson-frame .card-tag {display:none}
+.lesson-frame .lesson-live {opacity:0;pointer-events:none;touch-action:none}
+.lesson-frame .lesson-live.ready {opacity:1;pointer-events:auto}
+.lesson-frame .lesson-live:focus-visible {outline:2px solid var(--lime)}
+.lesson-before {pointer-events:none}
+.lesson-divider {overflow:hidden}
+.lesson-divider span {position:absolute;width:2px;top:0;bottom:0;background:#fff}
+.lesson-divider span::after {content:'';position:absolute;top:50%;transform:translate(-50%,-50%);border-radius:12px;width:12px;height:32px;background:#102530;border:2px solid white}
+.lesson-divider::before,.lesson-divider::after {position:absolute;top:8px;left:8px;background:#06191ed9;border-radius:5px;color:white;font-size:11px;padding:4px 8px;pointer-events:none;content:'原始首帧'}
+.lesson-divider::after {left:auto;right:8px;content:'当前画面'}
+.lesson-divider input {position:absolute;inset:0;opacity:0;cursor:ew-resize;width:100%;height:100%;margin:0;touch-action:none}
+.lesson-divider:focus-within {outline:1px solid var(--lime)}
+.lesson-tools {margin-top:10px}
+.lesson-tabs {flex-wrap:nowrap;border-bottom:1px solid var(--line);padding-bottom:10px}
+.lesson-tabs button {flex:1;padding:6px}
+.lesson button[aria-pressed=true],#tutorial-learned[aria-pressed=true] {background:#153937;border-color:#338573;color:var(--lime)}
+.lesson-label {justify-content:space-between;margin-top:14px;font-weight:500}
+.lesson-label output,.lesson-step strong {color:var(--lime)}
+.lesson-params input,.lesson-plot input {display:block;width:100%;margin:10px 0;accent-color:var(--lime);cursor:pointer}
+.lesson-key,.lesson-step code {display:block;width:100%;text-align:left;white-space:pre-wrap;overflow-wrap:anywhere;background:#07121c;color:#7cdbff;letter-spacing:0;font:12px/1.65 Consolas,monospace;padding:9px 11px;margin:8px 0;border:1px solid var(--line);border-radius:7px}
+.lesson-key:hover,.lesson-key:focus,.lesson .linked {border-color:var(--lime);color:var(--lime)}
+.lesson-step {margin-top:15px}
+.lesson small,.lesson-plot figcaption {display:block;color:#afc0cd;font-size:12px;line-height:1.75;overflow-wrap:anywhere}
+.lesson-params button:last-child {margin-top:10px}
+.lesson-status:not(:empty) {margin-top:10px;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--muted)}
+.lesson-status.error {color:#ff998a}
+.lesson-editing .tutorial-code {margin-top:10px;height:clamp(180px,32vh,380px)}
+.lesson-plot {margin:10px 0;padding:12px;background:#0e151e;border:1px solid var(--line);border-radius:9px}
+.lesson-plot canvas {display:block;width:100%;max-width:640px;margin:auto}
+@container (max-width:570px) {.lesson-grid {grid-template-columns:minmax(0,1fr);gap:12px}}
+@media(max-width:760px) {
+ #tutorial {padding:14px 14px 0}
+ #tutorial .tutorial-layout {grid-template-columns:minmax(0,1fr)}
+ #tutorial-menu {display:block}
+ #tutorial-drawer .tutorial-sidebar {position:static;max-height:none;padding:0;border:none;overflow:visible}
+ .tutorial-progress {gap:8px}
+ .tutorial-progress>div {display:grid;gap:4px;font-size:11px}
+ .tutorial-progress progress {width:100%}
+ #tutorial-intro {margin-bottom:14px}
+ #tutorial-intro summary {padding:10px 0;font-size:12px}
+ #tutorial-article h2 {font-size:21px;margin:5px 0}
+ #tutorial-article .tutorial-goal {font-size:13px;line-height:1.7}
+ .lesson {padding:10px}
+ .lesson-tools {gap:6px}
+ .lesson-tools button {padding:6px 9px}
+}

@@ -1,3 +1,4 @@
+import {standaloneInputs} from './shadertoyInputs.js';
 import { translateWgsl, type WgslTranslationResult } from './wgsl.js';
 import { translateGlsl } from './glsl.js';
 import { projectTranslationOptions } from './glslProject.js';
@@ -29,7 +30,11 @@ export async function translateProjectWgsl(project: Readonly<ShaderProject>, cod
     if (result.code === null) return { ...result, diagnostics: result.diagnostics.map(d => ({ ...d, source: 'common' })) };
     common = result.code;
   }
-  return translateWgsl(code, { entryPoint: id === 'sound' ? 'sound' : 'image', common, channels: passOf(project as ShaderProject, id).channels });
+  try {
+    const input=standaloneInputs(project,id,code,common);
+    const result=await translateWgsl(input.code, { entryPoint: id === 'sound' ? 'sound' : 'image', common:input.common, channels: passOf(project as ShaderProject, id).channels });
+    return {...result,warnings:[...result.warnings,...input.warnings]};
+  }catch(error){return {code:null,diagnostics:[{line:1,column:1,message:String(error)}],warnings:[]};}
 }
 export async function exportShadertoyPass(project: Readonly<ShaderProject>, id: RenderPassId): Promise<ShadertoyPassExport> {
   const pass = passOf(project as ShaderProject, id);

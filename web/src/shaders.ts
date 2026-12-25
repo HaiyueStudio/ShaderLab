@@ -33,6 +33,9 @@ var<private> iFrame: i32;
 var<private> iFrameRate: f32;
 var<private> iMouse: vec4f;
 var<private> iGyro: vec3f;
+var<private> iAccelerometer: vec3f;
+var<private> iOrientation: vec3f;
+var<private> iAudioBands: vec3f;
 var<private> iDate: vec4f;
 var<private> iSampleRate: f32;
 var<private> iChannelResolution: array<vec3f, 4>;
@@ -44,7 +47,7 @@ fn channel1(uv: vec2f) -> vec4f { return textureSampleLevel(iChannel1, iSampler,
 fn channel2(uv: vec2f) -> vec4f { return textureSampleLevel(iChannel2, iSampler, vec2f(uv.x, 1.0 - uv.y), 0.0); }
 fn channel3(uv: vec2f) -> vec4f { return textureSampleLevel(iChannel3, iSampler, vec2f(uv.x, 1.0 - uv.y), 0.0); }
 `;
-export function wrapShader(pass: RenderPass, common = '', parameters?:readonly ShaderParameter[],startTime=0) {
+export function wrapShader(pass: RenderPass, common = '', parameters?:readonly ShaderParameter[],startTime=0,studio=false) {
   // Slang already emitted the fragment entry and the product resource ABI.
   // Keep the generated module intact and add the shared fullscreen vertex.
   if (pass.code.startsWith('// @haiyue-hlsl-module\n')) return {
@@ -54,6 +57,10 @@ export function wrapShader(pass: RenderPass, common = '', parameters?:readonly S
   common = passCommon(pass, common);
   const commonInit = /^\s*(?:\/\/[^\n]*\n)*\/\/ @haiyue-common-library(?:\n|$)/.test(common) ? 'hy_common_library_init' : '';
   let header = HEADER;
+  const signals=studio && pass.id!=='sound';
+  if(signals)header+='\n@group(2) @binding(9) var iAudio: texture_2d<f32>;\n';
+  for(const [name,y] of [['audioFFT',0],['audioWave',1]] as const)
+    header+='\nfn '+name+'(x:f32)->f32 {return '+(signals?'textureLoad(iAudio,vec2i(i32(clamp(x,0.,1.)*511.),'+y+'),0).x':'0.0')+';}\n';
   resolveChannelBindings(pass, common).dimensions.forEach((dimension, index) => {
     if (dimension !== 'cube') return;
     header = header.replace(`var iChannel${index}: texture_2d<f32>`, `var iChannel${index}: texture_cube<f32>`);
@@ -84,6 +91,7 @@ export function wrapShader(pass: RenderPass, common = '', parameters?:readonly S
   iFrameRate = hy_uniforms.timing.z;
   iSampleRate = hy_uniforms.timing.w;
   iMouse = hy_uniforms.mouse;
+  ${signals?'iAudioBands=textureLoad(iAudio,vec2i(0,2),0).xyz; iAccelerometer=textureLoad(iAudio,vec2i(1,2),0).xyz; iOrientation=textureLoad(iAudio,vec2i(2,2),0).xyz;':''}
   iGyro = vec3f(hy_uniforms.channelResolution[0].w, hy_uniforms.channelResolution[1].w, hy_uniforms.channelResolution[2].w);
   iDate = hy_uniforms.date;
   for (var i = 0u; i < 4u; i++) {

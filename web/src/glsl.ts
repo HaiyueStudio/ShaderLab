@@ -25,14 +25,14 @@ const PRIORITY: Record<string, number> = { '||': 1, '&&': 2, '|': 3, '^': 4, '&'
 const vector = (type: string) => /^vec[234][fiu]$/.test(type) || booleanVector(type);
 const scalar = (type: string) => booleanVector(type) ? 'bool' : type.endsWith('i') ? 'i32' : type.endsWith('u') ? 'u32' : 'f32';
 const vectorType = (size: string | number, element: string) => element === 'bool' ? `vec${size}<bool>` : `vec${size}${element[0]}`;
-const MATH_FUNCTIONS = new Set('sin cos tan tanh asin acos atan abs sign floor ceil round trunc fract exp exp2 log log2 sqrt inversesqrt normalize length distance dot cross reflect refract min max pow clamp mix smoothstep step mod dFdx dFdy fwidth radians degrees'.split(' '));
+const MATH_FUNCTIONS = new Set('audioFFT audioWave sin cos tan tanh asin acos atan abs sign floor ceil round trunc fract exp exp2 log log2 sqrt inversesqrt normalize length distance dot cross reflect refract min max pow clamp mix smoothstep step mod dFdx dFdy fwidth radians degrees'.split(' '));
 for (const name of [...MATRIX_FUNCTIONS, ...PREDICATE_FUNCTIONS, ...BITCAST_FUNCTIONS]) MATH_FUNCTIONS.add(name);
 MATH_FUNCTIONS.add('roundEven');
 class Parser {
   private index = 0;
   private locals = new Map<string, LocalBinding>();
   private globals = new Map<string, string>([
-    ['gl_FragCoord', 'vec4f'], ['iResolution', 'vec3f'], ['iTime', 'f32'], ['iTimeDelta', 'f32'], ['iFrame', 'i32'], ['iFrameRate', 'f32'], ['iMouse', 'vec4f'], ['iGyro', 'vec3f'], ['iDate', 'vec4f'], ['iSampleRate', 'f32'],
+    ['gl_FragCoord', 'vec4f'], ['iResolution', 'vec3f'], ['iTime', 'f32'], ['iTimeDelta', 'f32'], ['iFrame', 'i32'], ['iFrameRate', 'f32'], ['iMouse', 'vec4f'], ['iGyro', 'vec3f'], ['iAudioBands','vec3f'],['iOrientation','vec3f'],['iAccelerometer','vec3f'], ['iDate', 'vec4f'], ['iSampleRate', 'f32'],
     ...[0, 1, 2, 3].map(i => [`iChannel${i}`, SAMPLER_2D] as [string, string]), ['iChannelResolution', 'array<vec3f, 4>'], ['iChannelTime', 'array<f32, 4>'], ['iParams', 'array<vec4f, 8>'],
   ]);
   private readonly functions = new FunctionTable();
@@ -650,6 +650,10 @@ class Parser {
     if (MATRIX_FUNCTIONS.has(name)) return this.matrices.call(token, args, this.constantInitializer);
     if (args.some(a => matrix(a.type))) throw new TranslationError(token, `函数 ${name} 不接受矩阵参数。`);
     if (!MATH_FUNCTIONS.has(name) || !args.length) throw new TranslationError(token, `暂不支持或未声明函数 “${name}”，请先定义辅助函数或声明其原型。`);
+    if(name==='audioFFT'||name==='audioWave'){
+      if(args.length!==1||!['number','f32','i32'].includes(args[0]!.type))throw new TranslationError(token,name+'(float)');
+      return {code:name+'('+this.coerce(args[0]!,'f32')+')',type:'f32'};
+    }
     if (['tanh', 'roundEven'].includes(name) && (args.length !== 1 || !['number', 'f32', 'vec2f', 'vec3f', 'vec4f'].includes(args[0]!.type)))
       throw new TranslationError(token, `${name} 需要一个 float 或 vec2/vec3/vec4 参数。`);
     const type = args.find(a => vector(a.type))?.type ?? args.find(a => a.type !== 'number')?.type ?? (['abs', 'sign', 'min', 'max', 'clamp'].includes(name) ? 'i32' : 'f32');

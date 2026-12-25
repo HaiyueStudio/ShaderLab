@@ -7,12 +7,20 @@ import { AnimationShaderEffect } from './vendorHyaEffect.js';
 import { PRESENT } from './shaders.js';
 
 // Only accepts bytes just built by the export dialog.
-export async function previewHya(canvas: HTMLCanvasElement, device: GPUDevice, bytes: Uint8Array, signal: AbortSignal) {
+export async function previewHya(
+  canvas: HTMLCanvasElement,
+  device: GPUDevice,
+  bytes: Uint8Array,
+  signal: AbortSignal,
+  readGyro: () => readonly [number, number, number],
+  cover: HTMLCanvasElement,
+  difference: (percent: number) => void,
+) {
   const doc = parseAnimation(bytes.slice().buffer, createAnimationShaderParseOptions());
   const effect = new AnimationShaderEffect(
     doc.nodes[0]!.components![0] as AnimationShaderEffectComponent,
     doc.resources.filter((r) => r.type === 'image'),
-    { device, signal },
+    { device, signal, readGyro },
   );
   try {
     await effect.ready;
@@ -62,20 +70,33 @@ export async function previewHya(canvas: HTMLCanvasElement, device: GPUDevice, b
     };
     for (const event of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel'] as const)
       canvas.addEventListener(event, pointer, { signal });
+    const sample = document.createElement('canvas');
+    sample.width = sample.height = 64;
+    const probe = sample.getContext('2d', { willReadFrequently: true })!;
+    const groups = new WeakMap<GPUTexture, GPUBindGroup>();
+    let first: Uint8ClampedArray | undefined,
+      previousTime = 0, checked = false;
     const tick = () => {
       if (signal.aborted) return;
-      const t = (performance.now() - start) / 1000;
+      const t = first ? (performance.now() - start) / 1000 : 0;
+      const checkEnd = !checked && doc.endBehavior === 'loop' && t >= doc.duration;
+      const at = checkEnd ? Math.max(previousTime, doc.duration - 1 / (doc.frameRate ?? 60)) : t;
+      previousTime = at;
       effect.apply(
-        doc.endBehavior === 'loop' ? t % doc.duration : doc.endBehavior === 'hold' ? Math.min(t, doc.duration) : t,
+        doc.endBehavior === 'loop' ? at % doc.duration : doc.endBehavior === 'hold' ? Math.min(t, doc.duration) : t,
       );
-      const group = device.createBindGroup({
-        layout: pipeline.getBindGroupLayout(0),
-        entries: [
-          { binding: 0, resource: effect.texture!.createView() },
-          { binding: 1, resource: sampler },
-          { binding: 2, resource: { buffer } },
-        ],
-      });
+      const texture = effect.texture!;
+      const group =
+        groups.get(texture) ??
+        device.createBindGroup({
+          layout: pipeline.getBindGroupLayout(0),
+          entries: [
+            { binding: 0, resource: texture.createView() },
+            { binding: 1, resource: sampler },
+            { binding: 2, resource: { buffer } },
+          ],
+        });
+      groups.set(texture, group);
       const encoder = device.createCommandEncoder(),
         pass = encoder.beginRenderPass({
           colorAttachments: [{ view: ctx.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store' }],
@@ -85,6 +106,21 @@ export async function previewHya(canvas: HTMLCanvasElement, device: GPUDevice, b
       pass.draw(3);
       pass.end();
       device.queue.submit([encoder.finish()]);
+      if (!first) {
+        cover.width = canvas.width;
+        cover.height = canvas.height;
+        cover.getContext('2d')!.drawImage(canvas, 0, 0);
+        probe.drawImage(cover, 0, 0, 64, 64);
+        first = probe.getImageData(0, 0, 64, 64).data;
+      } else if (checkEnd) {
+        probe.clearRect(0, 0, 64, 64);
+        probe.drawImage(canvas, 0, 0, 64, 64);
+        const end = probe.getImageData(0, 0, 64, 64).data;
+        let error = 0;
+        for (let i = 0; i < end.length; i++) error += Math.abs(end[i]! - first[i]!);
+        difference((100 * error) / (255 * end.length));
+        checked = true;
+      }
       if (doc.endBehavior !== 'hold' || t < doc.duration) frame = requestAnimationFrame(tick);
     };
     tick();

@@ -19,13 +19,21 @@
     <footer><span>HAIYUE SHADER LAB</span><span>Code → light → something new.</span><span>本地创作 · 无需账号</span></footer>
   </main>
   <main id="tutorial" hidden>
+    <div class="tutorial-progress">
+      <button class="secondary compact" id="tutorial-menu" aria-controls="tutorial-drawer" aria-haspopup="dialog">目录</button>
+      <div><span id="tutorial-percent"></span><progress id="tutorial-progress-bar" aria-label="课程完成度"></progress></div>
+      <button id="tutorial-continue" class="secondary compact">继续学习</button>
+    </div>
+    <details id="tutorial-intro"><summary>课程介绍与学习阶段</summary>
     <section class="tutorial-hero">
       <div><span class="eyebrow">LEARN BY MAKING</span><h1>从一个圆，到一个世界。</h1><p>理解公式，画出形状，再让光线穿过你创造的空间。<br>循序渐进学习 WGSL、距离场与 Ray Marching（光线步进）。</p></div>
-      <div class="tutorial-facts"><span><strong>65</strong>章节</span><span><strong>8</strong>阶段</span><span><strong>65</strong>练习工程</span></div>
+      <div class="tutorial-facts"><span><strong>87</strong>章节</span><span><strong>12</strong>阶段</span><span><strong>87</strong>练习工程</span></div>
     </section>
     <nav id="tutorial-stages" aria-label="学习阶段"></nav>
+    </details>
+    <dialog id="tutorial-drawer" aria-label="章节目录"><button id="tutorial-close" class="secondary compact">关闭目录</button></dialog>
     <div class="tutorial-layout">
-      <aside class="tutorial-sidebar"><label for="tutorial-search">章节目录</label><input id="tutorial-search" type="search" placeholder="搜索主题、关键词或作者…" autocomplete="off"><p id="tutorial-results" class="muted" aria-live="polite"></p><nav id="tutorial-outline" aria-label="教程章节"></nav></aside>
+      <aside class="tutorial-sidebar"><label for="tutorial-search">章节目录</label><input id="tutorial-search" type="search" placeholder="搜索主题、公式、WGSL 或作者…" autocomplete="off"><p id="tutorial-results" class="muted" aria-live="polite"></p><nav id="tutorial-outline" aria-label="教程章节"></nav></aside>
       <article id="tutorial-article" aria-labelledby="tutorial-title"></article>
     </div>
     <footer><span>SHADER LAB · 学习路线</span><span>原创讲解与 WGSL 练习 · 延伸阅读链接指向原作者</span><span>正文可离线阅读 · 外部文档需联网</span></footer>

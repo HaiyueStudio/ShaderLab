@@ -110,3 +110,18 @@ test('read-only WGSL translation and project export share API/IPC and preserve r
   assert.equal(w.document.revision,revision);assert.equal(JSON.stringify(w.document.serialize()),source);
  }finally{await w.dispose();}
 });
+
+test('standalone tutorial export embeds parameters and easing and warns about missing live inputs',async()=>{
+ const lesson=async id=>exportShadertoyPass(tutorialProject(id),'image');
+ const vector=await lesson('param-vector');
+ assert.doesNotMatch(vector.code,/\biParams\b/);
+ assert.match(vector.code,/0\.42/);assert.match(vector.code,/0\.55/);
+ const animated=await lesson('param-easing');
+ assert.match(animated.code,/smoothstep\(.*iTime/);
+ for(const [id,name] of [['sensor-gyro','iGyro'],['sensor-fft','audioFFT'],['sensor-bands','iAudioBands']]){
+  const item=await lesson(id);
+  assert.ok(item.warnings.some(w=>w.includes(name)));
+  if(name==='audioFFT')assert.match(item.code,/float audioFFT\(.*\)\s*\{\s*return 0\.0;/);
+  else assert.doesNotMatch(item.code,/\b(iGyro|iAudioBands)\b/);
+ }
+});

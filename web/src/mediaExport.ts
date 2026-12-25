@@ -44,7 +44,8 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
     seconds = input(L('时长（秒）', 'Seconds'), '3', 'number'),
     fps = select(L('帧率', 'FPS'), ['15', '24', '30', '60'], '30'),
     progress = productElement('p', '', 'muted');
-  seconds.field.min = '1';
+  seconds.field.min = '0.001';
+  seconds.field.step = 'any';
   seconds.field.max = '60';
   view.body.append(
     shape.row,
@@ -70,7 +71,7 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
   const interval = p.runtime()?.loop;
   if (interval && target === 'video') {
     start.field.value = String(interval.start);
-    seconds.field.value = String(Math.min(60, Math.max(1, Math.round(interval.end - interval.start))));
+    seconds.field.value = String(Number((interval.end - interval.start).toFixed(6)));
   }
   if (target === 'video') view.root.querySelector('h2')!.textContent = t('视频与序列帧');
   if (target !== 'share') for (const el of Array.from(view.body.children).slice(0, 2)) el.remove();
@@ -90,6 +91,11 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
       ),
     );
   }
+  const recorded = input(L('使用录制的交互输入', 'Use input recording'), '', 'checkbox');
+  if (p.runtime()?.input.track.length) view.body.append(recorded.row);
+  let cached:
+    | { canvas: HTMLCanvasElement; runtime: ShaderRuntime; revision: number; session: typeof p.app.state.session }
+    | undefined;
   let cancelled = false,
     busy = false;
   const cancel = action(L('取消导出', 'Cancel export'), () => {
@@ -101,6 +107,11 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
     'close',
     () => {
       cancelled = true;
+      if (cached) {
+        const old = cached;
+        cached = undefined;
+        void old.runtime.dispose().finally(() => old.canvas.remove());
+      }
     },
     { once: true },
   );
@@ -114,14 +125,14 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
       duration = Number(seconds.field.value),
       begin = Number(start.field.value);
     if (
-      !Number.isInteger(duration) ||
-      duration < 1 ||
+      !Number.isFinite(duration) ||
+      duration <= 0 ||
       duration > 60 ||
       !Number.isFinite(begin) ||
       begin < 0 ||
       begin > 3600
     )
-      throw Error('1–60 s · start 0–3600 s');
+      throw Error('0 < duration ≤ 60 s · start 0–3600 s');
     const scale = quality.field.selectedIndex,
       wide = [640, 1280, 1920][scale]!,
       short = [360, 720, 1080][scale]!;
@@ -133,7 +144,7 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
           : shape.field.value === 'portrait'
             ? { width: short, height: wide }
             : { width: wide, height: short }),
-      frames: kind === 'png' ? 1 : duration * rate,
+      frames: kind === 'png' ? 1 : Math.max(1, Math.round((begin + duration) * rate) - Math.round(begin * rate)),
       fps: rate,
     };
     if (kind === 'frames' && spec.frames > 300) throw Error(L('序列帧最多 300 帧', 'Up to 300 PNG frames'));
@@ -149,8 +160,8 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
       p.runtime()?.status().bufferFormat ?? 'rgba32float',
     );
     estimate.textContent = L(
-      `实际起点 ${timing.start.toFixed(4)} 秒（第 ${timing.startFrame} 帧） · 渲染目标约 ${targetMiB} MiB · 首帧需渲染 ${replay} 帧`,
-      `Start ${timing.start.toFixed(4)} s (frame ${timing.startFrame}) · Targets ≈ ${targetMiB} MiB · ${replay} frames to first image`,
+      `${spec.frames} 帧 · 实际起点 ${timing.start.toFixed(4)} 秒（第 ${timing.startFrame} 帧） · 渲染目标约 ${targetMiB} MiB · 首帧需渲染 ${replay} 帧`,
+      `${spec.frames} frames · Start ${timing.start.toFixed(4)} s (frame ${timing.startFrame}) · Targets ≈ ${targetMiB} MiB · ${replay} frames to first image`,
     );
     view.error.textContent = progress.textContent = '';
     if (warn && !confirm(estimate.textContent + '\n' + L('资源消耗较高，继续导出？', 'Expensive export. Continue?')))
@@ -158,14 +169,18 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
     cancelled = false;
     cancel.hidden = false;
     busy = true;
-    const canvas = productElement('canvas', '', 'export-surface'),
+    const previous = cached;
+    cached = undefined;
+    const { revision, session } = p.app.state;
+    const canvas = previous?.canvas ?? productElement('canvas', '', 'export-surface'),
       output = productElement('canvas');
     // The GPU renders into explicit offscreen targets. Keep the unused surface small.
     canvas.style.width = canvas.style.height = '1px';
     output.width = spec.width;
     output.height = spec.height;
     document.body.append(canvas);
-    const runtime = new ShaderRuntime(canvas, 'manual');
+    const runtime = previous?.runtime ?? new ShaderRuntime(canvas, 'manual');
+    let success = false;
     const download: ProductPorts['download'] = (...args) => {
       runtime.assertReady();
       if (!cancelled) p.download(...args);
@@ -174,15 +189,18 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
       recorder: MediaRecorder | undefined,
       stream: MediaStream | undefined;
     try {
-      await runtime.initialize();
+      if (!previous) await runtime.initialize();
       runtime.setVisible(false);
       runtime.setExportSize(spec);
+      runtime.input.track = recorded.field.checked ? (p.runtime()?.input.track.slice() ?? []) : [];
+      runtime.input.replay = runtime.input.track.length > 0;
       snapshot.preview.scale = 1;
       snapshot.preview.mode = 'canvas';
       snapshot.sound.enabled = false;
       if (cancelled) return;
       const first = await checkedFrame(runtime, async () => {
-        runtime.commit(await runtime.prepare(snapshot));
+        if (!previous || previous.revision !== revision || previous.session !== session)
+          runtime.commit(await runtime.prepare(snapshot));
         const complete = await runtime.seek(
           timing.start,
           rate,
@@ -214,7 +232,7 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
 
         output
           .getContext('2d')!
-          .putImageData(new ImageData(new Uint8ClampedArray(first.pixels), first.width, first.height), 0, 0);
+          .putImageData(new ImageData(new Uint8ClampedArray(first.pixels.buffer, first.pixels.byteOffset, first.pixels.byteLength), first.width, first.height), 0, 0);
         stream = output.captureStream(spec.fps);
         recorder = new MediaRecorder(stream, { mimeType: mime });
         recorder.ondataavailable = (e) => {
@@ -240,7 +258,7 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
         runtime.assertReady();
         output
           .getContext('2d')!
-          .putImageData(new ImageData(new Uint8ClampedArray(pixels.pixels), pixels.width, pixels.height), 0, 0);
+          .putImageData(new ImageData(new Uint8ClampedArray(pixels.pixels.buffer, pixels.pixels.byteOffset, pixels.pixels.byteLength), pixels.width, pixels.height), 0, 0);
         if (kind !== 'video') {
           const blob = await new Promise<Blob>((resolve, reject) =>
             output.toBlob((b) => (b ? resolve(b) : reject(Error('PNG encoding failed'))), 'image/png'),
@@ -280,6 +298,7 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
         );
         download(archive.finish(), safe + '-frames.zip', 'application/zip');
       }
+      success = true;
       progress.textContent = L('导出完成', 'Export complete');
     } catch (error) {
       if (!cancelled) throw error;
@@ -291,9 +310,10 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
         stream?.getTracks().forEach((v) => v.stop());
       } finally {
         try {
-          await runtime.dispose();
+          if (success && !cancelled && view.root.open) cached = { runtime, canvas, revision, session };
+          else await runtime.dispose();
         } finally {
-          canvas.remove();
+          if (!cached) canvas.remove();
           cancel.hidden = true;
           busy = false;
         }

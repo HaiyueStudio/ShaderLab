@@ -1,12 +1,19 @@
-import { nextParameter, parameterData, validateParameters, type ShaderParameter } from './parameters.js';
+import {
+  withControl,
+  type ControlKind,
+  nextParameter,
+  parameterData,
+  validateParameters,
+  type ShaderParameter,
+} from './parameters.js';
 import { codeTabs, type CodeId, type ShaderProject } from './model.js';
 import { includesCommon, sourceOf } from './sourceLanguage.js';
 
 export function animationSignature(parameters: readonly ShaderParameter[] = []) {
   return parameters
-    .filter((p) => p.keys?.length)
+    .filter((p) => p.keys?.length || p.control)
     .sort((a, b) => a.slot - b.slot)
-    .map(({ slot, kind, keys }) => ({ slot, kind, keys }));
+    .map(({ slot, kind, keys, control }) => ({ slot, kind, keys, control }));
 }
 
 export function renderingParameters(project: Readonly<ShaderProject>) {
@@ -27,10 +34,18 @@ export function annotatedParameters(
   const result = [...current];
   for (const source of sources) {
     const code = typeof source === 'string' ? source : source.code;
-    for (const match of code.matchAll(/^[ \t]*\/\/[ \t]*@(slider|color|toggle)[ \t]+(\S+)[ \t]+([^\r\n]+)/gm)) {
+    for (const match of code.matchAll(
+      /^[ \t]*\/\/[ \t]*@(slider|color|toggle|vec2|vec3|vec4|angle|direction|gradient|enum)[ \t]+(\S+)[ \t]+([^\r\n]+)/gm,
+    )) {
       try {
         const [, tag, name, args] = match;
         if (result.some((p) => p.name === name)) continue;
+        if (!['slider', 'color', 'toggle'].includes(tag!)) {
+          result.push(
+            ...withControl(result, tag as ControlKind, name!, args!.trim().split(/\s+/)).slice(result.length),
+          );
+          continue;
+        }
         const kind = tag === 'slider' ? 'float' : tag === 'toggle' ? 'bool' : 'color';
         const param = nextParameter(result, kind),
           [a, b, c, d] = args!.trim().split(/\s+/);
@@ -80,13 +95,30 @@ export function parameterAnimation(parameters: readonly ShaderParameter[] = []) 
     for (let i = 1; i < keys.length; i++) {
       const a = keys[i - 1]!.time,
         b = keys[i]!.time;
-      if (p.kind === 'bool')
+      if (p.kind === 'bool' || p.control?.type === 'enum' || keys[i - 1]!.ease === 'hold')
         statements.push('if (iTime >= ' + floatLiteral(b) + ') { ' + dest + ' = ' + assignment(i) + '; }');
       else {
         const fraction = 'clamp((iTime - ' + floatLiteral(a) + ') / ' + floatLiteral(b - a) + ', 0.0, 1.0)';
-        statements.push(dest + ' = mix(' + dest + ', ' + assignment(i) + ', ' + fraction + ');');
+        const curve = keys[i - 1]!.ease;
+        const f =
+          curve === 'smooth'
+            ? 'smoothstep(0.0f,1.0f,' + fraction + ')'
+            : curve === 'in'
+              ? '(' + fraction + '*' + fraction + ')'
+              : curve === 'out'
+                ? '(' + fraction + '*(2.0f-' + fraction + '))'
+                : fraction;
+        statements.push(dest + ' = mix(' + dest + ', ' + assignment(i) + ', ' + f + ');');
       }
     }
+  }
+  for (const { control, slot } of parameters) {
+    if (!control || control.slots.length < 2 || control.type === 'gradient') continue;
+    const refs = control.slots.map((n) => 'iParams[' + n + '].x');
+    while (refs.length < 4) refs.push('0.0f');
+    const dest = 'iParams[' + slot + ']';
+    statements.push(dest + ' = vec4f(' + refs.join(',') + ');');
+    if (control.type === 'direction') statements.push(dest + ' = ' + dest + ' / max(length(' + dest + '),0.00001f);');
   }
   return statements.join(' ');
 }

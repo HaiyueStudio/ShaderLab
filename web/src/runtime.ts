@@ -1,19 +1,20 @@
+import {StudioInput,Spectrum} from './studioInput.js';
 import { WebGyroscope } from './gyroscope.js';
 import { usesGyro, writeGyro } from '../../shared/dist/domain/gyroscope.js';
+import { renderPlan } from './renderPlan.js';
 import { hasFeedback } from './exportPlan.js';
-import {transformed,defaults,uvGrid,type Transform} from './meshTools.js';
+import {extraMesh,transformed,defaults,uvGrid,type Transform} from './meshTools.js';
 import {mipGenerator,sampledCode} from './sampling.js';
 import {decodeReadback} from '../../shared/dist/domain/inspection.js';
 import {PassProfiler} from './gpuProfiler.js';
 import {FRAME_BYTES,FRAME_FLOATS,parameterData,type ShaderParameter} from '../../shared/dist/domain/parameters.js';
 import { HaiyueEngine, Entity, Camera3D, CartesianTransform3D, SphericalTransform3D, OrbitControl,
-  BasicMaterial, PbrMaterial,DirectionalLight, type Geometry3D,Mesh3D, createSphere3D, createBox3D, type Scene } from '@haiyue/engine';
+  BasicMaterial, PbrMaterial,DirectionalLight,EnvironmentLight, type Geometry3D,Mesh3D, createSphere3D, createBox3D, type Scene } from '@haiyue/engine';
 import { createTorus3D } from '@haiyue/engine/geometry';
 import { type PassId, type ShaderProject, type ShaderPass, type ShaderDiagnostic, type PreviewMode, type PreviewMesh, LIMITS, CUBE_FACES, usesCurrentFrame, validateProject, cameraFacing } from './model.js';
 import { resolveChannelBindings, channelDiagnostic } from './channelBindings.js';
-import { refreshProjectSources } from './sourceProject.js';
-import { translateHlsl } from './hlsl.js';
-import { translateWgsl } from './wgsl.js';
+import { linkSnapshot } from './sourceLinker.js';
+
 import { FrameRate } from '../../shared/dist/views/frame-rate.js';
 import { builtinTexture } from './builtinTextures.js';
 import { KeyboardState, keyboardCode } from './keyboardTexture.js';
@@ -28,8 +29,8 @@ import { BufferPreviews, type BufferPreview } from './bufferPreviews.js';
 import { sceneUV } from './scenePointer.js';
 import { orientPreviewSphere } from '../../shared/dist/domain/previewGeometry.js';
 
-type Texture = { texture: GPUTexture; view: GPUTextureView; width: number; height: number };
-type CompiledPass = { samplers:GPUBindGroupEntry[]; channelDimensions: ('2d' | 'cube')[]; channelLayout: GPUBindGroupLayout; pass: ShaderPass; pipeline: GPURenderPipeline; uniform: GPUBuffer; group: GPUBindGroup };
+type Texture = { revision?: number; texture: GPUTexture; view: GPUTextureView; width: number; height: number };
+type CompiledPass = { bindings: (undefined | {inputs:Texture[];group:GPUBindGroup})[];  samplers:GPUBindGroupEntry[]; channelDimensions: ('2d' | 'cube')[]; channelLayout: GPUBindGroupLayout; pass: ShaderPass; pipeline: GPURenderPipeline; uniform: GPUBuffer; group: GPUBindGroup };
 export type PreparedShader = { gyro: boolean; audio?: StereoSound; soundRenderer?: SoundRenderer; project: ShaderProject; passes: CompiledPass[]; images: Map<string, Texture>; videos: Map<string, VideoSource>; diagnostics: ShaderDiagnostic[]; generation: number };
 export class CompileError extends Error { constructor(readonly diagnostics: ShaderDiagnostic[]) { super(diagnostics.map(d => `${d.pass}:${d.line} ${d.message}`).join('\n')); } }
 
@@ -58,7 +59,7 @@ export class ShaderRuntime {
     else { this.time = this.sound.position ?? this.time; this.sound.pause(); }
   }
   private parametersData=new Float32Array(32);
-  setParameters(parameters:readonly ShaderParameter[]=[]){this.parametersData=parameterData(parameters);if(this.active)this.active.project.parameters=JSON.parse(JSON.stringify(parameters));this.dirty=true;}
+  setParameters(parameters:readonly ShaderParameter[]=[]){this.staticInvalid=true;this.dropHistory();this.parametersData=parameterData(parameters);if(this.active)this.active.project.parameters=JSON.parse(JSON.stringify(parameters));this.dirty=true;}
   profiler!:PassProfiler;
   viewed:PassId='image';
   private exportSize:{width:number;height:number}|undefined;
@@ -113,8 +114,16 @@ export class ShaderRuntime {
         this.frame = last;
         this.time = Math.max(0, (last - 1) / fps);
       }
-      for (let i = feedback ? 0 : last; i <= last; i++) {
+      const reusable=feedback&&!this.exportSize&&!active.gyro&&!this.input.recording&&!this.input.replay&&!this.audio.running&&!this.muted.size&&!active.passes.some(({pass})=>
+        pass.channels.some(c=>['camera','video','keyboard'].includes(c.kind))||/\bi(?:Mouse|Date|Audio|Orientation|Accelerometer)\w*/.test(pass.code+active.project.common));
+      let first=feedback?0:last;
+      if(reusable){
+        for(const [index,saved] of this.historyFrames)if(saved.fps===fps&&index<=last&&index>first)first=index;
+        if(first){this.checkpoint(first,fps,true);this.frame=first;this.time=(first-1)/fps;}
+      }
+      for (let i = first; i <= last; i++) {
         if (cancelled()) return false;
+        if(reusable && i>first && (i===last||i%300===0))this.checkpoint(i,fps,false);
         this.advanceFrame(fps);
         if (feedback && i % 12 === 11) {
           progress?.(i + 1, last + 1);
@@ -136,6 +145,38 @@ export class ShaderRuntime {
   private camera = new SphericalTransform3D({ radius: 3.6, theta: 0.45, phi: 1.25 });
   private lens = new Camera3D({ near: 0.05, far: 100, fov: Math.PI / 4 });
   private material = new BasicMaterial({blending:'none',sampler:{addressModeU:'repeat',addressModeV:'repeat',magFilter:'linear',minFilter:'linear'}});
+  readonly keyLight=new DirectionalLight({direction:[-.6,-1,-1],intensity:3});
+  readonly environment=new EnvironmentLight({intensity:0});
+  private panorama: GPUTexture|undefined;
+  lightColor='#ffffff';
+  maps={base:'image',normal:'none',roughness:'none',emissive:'none'};
+  setEnvironment(texture?:GPUTexture){
+    const previous=this.panorama;this.panorama=texture;
+    this.environment.diffuseTexture=this.environment.specularTexture=texture??null;
+    this.environment.intensity=texture?1:0;
+    if(previous)this.retire([previous]);
+  }
+  setLight(color:string,direction:[number,number,number],intensity:number){
+    if(!/^#[0-9a-f]{6}$/i.test(color)||!direction.every(Number.isFinite)||Math.hypot(...direction)<.0001||!Number.isFinite(intensity))throw Error('Invalid lighting');
+    this.lightColor=color;this.keyLight.color=[parseInt(color.slice(1,3),16)/255,parseInt(color.slice(3,5),16)/255,parseInt(color.slice(5),16)/255];
+    this.keyLight.direction=direction;this.keyLight.intensity=Math.max(0,Math.min(100,intensity));
+  }
+  saveScene(id:string){
+    const {radius,theta,phi}=this.camera;
+    localStorage.setItem('shaderlab.scene.'+id,JSON.stringify({radius,theta,phi,maps:this.maps,shape:this.shape,output:this.output,uv:this.uv,spin:this.spin,color:this.lightColor,direction:this.keyLight.direction,intensity:this.keyLight.intensity}));
+  }
+  private loadScene(id:string){
+    this.setEnvironment();this.resetCamera();this.setLight('#ffffff',[-.6,-1,-1],3);this.maps={base:'image',normal:'none',roughness:'none',emissive:'none'};
+    try{
+      const saved=JSON.parse(localStorage.getItem('shaderlab.scene.'+id)??'null');
+      if(!saved||![saved.radius,saved.theta,saved.phi,saved.spin,saved.uv.x,saved.uv.y,saved.uv.u,saved.uv.v,saved.uv.angle].every(Number.isFinite))return;
+      this.setLight(saved.color,saved.direction,saved.intensity);
+      this.camera.set(saved.radius,saved.theta,saved.phi);this.spin=saved.spin;
+      if(['plane','cylinder','capsule'].includes(saved.shape))this.chooseMesh(saved.shape,extraMesh(saved.shape));
+      else if(['sphere','box','torus'].includes(saved.shape))this.setMesh(saved.shape);
+      this.transform(saved.uv);this.maps=saved.maps;this.chooseOutput(saved.output);
+    }catch{ /* Optional local scene settings are disposable. */ }
+  }
   private pbr=new PbrMaterial({metallic:0,roughness:.6});
   shape='sphere';
   output='Basic';
@@ -193,6 +234,60 @@ export class ShaderRuntime {
   };
   private mips?:ReturnType<typeof mipGenerator>;
   private graph?:BufferPreviews;
+  get usesMotion(){return !!this.active?.gyro;}
+  private readonly frameData=new Float32Array(FRAME_FLOATS);
+  private keyVersion=-1;
+  // Assets are shared only with a live, committed shader. A failed or superseded
+  // compile releases its own references without destroying the visible preview.
+  private readonly imageOwners=new WeakMap<Texture,{urls:readonly string[];count:number}>();
+  private retainImage(id:string,urls:readonly string[]){
+    const image=this.active?.images.get(id);
+    if(!image)return;
+    const entry=this.imageOwners.get(image);
+    if(!entry||urls.length!==entry.urls.length||!urls.every((url,i)=>url===entry.urls[i]))return;
+    entry.count++;
+    return image;
+  }
+  private releaseImage(image:Texture){
+    const entry=this.imageOwners.get(image);
+    if(!entry)return true; // videos have a separate playback lifetime
+    if(--entry.count>0)return false;
+    this.imageOwners.delete(image);
+    return true;
+  }
+  private readonly pipelineCache=new Map<string,{pipeline:GPURenderPipeline;channelLayout:GPUBindGroupLayout;messages:ShaderDiagnostic[]}>();
+  private readonly presentations=new WeakMap<GPUTextureView,GPUBindGroup>();
+  private readonly historyFrames=new Map<number,{fps:number;images:Map<PassId,Texture>}>();
+  private dropHistory(){
+    for(const entry of this.historyFrames.values())for(const target of entry.images.values())target.texture.destroy();
+    this.historyFrames.clear();
+  }
+  private checkpoint(index:number,fps:number,restore:boolean){
+    const passes=this.active!.passes.filter(p=>this.plan.history.has(p.pass.id));
+    const bytes=this.width*this.height*passes.length*(this.bufferFormat==='rgba32float'?16:8);
+    const capacity=Math.min(6,Math.floor(67108864/bytes));
+    if(!capacity||!index)return;
+    let entry=this.historyFrames.get(index);
+    if(restore&&entry?.fps!==fps)return;
+    if(!entry){
+      while(this.historyFrames.size>=capacity){
+        const oldest=this.historyFrames.keys().next().value!;
+        for(const target of this.historyFrames.get(oldest)!.images.values())target.texture.destroy();
+        this.historyFrames.delete(oldest);
+      }
+      entry={fps,images:new Map()};
+      this.historyFrames.set(index,entry);
+    }
+    entry.fps=fps;
+    const encoder=this.engine.device.createCommandEncoder();
+    for(const {pass} of passes){
+      let saved=entry.images.get(pass.id);
+      if(!saved){saved=this.texture(this.width,this.height,this.bufferFormat,'Seek checkpoint');entry.images.set(pass.id,saved);}
+      const current=this.targets.get(pass.id)![this.current]!.texture;
+      encoder.copyTextureToTexture({texture:restore?saved.texture:current},{texture:restore?current:saved.texture},[this.width,this.height]);
+    }
+    this.engine.device.queue.submit([encoder.finish()]);
+  }
   readonly muted=new Set<PassId>();
   graphPreviews(previews:BufferPreview[]){
     this.graph??=new BufferPreviews(this.engine.device,this.engine.format,this.presenter,this.sampler);
@@ -202,16 +297,25 @@ export class ShaderRuntime {
   private quality=1;
   private nextAdjust=0;
   get textureBytes(){
-    const textures=[...this.targets.values()].flat().concat([...this.active?.images.values()??[]]);
+    const textures=this.allocatedTargets.concat([...this.active?.images.values()??[]]);
+    for(const entry of this.historyFrames.values())textures.push(...entry.images.values());
     if (this.linearImage) textures.push(this.linearImage);
     return textures.reduce((sum,{texture:t})=>sum+t.width*t.height*t.depthOrArrayLayers*(t.format==='rgba32float'?16:t.format==='rgba16float'?8:4)*(t.mipLevelCount>1?4/3:1),0);
   }
+  input=new StudioInput();
+  readonly audio=new Spectrum();
+  private signals!:Texture;
+  private signalsDirty=true;
+  private uploadedAudio=false;
+  invalidateInput(){this.dropHistory();this.dirty=true;}
   readonly gyro = new WebGyroscope();
   private active: PreparedShader | undefined;
   private cameraTexture: Texture | undefined;
   private cameraTime = 0;
   private cameraInput = new LiveCamera(openCamera, () => { this.dirty = true; }, message => this.onCameraError?.(message));
   onCameraError: ((message: string) => void) | undefined;
+  // The parity lookup may alias one physical target in both slots.
+  private allocatedTargets: Texture[] = [];
   private targets = new Map<PassId, [Texture, Texture]>();
   private current = 0;
   private sampler!: GPUSampler;
@@ -241,6 +345,10 @@ export class ShaderRuntime {
   private width = 0;
   private height = 0;
   private dirty = true;
+  private plan=renderPlan([], '', false);
+  private staticOutput=false;
+  private staticInvalid=true;
+  private contentRevision=0;
   private mouse = [0, 0, 0, 0];
   private cancelPointer = () => {};
   private releaseAfterFrame = false;
@@ -264,6 +372,7 @@ export class ShaderRuntime {
     this.frameLayout = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', minBindingSize: FRAME_BYTES } }] });
     this.emptyLayout = device.createBindGroupLayout({ entries: [] });
     this.emptyGroup = device.createBindGroup({ layout: this.emptyLayout, entries: [] });
+    this.signals=this.texture(512,3,'rgba32float','Studio signals');
     this.keyboardTexture = this.texture(256, 3, 'rgba8unorm', 'keyboard');
     this.fallback = this.texture(1, 1, 'rgba8unorm', 'empty');
     device.queue.writeTexture({ texture: this.fallback.texture }, new Uint8Array([0, 0, 0, 255]), {}, [1, 1]);
@@ -277,7 +386,8 @@ export class ShaderRuntime {
     this.scene = this.engine.createScene({ camera: cameraEntity, render3D: { toneMapping: 'none' }, render2D: false, gui: false, view: { clearColor: this.engine.clearColor } });
     this.mesh = new Mesh3D(this.geometries.sphere, this.material);
     this.scene.add(new Entity('Shader material preview').addComponent(new CartesianTransform3D()).addComponent(this.mesh));
-    this.scene.add(new Entity('Key').addComponent(new DirectionalLight({direction:[-.6,-1,-1],intensity:3})));
+    this.scene.add(new Entity('Key').addComponent(this.keyLight));
+    this.scene.add(new Entity('Environment').addComponent(this.environment));
     this.scene.add(new Entity('Fill').addComponent(new DirectionalLight({direction:[1,.5,.4],intensity:1.5})));
     this.engine.switchScene(null);
     this.bindPointer();
@@ -298,18 +408,23 @@ export class ShaderRuntime {
     });
     this.engine.run();
   }
-  private fail(message: string) { if (this.dead || this.failed) return; this.failure = new Error(message); this.frameRate.reset();this.sound.mute(); this.syncVideos(); this.engine.stop(); this.onError?.(message); }
+  private fail(message: string) { if (this.dead || this.failed) return; this.audio.stop(); this.failure = new Error(message); this.frameRate.reset();this.sound.mute(); this.syncVideos(); this.engine.stop(); this.onError?.(message); }
 
   async prepare(project: ShaderProject): Promise<PreparedShader> {
     if (this.failure) throw this.failure;
     if (this.dead) throw new Error('GPU 预览不可用，请重新加载。');
-    const snapshot = validateProject(project), generation = ++this.generation;
-    const gyro = usesGyro(snapshot);
-    const linked = await refreshProjectSources(snapshot, translateHlsl, translateWgsl); if (linked.length) throw new CompileError(linked);
+    const authored = validateProject(project), generation = ++this.generation;
+    const gyro = usesGyro(authored);
+    const {snapshot,linked} = await linkSnapshot(authored); if (linked.length) throw new CompileError(linked);
+    const checkCurrent=()=>{
+      if(this.dead||generation!==this.generation)throw Error('编译已被较新的操作替代。');
+    };
+    checkCurrent();
     const result: PreparedShader = { gyro, project: snapshot, passes: [], images: new Map(), videos: new Map(), diagnostics: [], generation };
     const device = this.engine.device;
     try {
       for (const pass of snapshot.passes.filter(p => p.enabled)) {
+        checkCurrent();
         if (pass.id !== 'image' && this.bufferFormat === 'rgba16float') result.diagnostics.push({
           pass: pass.id, severity: 'warning', line: 1, column: 1,
           message: '当前 GPU 不支持 32 位浮点纹理过滤，Buffer 已使用 16 位兼容模式。依赖精确相机或位置数据的历史帧效果可能出现拖影。',
@@ -320,16 +435,26 @@ export class ShaderRuntime {
         const nativeModule=pass.code.startsWith('// @haiyue-hlsl-module');
         if(nativeModule&&pass.sampling?.some(Boolean))result.diagnostics.push({pass:pass.id,line:1,column:1,severity:'warning',message:'HLSL / Slang · 使用默认纹理采样'});
         const samplers=nativeModule?[]:pass.sampling?.flatMap((s,i)=>s?[{binding:5+i,resource:device.createSampler({magFilter:s.filter,minFilter:s.filter,mipmapFilter:s.filter,addressModeU:s.wrap,addressModeV:s.wrap,lodMinClamp:s.lod,lodMaxClamp:12})}]:[])??[];
+        const wrapped = wrapShader(pass, snapshot.common, snapshot.parameters,0,true);
+        const code=nativeModule?wrapped.code:sampledCode(wrapped.code,pass);
+        const key=JSON.stringify([pass.id,binding.dimensions,pass.sampling,code]);
+        const cached=this.pipelineCache.get(key);
+        const instance=(pipeline:GPURenderPipeline,channelLayout:GPUBindGroupLayout)=>{
+          const uniform = device.createBuffer({ label: 'ShaderEditor.'+pass.id+'.uniform', size: FRAME_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+          result.passes.push({ bindings:[], samplers, channelDimensions: binding.dimensions, channelLayout, pass, pipeline, uniform, group: device.createBindGroup({ layout: this.frameLayout, entries: [{ binding: 0, resource: { buffer: uniform } }] }) });
+        };
+        if(cached){result.diagnostics.push(...cached.messages.map(d=>({...d})));instance(cached.pipeline,cached.channelLayout);continue;}
+        const before=result.diagnostics.length;
         const channelLayout = device.createBindGroupLayout({ entries: [
           { binding: 0, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+          {binding:9,visibility:GPUShaderStage.FRAGMENT,texture:{sampleType:"unfilterable-float"}},
           ...samplers.map(s=>({binding:s.binding,visibility:GPUShaderStage.FRAGMENT,sampler:{type:'filtering' as const}})),
           ...binding.dimensions.map((dimension, index) => ({ binding: index + 1, visibility: GPUShaderStage.FRAGMENT,
             texture: { sampleType: 'float' as const, viewDimension: dimension } })),
         ] });
         const layout = device.createPipelineLayout({ bindGroupLayouts: [this.frameLayout, this.emptyLayout, channelLayout] });
-        const wrapped = wrapShader(pass, snapshot.common, snapshot.parameters);
         device.pushErrorScope('validation');
-        const module = device.createShaderModule({ label: `ShaderEditor.${pass.id}`, code: nativeModule?wrapped.code:sampledCode(wrapped.code,pass) });
+        const module = device.createShaderModule({ label: `ShaderEditor.${pass.id}`, code });
         // Pop synchronously so overlapping authoring requests cannot interleave error scopes.
         const scopedError = device.popErrorScope();
         const info = await module.getCompilationInfo();
@@ -341,8 +466,9 @@ export class ShaderRuntime {
         try {
           const pipeline = await device.createRenderPipelineAsync({ label: `ShaderEditor.${pass.id}`, layout,
             vertex: { module, entryPoint: 'hy_vertex' }, fragment: { module, entryPoint: 'hy_fragment', targets: [{ format: pass.id === 'image' ? 'rgba8unorm' : this.bufferFormat }] }, primitive: { topology: 'triangle-list' } });
-          const uniform = device.createBuffer({ label: `ShaderEditor.${pass.id}.uniform`, size: FRAME_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-          result.passes.push({ samplers, channelDimensions: binding.dimensions, channelLayout, pass, pipeline, uniform, group: device.createBindGroup({ layout: this.frameLayout, entries: [{ binding: 0, resource: { buffer: uniform } }] }) });
+          if(this.pipelineCache.size>=16)this.pipelineCache.delete(this.pipelineCache.keys().next().value!);
+          this.pipelineCache.set(key,{pipeline,channelLayout,messages:result.diagnostics.slice(before).map(d=>({...d}))});
+          instance(pipeline,channelLayout);
         } catch (error) {
           result.diagnostics.push({ pass: pass.id, severity: 'error', message: String(error), line: 1, column: 1 });
         }
@@ -361,6 +487,7 @@ export class ShaderRuntime {
       const builtins = new Set(enabled.flatMap(p => p.channels.flatMap(c => c.kind === 'builtin' ? [c.texture] : [])));
       const sources = [...snapshot.assets.filter(a => used.has(a.id)), ...[...builtins].map(id => ({ id: 'builtin:' + id, kind: 'image' as const, dataUrl: builtinTexture(id).url }))];
       for (const asset of sources) {
+        checkCurrent();
         if (asset.kind === 'video') {
           const source = await VideoSource.load(await (await fetch(asset.dataUrl)).blob());
           result.videos.set(asset.id, source);
@@ -374,17 +501,26 @@ export class ShaderRuntime {
         }
         const cube = asset.kind === 'cubemap';
         const urls = cube ? CUBE_FACES.map(face => asset.faces[face]) : [asset.dataUrl];
+        const retained=this.retainImage(asset.id,urls);
+        if(retained){
+          result.images.set(asset.id,retained);
+          pixels+=retained.width*retained.height*urls.length;
+          if(pixels>16_777_216)throw Error('已使用纹理的总像素最多 1600 万。');
+          continue;
+        }
         let texture: Texture | undefined;
         for (let layer = 0; layer < urls.length; layer++) {
           const response = await fetch(urls[layer]!);
           if (!response.ok) throw new Error('无法载入纹理：' + asset.id);
           const bitmap = await createImageBitmap(await response.blob(), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
           try {
+            checkCurrent();
             pixels += bitmap.width * bitmap.height;
             if (Math.max(bitmap.width, bitmap.height) > LIMITS.dimension || pixels > 16_777_216) throw new Error('纹理尺寸最多 4096，已使用图片的总像素最多 1600 万。');
             if (cube && (bitmap.width !== bitmap.height || (texture && texture.width !== bitmap.width))) throw new Error('立方体贴图的六个面必须是尺寸相同的正方形。');
             if (!texture) {
               texture = this.texture(bitmap.width, bitmap.height, 'rgba8unorm', asset.id, cube,true);
+              this.imageOwners.set(texture,{urls,count:1});
               result.images.set(asset.id, texture);
             }
             device.queue.copyExternalImageToTexture({ source: bitmap }, { texture: texture.texture, origin: [0, 0, layer] }, [bitmap.width, bitmap.height]);
@@ -414,24 +550,38 @@ export class ShaderRuntime {
       if (this.cameraTexture) this.retire([this.cameraTexture.texture]);
       this.cameraTexture = undefined; this.cameraTime = 0;
     }
-    if(previous?.project.id!==prepared.project.id){this.speed=1;this.loop=undefined;this.muted.clear();this.adaptive=false;this.quality=1;this.uv={...defaults};this.spin=0;this.chooseOutput('Basic');}
+    if(previous?.project.id!==prepared.project.id){if(previous){this.audio.stop();this.audio.files.clear();this.input=new StudioInput();}this.speed=1;this.loop=undefined;this.muted.clear();this.adaptive=false;this.quality=1;this.uv={...defaults};this.spin=0;this.chooseOutput('Basic');}
+    const graph=prepared.passes.map(p=>p.pass);
+    const plan=renderPlan(graph,prepared.project.common,prepared.project.parameters?.some(p=>p.keys?.length)??false);
+    // Keep compatible targets across edits. Reset clears their contents before reuse.
+    const compatible=this.targets.size===graph.length && graph.every(pass=>{
+      const pair=this.targets.get(pass.id);
+      return pair && (pair[0]!==pair[1])===plan.history.has(pass.id);
+    });
+    this.plan=plan;
+    this.staticOutput=plan.reusable.size===graph.length&&!prepared.project.sound.enabled;
     this.active = prepared;prepared.videos.forEach(s=>s.video.playbackRate=this.speed);this.parametersData=parameterData(prepared.project.parameters); this.soundExportDuration = prepared.project.sound.duration;
     this.sound.onError = message => this.onSoundError?.(message);
     this.sound.load(prepared.audio, prepared.soundRenderer ? (start, count, current) => prepared.soundRenderer!.render(start, count, () => current() && !this.dead && this.active === prepared) : undefined); this.sound.setVolume(prepared.project.sound.volume);
     if (previous) this.releasePrepared(previous);
-    this.releaseTargets();
+    if(!compatible)this.releaseTargets();
+    else this.dropHistory();
     this.reset();
     this.setMode(prepared.project.preview.mode);
     if(previous?.project.id!==prepared.project.id||previous.project.preview.mesh!==prepared.project.preview.mesh)this.setMesh(prepared.project.preview.mesh);
+    if(previous?.project.id!==prepared.project.id&&!this.exportSize)this.loadScene(prepared.project.id);
   }
   releasePrepared(prepared: PreparedShader) {
     prepared.soundRenderer?.dispose();
     prepared.videos.forEach(source => source.dispose());
-    this.retire([...prepared.passes.map(p => p.uniform), ...[...prepared.images.values()].map(t => t.texture)]);
+    const released=[...prepared.images.values()].filter(image=>this.releaseImage(image));
+    prepared.images.clear();
+    this.retire([...prepared.passes.map(p => p.uniform), ...released.map(t => t.texture)]);
   }
   invalidate() { ++this.generation; }
   setMode(mode: PreviewMode) {
     this.cancelPointer();
+    this.presented=undefined;
     this.mode = mode; this.orbit?.dispose(); this.orbit = undefined;
     this.engine.switchScene(mode === 'scene' ? this.scene : null);
     if (mode === 'scene') this.orbit = new OrbitControl(this.canvas, this.camera, { minRadius: 1.8, maxRadius: 12 });
@@ -442,6 +592,7 @@ export class ShaderRuntime {
   }
   setMSAA(enabled:boolean) {
     const samples=enabled?4:1;
+    this.presented=undefined;
     this.engine.msaaSamples=samples;
     // A scene snapshots its sample count when created; engine defaults alone
     // do not update the view used to record its actual render passes.
@@ -455,9 +606,9 @@ export class ShaderRuntime {
     this.cameraInput.configure(this.active ? cameraFacing(this.active.project) : null, enabled);
   }
   setPlaying(value: boolean) { if(this.seeking){this.seekId++;this.seeking=this.rewinding=false;}if(value!==this.playing)this.frameRate.reset();this.playing = value; this.syncSound(); this.syncVideos(); }
-  setVisible(value: boolean) { if(value!==this.visible)this.frameRate.reset();this.visible = value; this.syncSound(); if (!value) { this.cancelPointer(); this.keyboard.release(); this.dirty = true; } this.syncVideos(); if (value && !this.failed) this.engine.run(); else this.engine.stop(); }
+  setVisible(value: boolean) { if(value!==this.visible)this.frameRate.reset();this.visible = value; this.syncSound(); if (!value) { this.audio.stop();this.cancelPointer(); this.keyboard.release(); this.dirty = true; } this.syncVideos(); if (value && !this.failed) this.engine.run(); else this.engine.stop(); }
   setBufferPreviews(projectId: string, previews: readonly BufferPreview[]) { this.bufferPreviewProject = projectId; this.bufferPreviews?.set(previews); }
-  reset() { this.seekId++;this.seeking=this.rewinding=false;this.frameRate.reset();this.keyboard.reset(); this.active?.videos.forEach(source => source.reset()); this.syncVideos(); this.bufferPreviews?.invalidate(); this.time = 0; this.sound.pause(); this.syncSound(); this.frame = 0; this.delta = 0; this.clearTargets(); this.dirty = true; }
+  reset() { this.staticInvalid=true;this.seekId++;this.seeking=this.rewinding=false;this.frameRate.reset();this.keyboard.reset(); this.input.reset(); this.active?.videos.forEach(source => source.reset()); this.syncVideos(); this.bufferPreviews?.invalidate(); this.time = 0; this.sound.pause(); this.syncSound(); this.frame = 0; this.delta = 0; this.clearTargets(); this.dirty = true; }
   // Offscreen passes can advance immediately; the surface is presented only inside Haiyue's frame loop.
   step() { this.setPlaying(false); this.active?.videos.forEach(source => source.step(1 / 60)); this.render(1 / 60, true); }
   status() { return { ready: Boolean(this.active) && !this.failed, frame: this.frame, time: this.time, fps: this.frameRate.value, msaaSamples:this.engine.msaaSamples, playing: this.playing || this.rewinding, width: this.width, height: this.height, mode: this.mode, sound: { ready: !!this.active?.audio, audible: this.sound.armed, playing: this.sound.playing, continuous: true, bufferedUntil: this.sound.bufferedUntil, exportDuration: this.soundExportDuration, sampleRate: SOUND_RATE }, bufferFormat: this.bufferFormat, camera: { theta: this.camera.theta, phi: this.camera.phi, radius: this.camera.radius } }; }
@@ -481,103 +632,349 @@ export class ShaderRuntime {
     const cap = this.exportSize ? 1 : Math.min(1, 2048 / Math.max(w, h), Math.sqrt(1_048_576 / (w * h)));
     const width = Math.max(1, Math.floor(w * cap)), height = Math.max(1, Math.floor(h * cap));
     if (width === this.width && height === this.height && this.targets.size) return;
-    this.releaseTargets(); this.width = width; this.height = height;
+    this.releaseTargets();
+    for(const compiled of this.active!.passes)compiled.bindings.length=0;
+    this.width = width; this.height = height;
     for (const { pass } of this.active!.passes) {
       const format = pass.id === 'image' ? 'rgba8unorm-srgb' : this.bufferFormat;
-      this.targets.set(pass.id, [this.texture(width, height, format, `${pass.id}.ping`), this.texture(width, height, format, `${pass.id}.pong`)]);
+      const first=this.texture(width, height, format, pass.id+'.ping');
+      this.allocatedTargets.push(first);
+      let second=first;
+      if(this.plan.history.has(pass.id)){
+        second=this.texture(width, height, format, pass.id+'.pong');
+        this.allocatedTargets.push(second);
+      }
+      this.targets.set(pass.id,[first,second]);
     }
     this.reset();
+  }
+  private passBindings(compiled: CompiledPass, next: number) {
+    // Textures change only on project/target replacement, camera resize or feedback swap.
+    const slot = this.plan.history.size ? next : 0;
+    const cached = compiled.bindings[slot];
+    if (cached) return cached;
+    const inputs = compiled.pass.channels.map((c, index) => {
+      switch (c.kind) {
+        case 'camera':
+          return this.cameraTexture ?? this.fallback;
+        case 'keyboard':
+          return this.keyboardTexture;
+        case 'builtin':
+          return this.active!.images.get('builtin:' + c.texture)!;
+        case 'image':
+        case 'cubemap':
+        case 'video':
+          return this.active!.images.get(c.assetId)!;
+        case 'buffer':
+          return this.targets.get(c.pass)![usesCurrentFrame(compiled.pass.id, c.pass) ? next : this.current]!;
+        default:
+          return compiled.channelDimensions[index] === 'cube' ? this.fallbackCube : this.fallback;
+      }
+    });
+    const group = this.engine.device.createBindGroup({
+      layout: compiled.channelLayout,
+      entries: [
+        { binding: 9, resource: this.signals.view },
+        ...compiled.samplers,
+        { binding: 0, resource: this.sampler },
+        ...inputs.map((input, i) => ({ binding: i + 1, resource: input.view })),
+      ],
+    });
+    return (compiled.bindings[slot] = { inputs, group });
   }
   private render(seconds: number, step = false) {
     if (!this.active || this.dead || this.failed) return;
     this.resize();
     const advance = this.playing || step;
-    if (advance || this.dirty) {
+    if (
+      advance &&
+      !this.profiler.enabled &&
+      !this.dirty &&
+      this.staticOutput &&
+      !this.input.recording &&
+      !this.input.replay &&
+      !this.audio.running &&
+      !this.signalsDirty
+    ) {
+      this.delta = Math.min(Math.max(seconds, 0), 0.1);
+      this.time += this.delta;
+      this.frame++;
+      if (!step) this.frameRate.tick(performance.now());
+    } else if (advance || this.dirty) {
       this.dataDirty = true;
       this.delta = advance ? Math.min(Math.max(seconds, 0), 0.1) : 0;
-      if (this.frame > 0) this.time = this.sound.position ?? (this.time + this.delta);
-      const device = this.engine.device, encoder = device.createCommandEncoder({ label: 'ShaderEditor.frame' });
-      device.queue.writeTexture({ texture: this.keyboardTexture.texture }, this.keyboard.pixels(), { bytesPerRow: 256 * 4 }, [256, 3]);
-      const gyro = this.gyro.read();
+      if (this.frame > 0) this.time = this.sound.position ?? this.time + this.delta;
+      const device = this.engine.device,
+        encoder = device.createCommandEncoder({ label: 'ShaderEditor.frame' });
+      const sample = this.input.read(this.time, this.mouse, this.gyro, this.keyboard);
+      if (this.active.gyro || this.audio.running || this.signalsDirty || this.input.replay) {
+        this.signalsDirty = this.audio.running || this.active.gyro || this.input.replay;
+        const signals = this.audio.update(sample);
+        if (this.audio.running || this.uploadedAudio) {
+          device.queue.writeTexture({ texture: this.signals.texture }, signals, { bytesPerRow: 8192 }, [512, 3]);
+        } else {
+          // The sensor values and bands occupy the first three pixels of row 2.
+          device.queue.writeTexture(
+            { texture: this.signals.texture, origin: [0, 2] },
+            signals,
+            { offset: 4096 * 4 },
+            [3, 1],
+          );
+        }
+        this.uploadedAudio = this.audio.running;
+      }
+      if (this.keyVersion !== this.keyboard.version) {
+        device.queue.writeTexture(
+          { texture: this.keyboardTexture.texture },
+          this.keyboard.pixels(),
+          { bytesPerRow: 256 * 4 },
+          [256, 3],
+        );
+        this.keyVersion = this.keyboard.version;
+      }
+      const data = this.frameData;
+      data[0] = this.width;
+      data[1] = this.height;
+      data[2] = 1;
+      data[3] = this.time;
+      data[4] = this.delta;
+      data[5] = this.frame;
+      data[6] = this.delta > 0 ? 1 / this.delta : 0;
+      data[7] = 44100;
+      // Normalized pointer coordinates are independent of preview resolution.
+      data[8] = sample.mouse[0]! * this.width;
+      data[9] = sample.mouse[1]! * this.height;
+      data[10] = sample.mouse[2]! * this.width;
+      data[11] = sample.mouse[3]! * this.height;
+      if (this.plan.needsDate) {
+        const date = new Date();
+        data[12] = date.getFullYear();
+        data[13] = date.getMonth() + 1;
+        data[14] = date.getDate();
+        data[15] = date.getHours() * 3600 + date.getMinutes() * 60 + date.getSeconds() + date.getMilliseconds() / 1000;
+      }
+      data.set(this.parametersData, 36);
+      writeGyro(data, sample.gyro);
       for (const [id, source] of this.active.videos) {
         if (source.video.readyState >= 2 && !source.video.seeking) {
           const target = this.active.images.get(id)!;
-          device.queue.copyExternalImageToTexture({ source: source.video }, { texture: target.texture }, [target.width, target.height]);
+          device.queue.copyExternalImageToTexture({ source: source.video }, { texture: target.texture }, [
+            target.width,
+            target.height,
+          ]);
         }
       }
       const camera = this.cameraInput.read();
       if (camera) {
-        if (!this.cameraTexture || this.cameraTexture.width !== camera.width || this.cameraTexture.height !== camera.height) {
+        if (
+          !this.cameraTexture ||
+          this.cameraTexture.width !== camera.width ||
+          this.cameraTexture.height !== camera.height
+        ) {
           if (this.cameraTexture) this.retire([this.cameraTexture.texture]);
+          for (const compiled of this.active.passes) compiled.bindings.length = 0;
           this.cameraTexture = this.texture(camera.width, camera.height, 'rgba8unorm', 'camera');
         }
-        device.queue.copyExternalImageToTexture({ source: camera.video }, { texture: this.cameraTexture.texture }, [camera.width, camera.height]);
+        device.queue.copyExternalImageToTexture({ source: camera.video }, { texture: this.cameraTexture.texture }, [
+          camera.width,
+          camera.height,
+        ]);
         this.cameraTime = camera.time;
       }
-      const next = 1 - this.current;this.profiler.begin();
+      const next = 1 - this.current;
+      this.profiler.begin();
       for (const compiled of this.active.passes) {
-        const inputs = compiled.pass.channels.map((c, index) => c.kind === 'camera' ? this.cameraTexture ?? this.fallback : c.kind === 'keyboard' ? this.keyboardTexture : c.kind === 'builtin' ? this.active!.images.get('builtin:' + c.texture)! : c.kind === 'image' || c.kind === 'cubemap' || c.kind === 'video' ? this.active!.images.get(c.assetId)! : c.kind === 'buffer'
-          ? this.targets.get(c.pass)![usesCurrentFrame(compiled.pass.id, c.pass) ? next : this.current]! : compiled.channelDimensions[index] === 'cube' ? this.fallbackCube : this.fallback);
-        const data = new Float32Array(FRAME_FLOATS);
-        data.set([this.width, this.height, 1, this.time, this.delta, this.frame, this.delta > 0 ? 1 / this.delta : 0, 44100]);
-        // Keep normalized input stable across preview resolution and layout changes.
-        data[8] = this.mouse[0]! * this.width;
-        data[9] = this.mouse[1]! * this.height;
-        data[10] = this.mouse[2]! * this.width;
-        data[11] = this.mouse[3]! * this.height;
-        data.set(this.parametersData,36);
-        const date = new Date();
-        data.set([date.getFullYear(), date.getMonth() + 1, date.getDate(), date.getHours() * 3600 + date.getMinutes() * 60 + date.getSeconds() + date.getMilliseconds() / 1000], 12);
-        inputs.forEach((input, i) => {
-          if (compiled.pass.channels[i]!.kind !== 'none') data.set([input.width, input.height, 1, 0], 16 + i * 4);
-          const c = compiled.pass.channels[i]!;
-          data[32 + i] = c.kind === 'camera' ? this.cameraTime : c.kind === 'video' ? this.active!.videos.get(c.assetId)!.video.currentTime : c.kind === 'buffer' ? (usesCurrentFrame(compiled.pass.id, c.pass) ? this.time : Math.max(0, this.time - this.delta)) : 0;
-        });
-        writeGyro(data, gyro);
+        if (!this.staticInvalid && !this.profiler.enabled && this.plan.reusable.has(compiled.pass.id)) continue;
+        const { inputs, group } = this.passBindings(compiled, next);
+        for (let i = 0; i < 4; i++) {
+          const c = compiled.pass.channels[i]!,
+            input = inputs[i]!,
+            offset = 16 + i * 4;
+          // The fourth lane contains a gyroscope component, shared by all passes.
+          data[offset] = c.kind === 'none' ? 0 : input.width;
+          data[offset + 1] = c.kind === 'none' ? 0 : input.height;
+          data[offset + 2] = c.kind === 'none' ? 0 : 1;
+          data[32 + i] =
+            c.kind === 'camera'
+              ? this.cameraTime
+              : c.kind === 'video'
+                ? this.active.videos.get(c.assetId)!.video.currentTime
+                : c.kind === 'buffer'
+                  ? usesCurrentFrame(compiled.pass.id, c.pass)
+                    ? this.time
+                    : Math.max(0, this.time - this.delta)
+                  : 0;
+        }
         device.queue.writeBuffer(compiled.uniform, 0, data);
-        const group = device.createBindGroup({ layout: compiled.channelLayout, entries: [...compiled.samplers,{ binding: 0, resource: this.sampler }, ...inputs.map((input, i) => ({ binding: i + 1, resource: input.view }))] });
-        const pass = encoder.beginRenderPass({ label: `ShaderEditor.${compiled.pass.id}`, ...this.profiler.pass(compiled.pass.id), colorAttachments: [{ view: this.targets.get(compiled.pass.id)![next]!.view, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }] });
-        pass.setPipeline(compiled.pipeline); pass.setBindGroup(0, compiled.group); pass.setBindGroup(1, this.emptyGroup); pass.setBindGroup(2, group); if(!this.muted.has(compiled.pass.id))pass.draw(3); pass.end();this.profiler.endPass(compiled.pass.id);
+        const target = this.targets.get(compiled.pass.id)![next]!;
+        target.revision = ++this.contentRevision;
+        const pass = encoder.beginRenderPass({
+          label: `ShaderEditor.${compiled.pass.id}`,
+          ...this.profiler.pass(compiled.pass.id),
+          colorAttachments: [{ view: target.view, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }],
+        });
+        pass.setPipeline(compiled.pipeline);
+        pass.setBindGroup(0, compiled.group);
+        pass.setBindGroup(1, this.emptyGroup);
+        pass.setBindGroup(2, group);
+        if (!this.muted.has(compiled.pass.id)) pass.draw(3);
+        pass.end();
+        this.profiler.endPass(compiled.pass.id);
       }
-      this.profiler.resolveInto(encoder);device.queue.submit([encoder.finish()]);this.profiler.submitted(); this.current = next; this.frame++; if(this.playing && this.visible && !document.hidden && !step)this.frameRate.tick(performance.now()); this.dirty = this.keyboard.endFrame();
+      this.profiler.resolveInto(encoder);
+      this.current = next;
+      this.presented = undefined;
+      if (this.mode === 'canvas' && !step) this.present(this.outputTexture(), encoder);
+      device.queue.submit([encoder.finish()]);
+      this.staticInvalid = false;
+      this.profiler.submitted();
+      this.frame++;
+      if (this.playing && this.visible && !document.hidden && !step) this.frameRate.tick(performance.now());
+      this.dirty = this.keyboard.endFrame();
       this.pressRendered = this.mouse[2]! > 0;
       if (this.releaseAfterFrame) this.releaseMouse();
     }
-    const output = (this.targets.get(this.viewed)??this.targets.get('image'))![this.current]!;
-    if (this.mode === 'canvas') { if (!step) this.present(output); }
-    else if(this.output==='PBR Base')this.pbr.baseColorTexture=output.texture;
-    else if(this.output==='PBR Normal')this.pbr.normalTexture=this.dataTexture(output);
-    else if(this.output==='PBR Roughness')this.pbr.metallicRoughnessTexture=this.dataTexture(output);
-    else if(this.output==='PBR Emissive')this.pbr.emissiveTexture=output.texture;
-    else if(this.output!=='UV Grid'&&this.material.texture!==output.texture)this.material.texture=output.texture;
-    if (this.visible && !document.hidden) this.bufferPreviews?.render(
-      id => this.active?.project.id === this.bufferPreviewProject ? this.targets.get(id)?.[this.current] : undefined, this.frame, step);
-    if(this.visible)this.graph?.render(id=>this.targets.get(id)?.[this.current],this.frame,step);
+    const output = this.outputTexture();
+    if (this.mode === 'canvas') {
+      if (!step && (this.presented !== output.view || this.presentationChanged())) this.present(output);
+    } else if (this.output === 'PBR Multi') {
+      const map = (id: string, linear = false) => {
+        const source = this.targets.get(id as PassId)?.[this.current];
+        return source ? (linear ? this.dataTexture(source) : source.texture) : null;
+      };
+      this.pbr.baseColorTexture = map(this.maps.base);
+      this.pbr.normalTexture = map(this.maps.normal, true);
+      this.pbr.metallicRoughnessTexture = map(this.maps.roughness, true);
+      this.pbr.roughness = 1;
+      this.pbr.emissiveTexture = map(this.maps.emissive);
+      this.pbr.emissiveFactor = this.pbr.emissiveTexture ? [1, 1, 1] : [0, 0, 0];
+    } else if (this.output === 'PBR Base') this.pbr.baseColorTexture = output.texture;
+    else if (this.output === 'PBR Normal') this.pbr.normalTexture = this.dataTexture(output);
+    else if (this.output === 'PBR Roughness') this.pbr.metallicRoughnessTexture = this.dataTexture(output);
+    else if (this.output === 'PBR Emissive') this.pbr.emissiveTexture = output.texture;
+    else if (this.output !== 'UV Grid' && this.material.texture !== output.texture)
+      this.material.texture = output.texture;
+    if (this.visible && !document.hidden)
+      this.bufferPreviews?.render(
+        (id) =>
+          this.active?.project.id === this.bufferPreviewProject ? this.targets.get(id)?.[this.current] : undefined,
+        this.frame,
+        step,
+      );
+    if (this.visible) this.graph?.render((id) => this.targets.get(id)?.[this.current], this.frame, step);
     this.onFrame?.(this.status());
   }
-  private present(output: Texture) {
-    const device = this.engine.device;
-    device.queue.writeBuffer(this.presentSize, 0, new Float32Array([this.engine.width, this.engine.height, Number(this.checker), 0]));
-    const group = device.createBindGroup({ layout: this.presenter.getBindGroupLayout(0), entries: [
-      { binding: 0, resource: output.view }, { binding: 1, resource: this.sampler }, { binding: 2, resource: { buffer: this.presentSize } }] });
-    const encoder = device.createCommandEncoder({ label: 'ShaderEditor.present' });
-    const pass = encoder.beginRenderPass({ colorAttachments: [{ view: this.engine.getOutputView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }] });
-    pass.setPipeline(this.presenter); pass.setBindGroup(0, group); pass.draw(3); pass.end(); device.queue.submit([encoder.finish()]);
+  private outputTexture() {
+    return (this.targets.get(this.viewed) ?? this.targets.get('image'))![this.current]!;
   }
-  async readImage(id:PassId='image', preserve=false) {
+  private presented: GPUTextureView | undefined;
+  private readonly presentationSize = new Float32Array(4);
+  private presentationChanged() {
+    const size = this.presentationSize;
+    return size[0] !== this.engine.width || size[1] !== this.engine.height || size[2] !== Number(this.checker);
+  }
+  private present(output: Texture, frame?: GPUCommandEncoder) {
+    const device = this.engine.device;
+    if (this.presentationChanged()) {
+      const size = this.presentationSize;
+      size[0] = this.engine.width;
+      size[1] = this.engine.height;
+      size[2] = Number(this.checker);
+      device.queue.writeBuffer(this.presentSize, 0, size);
+    }
+    const group =
+      this.presentations.get(output.view) ??
+      device.createBindGroup({
+        layout: this.presenter.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: output.view },
+          { binding: 1, resource: this.sampler },
+          { binding: 2, resource: { buffer: this.presentSize } },
+        ],
+      });
+    this.presentations.set(output.view, group);
+    const encoder = frame ?? device.createCommandEncoder({ label: 'ShaderEditor.present' });
+    const pass = encoder.beginRenderPass({
+      colorAttachments: [
+        { view: this.engine.getOutputView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] },
+      ],
+    });
+    pass.setPipeline(this.presenter);
+    pass.setBindGroup(0, group);
+    pass.draw(3);
+    pass.end();
+    if (!frame) device.queue.submit([encoder.finish()]);
+    this.presented = output.view;
+  }
+  private staging: GPUBuffer | undefined;
+  async readImage(id: PassId = 'image', preserve = false) {
     this.assertReady();
-    const output=this.targets.get(id)?.[this.current];if(!output)throw Error('尚无可读取的渲染结果。');
-    const format=id==='image'?'rgba8unorm':this.bufferFormat,bytes=format==='rgba32float'?16:format==='rgba16float'?8:4,stride=Math.ceil(output.width*bytes/256)*256,device=this.engine.device;
-    const buffer=device.createBuffer({size:stride*output.height,usage:GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ});
-    try{const encoder=device.createCommandEncoder();encoder.copyTextureToBuffer({texture:output.texture},{buffer,bytesPerRow:stride},[output.width,output.height]);device.queue.submit([encoder.finish()]);await buffer.mapAsync(GPUMapMode.READ);this.assertReady();const result=decodeReadback(new Uint8Array(buffer.getMappedRange()),stride,output.width,output.height,format,preserve);buffer.unmap();return result;}finally{buffer.destroy();}
+    const output = this.targets.get(id)?.[this.current];
+    if (!output) throw Error('尚无可读取的渲染结果。');
+    const format = id === 'image' ? 'rgba8unorm' : this.bufferFormat,
+      bytes = format === 'rgba32float' ? 16 : format === 'rgba16float' ? 8 : 4,
+      stride = Math.ceil((output.width * bytes) / 256) * 256,
+      device = this.engine.device;
+    // A mapped buffer is exclusively owned by this read until unmap. Keep one
+    // idle staging buffer for sequential exports, never share in-flight reads.
+    const size = stride * output.height;
+    const idle = this.staging;
+    this.staging = undefined;
+    if (idle && idle.size !== size) idle.destroy();
+    const buffer =
+      idle?.size === size
+        ? idle
+        : device.createBuffer({
+            size,
+            usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+          });
+    try {
+      const encoder = device.createCommandEncoder();
+      encoder.copyTextureToBuffer({ texture: output.texture }, { buffer, bytesPerRow: stride }, [
+        output.width,
+        output.height,
+      ]);
+      device.queue.submit([encoder.finish()]);
+      await buffer.mapAsync(GPUMapMode.READ);
+      this.assertReady();
+      const result = decodeReadback(
+        new Uint8Array(buffer.getMappedRange()),
+        stride,
+        output.width,
+        output.height,
+        format,
+        preserve,
+      );
+      buffer.unmap();
+      if (this.exportSize && !this.staging && this.targets.get(id)?.includes(output)) this.staging = buffer;
+      return result;
+    } finally {
+      if (this.staging !== buffer) buffer.destroy();
+    }
   }
   private clearTargets() {
     if (!this.targets.size) return;
     const encoder = this.engine.device.createCommandEncoder();
-    for (const pair of this.targets.values()) for (const target of pair) encoder.beginRenderPass({ colorAttachments: [{ view: target.view, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }] }).end();
-    this.engine.device.queue.submit([encoder.finish()]); this.current = 0;
+    for (const target of this.allocatedTargets)
+      encoder
+        .beginRenderPass({
+          colorAttachments: [{ view: target.view, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }],
+        })
+        .end();
+    this.engine.device.queue.submit([encoder.finish()]);
+    this.current = 0;
   }
-  private releaseTargets() { this.clearMaterials();if(this.output==='UV Grid'&&this.grid)this.material.texture=this.grid; this.retire([...this.targets.values()].flatMap(pair => pair.map(t => t.texture))); this.targets.clear(); }
+  private releaseTargets() {
+    this.presented = undefined;
+    this.staging?.destroy();
+    this.staging = undefined;
+    this.dropHistory();
+    this.clearMaterials();
+    if (this.output === 'UV Grid' && this.grid) this.material.texture = this.grid;
+    this.retire(this.allocatedTargets.map((t) => t.texture));
+    this.allocatedTargets.length = 0;
+    this.targets.clear();
+  }
   private retire(resources: (GPUBuffer | GPUTexture)[]) {
     if (!resources.length) return;
     void (this.gpu?.queue.onSubmittedWorkDone() ?? Promise.resolve()).catch(() => {}).then(() => resources.forEach(r => r.destroy()));
@@ -593,10 +990,10 @@ export class ShaderRuntime {
     this.canvas.tabIndex = 0;
     const releaseKeys = () => { this.keyboard.release(); this.dirty = true; };
     this.canvas.addEventListener('keydown', event => {
-      if (!this.active?.passes.some(p => p.pass.channels.some(c => c.kind === 'keyboard')) || event.ctrlKey || event.metaKey || event.altKey || event.code === 'Tab') return;
+      if (this.input.replay||!this.active?.passes.some(p => p.pass.channels.some(c => c.kind === 'keyboard')) || event.ctrlKey || event.metaKey || event.altKey || event.code === 'Tab') return;
       event.preventDefault(); if (this.keyboard.down(keyboardCode(event))) this.dirty = true;
     }, options);
-    window.addEventListener('keyup', event => { if (this.keyboard.up(keyboardCode(event))) this.dirty = true; }, options);
+    window.addEventListener('keyup', event => { if (!this.input.replay&&this.keyboard.up(keyboardCode(event))) this.dirty = true; }, options);
     this.canvas.addEventListener('blur', releaseKeys, options); window.addEventListener('blur', releaseKeys, options);
     let pointer = -1, hold: number | undefined;
     let pending: {x: number; y: number; uv: [number, number]} | undefined;
@@ -665,10 +1062,10 @@ export class ShaderRuntime {
     }, options);
     const up = (event: PointerEvent) => { if (event.pointerId === pointer) finish(event.type !== 'pointerup'); };
     this.canvas.addEventListener('pointerup', up, options); this.canvas.addEventListener('pointercancel', up, options); this.canvas.addEventListener('lostpointercapture', up, options);
-    document.addEventListener('visibilitychange', () => { this.frameRate.reset();if (document.hidden) releaseKeys(); this.syncSound(); this.syncVideos(); if (document.hidden) this.engine.stop(); else if (this.visible && !this.failed) this.engine.run(); }, options);
+    document.addEventListener('visibilitychange', () => { this.presented=undefined;this.frameRate.reset();if (document.hidden) {this.audio.stop(); releaseKeys();} this.syncSound(); this.syncVideos(); if (document.hidden) this.engine.stop(); else if (this.visible && !this.failed) this.engine.run(); }, options);
   }
   async dispose() {
-    if (this.dead) return; this.dead = true; this.gyro.configure(false); this.cameraInput.dispose(); if (this.cameraTexture) this.retire([this.cameraTexture.texture]); await this.sound.dispose(); this.invalidate(); this.engine.stop(); this.lifecycle.abort(); this.orbit?.dispose();
+    if (this.dead) return; this.dead = true; this.audio.stop();this.panorama?.destroy();this.signals?.texture.destroy();this.pipelineCache.clear(); this.gyro.configure(false); this.cameraInput.dispose(); if (this.cameraTexture) this.retire([this.cameraTexture.texture]); await this.sound.dispose(); this.invalidate(); this.engine.stop(); this.lifecycle.abort(); this.orbit?.dispose();
     if (this.errorListener) this.gpu?.removeEventListener('uncapturederror', this.errorListener);
     this.graph?.dispose();this.profiler?.dispose();this.bufferPreviews?.dispose(); this.scene?.destroy(); this.releaseTargets(); if (this.active) this.releasePrepared(this.active);
     await this.gpu?.queue.onSubmittedWorkDone().catch(() => {});

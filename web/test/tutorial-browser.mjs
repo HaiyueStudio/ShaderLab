@@ -19,8 +19,8 @@ const report=await runEditorBrowserScenario({root,route:'web/app-dist/index.html
     const r=await evaluate(`(async()=>{const d=haiyueEditor.listDocuments().documents[0];return haiyueEditor.execute({apiVersion:'1',requestId:crypto.randomUUID(),operation:${JSON.stringify(operation)},params:${JSON.stringify(params)},documentId:d.identity.id,expectedRevision:d.revision});})()`);
     assert.equal(r.status,'completed',JSON.stringify(r));return r.value;
   };
-  assert.equal(await evaluate('document.querySelectorAll("#tutorial-outline a").length'),65);
-  assert.equal(await evaluate('document.querySelectorAll("#tutorial-stages a").length'),8);
+  assert.equal(await evaluate('document.querySelectorAll("#tutorial-outline a").length'),87);
+  assert.equal(await evaluate('document.querySelectorAll("#tutorial-stages a").length'),12);
   assert.equal(await evaluate('shaderEditor.getStatus()'),null,'reading tutorials does not require a GPU');
   assert.equal(await evaluate('document.getElementById("workspace").hidden && document.getElementById("gallery").hidden'),true);
   assert.equal(await evaluate('document.getElementById("nav-tutorial").getAttribute("aria-current")'),'page');
@@ -50,12 +50,13 @@ const report=await runEditorBrowserScenario({root,route:'web/app-dist/index.html
   await evaluate('document.querySelector(".tutorial-pass-tabs button").scrollIntoView({block:"center"})');
   await click('document.querySelector(".tutorial-pass-tabs button")');
   assert.ok(await evaluate('document.querySelector(".tutorial-bindings").textContent.includes("iChannel0 → Buffer A") && document.querySelector(".tutorial-bindings").textContent.includes("iChannel3 → MSDF")'));
-  assert.ok(await evaluate('document.querySelector(".tutorial-diff-added")?.textContent.includes("fn coverage")'));
+  assert.equal(await evaluate('document.querySelector(".tutorial-diff pre").childElementCount'),0);
   await evaluate('document.querySelector(".tutorial-diff").open=true');
+  await waitFor(()=>evaluate('document.querySelector(".tutorial-diff-added")?.textContent.includes("fn coverage")'),'diff loads on first expansion');
   await shot('tutorial-feedback-code.png');
   await evaluate('location.hash="#tutorial/march"');
   await waitFor(()=>evaluate('document.getElementById("tutorial-title").textContent.includes("Sphere")'),'return to march');
-  checks.push('65 chapters, 8 stages, original references, readonly WGSL highlighting, keyword search, previous/next, deep-link reload and fallback work without GPU initialization');
+  checks.push('87 chapters, 12 stages, original references, readonly WGSL highlighting, keyword search, previous/next, deep-link reload and fallback work without GPU initialization');
   await cdp.call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});await nextPaint();
   assert.ok(await evaluate('document.documentElement.scrollWidth<=window.innerWidth+1'),'mobile page fits viewport');
   await shot('tutorial-mobile.png');await cdp.call('Emulation.clearDeviceMetricsOverride');await nextPaint();
@@ -89,8 +90,15 @@ const report=await runEditorBrowserScenario({root,route:'web/app-dist/index.html
     assert.equal(compiled.diagnostics.filter(d=>d.severity==='error').length,0);
     await call('shader.playback.set',{playing:false});await call('shader.playback.step');
     const image=await call('shader.image.read');
-    const colors=await evaluate(`(()=>{const bytes=haiyueEditor.readResource(${JSON.stringify(image.resourceId)});const colors=new Set();for(let i=0;i<bytes.length;i+=64)colors.add(bytes[i]+","+bytes[i+1]+","+bytes[i+2]);haiyueEditor.releaseResource(${JSON.stringify(image.resourceId)});return colors.size;})()`);
-    assert.ok(lab.id==='pixels' ? colors===1 : colors>8,lab.id+': appropriate GPU output ('+colors+' colors)');pixels.push({id:lab.id,colors});
+    if(lab.id==='workflow-debug'){
+      // A narrow diamond edge can span only a few distinct pixel distances. Check its actual endpoints.
+      const [inside,outside]=await evaluate(`(()=>{const b=haiyueEditor.readResource(${JSON.stringify(image.resourceId)});
+        const pixel=(x,y)=>Array.from(b.slice((y*${image.width}+x)*4,(y*${image.width}+x)*4+3));
+        return [pixel(${Math.floor(image.width/2)},${Math.floor(image.height/2)}),pixel(0,0)]})()`);
+      assert.deepEqual(inside,[43,235,196]);assert.deepEqual(outside,[10,15,38]);
+    }
+    const colors=await evaluate(`(()=>{const bytes=haiyueEditor.readResource(${JSON.stringify(image.resourceId)});const colors=new Set();for(let i=0;i<bytes.length;i+=4)colors.add(bytes[i]+","+bytes[i+1]+","+bytes[i+2]);haiyueEditor.releaseResource(${JSON.stringify(image.resourceId)});return colors.size;})()`);
+    assert.ok(lab.id==='pixels' ? colors===1 : lab.id==='workflow-debug' ? colors>=3 : colors>8,lab.id+': appropriate GPU output ('+colors+' colors)');pixels.push({id:lab.id,colors});
     if(lab.id.startsWith('volume-')) await shot(lab.id+'.png');
     await checkTutorialInput(lab.id,driver,call);
     await checkTutorialVolume(lab,driver,call);
@@ -104,7 +112,7 @@ const report=await runEditorBrowserScenario({root,route:'web/app-dist/index.html
   await nav("nav-gallery");
   await waitFor(()=>evaluate('document.querySelectorAll("#examples .card-art img").length===8'),'gallery still renders');
   assert.equal(await evaluate('document.querySelectorAll("#saved-projects .card").length'),0,'tutorials never auto-save');
-  checks.push('All 65 independent WGSL exercises compile and produce expected uniform/nonuniform real GPU output, including Buffer feedback; Gallery remains intact and no automatic saving occurs');
+  checks.push('All 87 independent WGSL exercises compile and produce expected uniform/nonuniform real GPU output, including Buffer feedback; Gallery remains intact and no automatic saving occurs');
   driver.assertNoBrowserErrors();return {status:'passed',checks,pixels};
  }});
 writeFileSync(resolve(output,'report.json'),JSON.stringify(report,null,2));console.log(JSON.stringify(report,null,2));

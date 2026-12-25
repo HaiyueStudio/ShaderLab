@@ -1,5 +1,6 @@
 import { action, select, productDialog, productElement, type ProductPorts } from './toolDialog.js';
 import { localizeText as L } from '../../shared/dist/views/i18n.js';
+import { pixelLab } from './pixelLab.js';
 import { graphPanel } from './passGraph.js';
 import { inspectPixel, passDependencies } from '../../shared/dist/domain/inspection.js';
 import type { PassId } from './model.js';
@@ -21,7 +22,7 @@ export async function inspection(p: ProductPorts) {
     graph = productElement('pre');
   image.className = 'inspection-image';
   image.width = image.height = 0;
-  const channels = select(L('颜色通道', 'Channels'), ['RGBA', 'R', 'G', 'B', 'A', 'NaN / Inf'], 'RGBA');
+  const channels = select(L('颜色通道', 'Channels'), ['RGBA', 'R', 'G', 'B', 'A', 'NaN / Inf', '< 0', '> 1'], 'RGBA');
   let serial = 0;
   const update = async () => {
     if (owner !== session()) return;
@@ -32,8 +33,14 @@ export async function inspection(p: ProductPorts) {
       channel = channels.field.selectedIndex;
     if (channel)
       for (let i = 0; i < display.length; i += 4) {
-        if (channel === 5) {
-          if (pixels.raw && ![0, 1, 2, 3].every((k) => Number.isFinite(pixels.raw![i + k])))
+        if (channel >= 5) {
+          if (
+            pixels.raw &&
+            [0, 1, 2, 3].some((k) => {
+              const x = pixels.raw![i + k]!;
+              return channel === 5 ? !Number.isFinite(x) : channel === 6 ? x < 0 : x > 1;
+            })
+          )
             display.set([255, 0, 128, 255], i);
           else {
             display[i] = display[i]! / 4;
@@ -51,6 +58,7 @@ export async function inspection(p: ProductPorts) {
     image.height = pixels.height;
     image.dataset.ready = 'true';
     image.getContext('2d')!.putImageData(new ImageData(display, pixels.width, pixels.height), 0, 0);
+    image.dispatchEvent(new Event('pixels-updated'));
     image.onclick = (event) => {
       const rect = image.getBoundingClientRect();
       info.textContent = JSON.stringify(
@@ -129,6 +137,7 @@ export async function inspection(p: ProductPorts) {
     productElement('h3', L('通道依赖', 'Channel dependencies')),
     graph,
   );
+  pixelLab(p, r, pass.field, image, view.body);
   graphPanel(p, r, view, pass.field);
   tick();
   await update();

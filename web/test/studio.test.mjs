@@ -136,9 +136,9 @@ test('export timing, feedback cost and timeline bounds use the actual frame', ()
   p.passes[0].channels[0] = { kind: 'buffer', pass: 'buffer-a' };
   const plan = exportPlan(p.passes, { ...spec, fps: 60 }, 3600, 'rgba32float');
   assert.equal(plan.replay, 216001);
-  assert.equal(plan.targetMiB, 1088);
+  assert.equal(plan.targetMiB, 672);
   assert.equal(plan.warn, true);
-  assert.equal(exportPlan(p.passes, spec, 0, 'rgba16float').targetMiB, 576);
+  assert.equal(exportPlan(p.passes, spec, 0, 'rgba16float').targetMiB, 352);
   assert.deepEqual([0, 11.2, 3600, 3600.01].map(timelineEnd), [10, 12, 3600, 3600]);
 });
 
@@ -147,7 +147,7 @@ function mockRuntime(device = {}) {
   pass.enabled = true;
   pass.channels[0] = { kind: 'buffer', pass: 'buffer-a' };
   return Object.assign(Object.create(ShaderRuntime.prototype), {
-    active: { passes: [{ pass }], videos: new Map() },
+    active: { passes: [{ pass }], videos: new Map(), gyro: true },
     engine: { device },
     playing: true,
     frame: 0,
@@ -286,4 +286,130 @@ test('motion input is zero without hardware or authorization and after stop', as
   await pending;
   fire(motion);
   assert.deepEqual(late.read(), NO_GYRO);
+});
+
+import { restorePart } from '../../shared/dist/domain/restore.js';
+import { withControl } from '../../shared/dist/domain/parameters.js';
+import { StudioInput } from '../dist/studioInput.js';
+import { KeyboardState } from '../dist/keyboardTexture.js';
+import { mergeScene } from '../dist/sceneGeometry.js';
+import { decodeHDR } from '../dist/environment.js';
+
+test('vector controls, easing and parameter metadata survive compact HYA encoding', async () => {
+  const project = createProject();
+  const params = withControl([], 'vec3', 'Tint', ['.2', '.3', '.4']);
+  params[0].keys = [
+    { time: 0, value: 0, ease: 'smooth' },
+    { time: 1, value: 1 },
+  ];
+  project.parameters = params;
+  project.passes[4].code = 'fn mainImage(p:vec2f)->vec4f{return vec4f(iParams[0].xyz,1.);}';
+  const manifest = await createEngineManifest(project, assert.fail, translateWgsl, assert.fail);
+  assert.match(manifest.passes[0].wgsl, /smoothstep/);
+  const file = createHyaAsset(project, manifest, { width: 2048, height: 2048 }, false);
+  const parsed = parseAnimation(file.bytes.buffer, createAnimationShaderParseOptions());
+  assert.deepEqual(
+    parsed.resources.map((r) => r.id),
+    ['shaderlab-controls'],
+  );
+  assert.equal(parsed.nodes[0].components[0].parameters.length, 3);
+  params.pop();
+  assert.throws(() => validateProject(project));
+});
+
+test('partial history restores only one pass or its channels, without mutating the stored version', () => {
+  const project = createProject(),
+    saved = structuredClone(project);
+  saved.passes[4].code = 'previous source';
+  saved.passes[4].channels[0] = { kind: 'builtin', texture: 'noise-small' };
+  saved.common = 'other';
+  const channels = restorePart(project, saved, 'image', 'channels');
+  assert.equal(channels.passes[4].code, project.passes[4].code);
+  assert.deepEqual(channels.passes[4].channels, saved.passes[4].channels);
+  const pass = restorePart(project, saved, 'image', 'pass');
+  assert.equal(pass.passes[4].code, 'previous source');
+  assert.equal(pass.common, project.common);
+  assert.notEqual(project.passes[4].code, saved.passes[4].code);
+  saved.parameters = withControl([], 'enum', 'Mode', ['S', 'T']);
+  assert.equal(restorePart(project, saved, 'image', 'parameters').parameters[0].control.type, 'enum');
+});
+
+test('recording snapshots pointer, gyro gain and keys and replays non-monotonic time', () => {
+  const s = new StudioInput(),
+    keys = new KeyboardState();
+  s.sim = s.recording = true;
+  s.gain = 2;
+  s.spin[1] = 1;
+  s.keys.add(65);
+  const frame = (t) => s.read(t, [], { acceleration: NO_GYRO, orientation: NO_GYRO }, keys);
+  frame(0);
+  s.keys.clear();
+  s.spin[1] = 4;
+  s.mouse[0] = 1;
+  frame(0.5);
+  s.recording = false;
+  s.replay = true;
+  assert.equal(frame(0.7).gyro[1], 8);
+  assert.deepEqual(keys.heldKeys(), []);
+  assert.equal(frame(0.25).mouse[0], 0.5);
+  assert.deepEqual(keys.heldKeys(), [65]);
+  assert.equal(s.track.length, 2);
+});
+
+test('GLB hierarchy handles reflected instances and rejects cycles, HDR validates run length', () => {
+  const read = (i) => new Float32Array(i ? [0, 0, 1, 0, 0, 1] : [0, 0, 0, 1, 0, 0, 0, 1, 0]);
+  const doc = {
+    scenes: [{ nodes: [0] }],
+    nodes: [
+      { mesh: 0, translation: [2, 0, 0], children: [1] },
+      { mesh: 0, scale: [-1, 1, 1] },
+    ],
+    meshes: [{ primitives: [{ attributes: { POSITION: 0, TEXCOORD_0: 1 } }] }],
+  };
+  const result = mergeScene(doc, read);
+  assert.deepEqual([...result.indices], [0, 1, 2, 3, 5, 4]);
+  assert.equal(result.positions[12], 1);
+  doc.nodes[1].children = [0];
+  assert.throws(() => mergeScene(doc, read));
+  const header = Buffer.from('#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 4 +X 8\n');
+  const row = [2, 2, 0, 8, 136, 4, 136, 5, 136, 6, 136, 128];
+  const image = new Uint8Array([...header, ...row, ...row, ...row, ...row]);
+  assert.deepEqual([...decodeHDR(image).pixels.slice(-4)], [4, 5, 6, 128]);
+  assert.throws(() => decodeHDR(image.slice(0, -1)));
+});
+
+import { renderPlan } from '../dist/renderPlan.js';
+
+test('a static pass is reusable only if its entire upstream branch is stable', () => {
+  const p = createProject();
+  const passes = p.passes;
+  for (const [i, pass] of passes.entries()) {
+    pass.enabled = true;
+    pass.code = 'fn mainImage(p:vec2f)->vec4f{return vec4f(1.);}';
+    if (i) pass.channels[0] = { kind: 'buffer', pass: passes[i - 1].id };
+  }
+  const plan = (common = '', animated = false) => renderPlan(passes, common, animated);
+  assert.equal(plan().reusable.size, 5);
+  assert.equal(plan('let t=iTime;').reusable.size, 0);
+  for (const dynamic of ['iTime', 'iDate', 'iMouse', 'iGyro', 'iChannelTime', 'audioFFT', 'iFrame', 'hy_uniforms']) {
+    passes[2].code = dynamic;
+    assert.deepEqual([...plan().reusable], ['buffer-a', 'buffer-b']);
+  }
+  passes[2].code = 'iParams';
+  assert.equal(plan().reusable.size, 5);
+  assert.equal(plan('', true).reusable.size, 2);
+  passes[1].channels[1] = { kind: 'buffer', pass: 'buffer-d' };
+  assert.deepEqual([...plan().history], ['buffer-d']);
+  assert.deepEqual([...plan().reusable], ['buffer-a']);
+});
+
+test('RGBA8 readback preserves alpha, skips padded rows and owns the copied pixels', () => {
+  const src = new Uint8Array(512);
+  src.set([0, 1, 255, 0, 2, 3, 4, 127]);
+  src.set([255, 77, 0, 1, 9, 8, 7, 253], 256);
+  const padded = decodeReadback(src, 256, 2, 2, 'rgba8unorm');
+  const aligned = decodeReadback(src.subarray(256), 8, 2, 1, 'rgba8unorm');
+  src.fill(99);
+  assert.deepEqual([...padded.pixels], [0, 1, 255, 0, 2, 3, 4, 127, 255, 77, 0, 1, 9, 8, 7, 253]);
+  assert.deepEqual([...aligned.pixels], [255, 77, 0, 1, 9, 8, 7, 253]);
 });

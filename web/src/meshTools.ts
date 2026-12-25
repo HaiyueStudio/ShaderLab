@@ -1,3 +1,4 @@
+import {mergeScene} from './sceneGeometry.js';
 import { Geometry3D, createSphere3D, createPlane3D } from '@haiyue/engine';
 import { createCylinder3D } from '@haiyue/engine/geometry';
 import { orientPreviewSphere } from '../../shared/dist/domain/previewGeometry.js';
@@ -74,9 +75,7 @@ export function readMesh(buffer: ArrayBuffer) {
   )
     throw Error('Missing GLB BIN chunk');
   const doc = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 20, len)));
-  const primitive = doc.meshes?.[0]?.primitives?.[0];
-  if (!primitive || (primitive.mode ?? 4) !== 4 || primitive.extensions?.KHR_draco_mesh_compression || doc.buffers[0].uri)
-    throw Error('Expected uncompressed triangles');
+  if(doc.buffers?.[0]?.uri)throw Error('External GLB buffers unsupported');
   function values(id: number, size: number) {
     const a = doc.accessors[id],
       b = doc.bufferViews[a.bufferView];
@@ -117,23 +116,7 @@ export function readMesh(buffer: ArrayBuffer) {
       return a.normalized && bytes < 4 ? v / (2 ** (8 * bytes) - 1) : v;
     });
   }
-  const attr = primitive.attributes;
-  if (attr.TEXCOORD_0 === undefined) throw Error('Missing TEXCOORD_0');
-  const positions = values(attr.POSITION, 3),
-    count = positions.length / 3,
-    uv = values(attr.TEXCOORD_0, 2);
-  const normals = attr.NORMAL === undefined ? undefined : values(attr.NORMAL, 3);
-  const indices =
-    primitive.indices === undefined
-      ? Uint32Array.from({ length: count }, (_, i) => i)
-      : new Uint32Array(values(primitive.indices, 1));
-  if (
-    uv.length !== count * 2 ||
-    (normals && normals.length !== positions.length) ||
-    indices.length % 3 ||
-    indices.some((i) => i >= count)
-  )
-    throw Error('Invalid GLB geometry');
+  const {positions,indices,normals,uv}=mergeScene(doc,values);
   let span = 0;
   for (let axis = 0; axis < 3; axis++) {
     let min = Infinity,

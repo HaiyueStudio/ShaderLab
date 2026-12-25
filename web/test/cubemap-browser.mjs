@@ -172,10 +172,11 @@ const report=await runEditorBrowserScenario({root,downloadDirectory:downloads,ro
     await compile();await checkPixels();
     await evaluate('document.getElementById("save-project").scrollIntoView({block:"center"})');
     await click('document.getElementById("save-project")');
-    await waitFor(()=>evaluate('document.getElementById("save-state").textContent.includes("已保存")'),'saved Cubemap project');
+    await waitFor(()=>evaluate('document.querySelector("#pass-tabs [aria-selected=true]")?.dataset.saveState==="saved"'),'saved Cubemap project');
     const stored=await project();
+    const origin=await evaluate('performance.timeOrigin');
     await cdp.call('Page.reload',{ignoreCache:true});
-    await waitFor(()=>evaluate('document.querySelector("#app")?.getAttribute("aria-busy")==="false" && window.shaderEditor?.getStatus()?.ready && !document.getElementById("compile").disabled'),'saved cube restored after reload');
+    await waitFor(()=>evaluate(`performance.timeOrigin!==${origin} && window.haiyueEditor && document.querySelector("#app")?.getAttribute("aria-busy")==="false" && window.shaderEditor?.getStatus()?.ready && !document.getElementById("compile").disabled`),'saved cube restored after reload');
     await call('shader.playback.set',{playing:false});await call('shader.playback.step');
     assert.deepEqual((await project()).assets,stored.assets);await checkPixels();
     checks.push('Export/import and saved-project reload preserve all six embedded images and render identical pixels');

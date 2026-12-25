@@ -1,3 +1,4 @@
+import {configureLinker} from './sourceLinker.js';
 import { icon } from './icons.js';
 import {SHADER_LANGUAGES,LANGUAGE_LABELS,type ShaderLanguage as SupportedShaderLanguage} from './model.js';
 import {createSourceConverter} from './sourceConversion.js';
@@ -49,6 +50,7 @@ import { translateWgsl } from './wgsl.js';
 import { externalCommon, glslCommon } from './sourceCommon.js';
 import { exportShadertoy, exportShadertoyPass } from './shadertoyExport.js';
 
+configureLinker(new URL('./sourceWorker.js',import.meta.url));
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const disposeUI = initializeUI();
 const notifications = document.createElement('hy-notification') as HYNotification;
@@ -76,7 +78,7 @@ const disposeSettings=initializeSettings(enabled=>workspace.runtime?.setMSAA(ena
 const localeOff=onLocaleChange(()=>{controlSignature='';sharedHostState=undefined;sync();renderDiagnostics();renderGallery();renderPublishedExamples();
   document.querySelectorAll<ShaderGalleryCard>('shader-gallery-card').forEach(card=>card.localize());channelPicker.localize();$('back-gallery').setAttribute('aria-label',t('返回 Gallery'));$<HYSelect>('preview-mode').options=shaderPreviewModes.map(option=>({...option,label:t(option.label)}));});
 const uploadCube = createCubeUploader(workspace, async(pass,index)=>{const session=app.state.session;await compile();if(sharedUI&&session===app.state.session)channelPicker.open(pass,index);});
-const tutorial = new TutorialPage(id => { setRoute('tutorial/' + id); $('tutorial-title').focus({ preventScroll: true }); $('tutorial-title').scrollIntoView({ block: 'start' }); }, project => { void run(() => open(project, true)); },id=>setRoute('practice/'+id));
+const tutorial = new TutorialPage(id => { setRoute('tutorial/' + id); $('tutorial-title').focus({ preventScroll: true }); }, project => { void run(() => open(project, true)); },id=>setRoute('practice/'+id));
 const practice=new PracticePage(id=>setRoute(id?'practice/'+id:'practice'),project=>{void run(async()=>{await open(project);await save();});},id=>setRoute('tutorial/'+id));
 const thumbnails = new Map<string, string>();
 const galleryPreview = createGalleryPreview();
@@ -165,15 +167,22 @@ function download(bytes: BlobPart, name: string, type: string) {
   const url = URL.createObjectURL(new Blob([bytes], { type })), a = document.createElement('a'); a.href = url; a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 let readOnlyPayload='';const viewerSplits=new Map<HTMLElement,Record<string,string|null>>();
-function clearReadOnly(){readOnlyPayload='';document.body.classList.remove('readonly-player');document.getElementById('viewer-copy')?.remove();const field=document.querySelector('[data-hy-key="/shader-project/name/field"]') as HTMLElement&{readOnly:boolean};if(field)field.readOnly=false;for(const[split,attributes]of viewerSplits)for(const[key,value]of Object.entries(attributes)){if(value===null)split.removeAttribute(key);else split.setAttribute(key,value);}viewerSplits.clear();}
+function clearReadOnly(){document.getElementById('viewer-motion')?.remove();readOnlyPayload='';document.body.classList.remove('readonly-player');document.getElementById('viewer-copy')?.remove();const field=document.querySelector('[data-hy-key="/shader-project/name/field"]') as HTMLElement&{readOnly:boolean};if(field)field.readOnly=false;for(const[split,attributes]of viewerSplits)for(const[key,value]of Object.entries(attributes)){if(value===null)split.removeAttribute(key);else split.setAttribute(key,value);}viewerSplits.clear();}
 function playerLayout(){for(const id of ['workspace-split','preview-split']){const split=$(id);viewerSplits.set(split,Object.fromEntries(['ratio','min-second','bar-size'].map(key=>[key,split.getAttribute(key)])));split.setAttribute('min-second','0');split.setAttribute('bar-size','0');split.setAttribute('ratio','1');}const field=document.querySelector('[data-hy-key="/shader-project/name/field"]') as HTMLElement&{readOnly:boolean};if(field)field.readOnly=true;}
 const library=installLibraryFilters(()=>{savedGalleryState=undefined;renderGallery();});
 const creationTools=installCreationTools({app,library:store.creations,selection:()=>{const r=editor.view.state.selection.main;return editor.view.state.sliceDoc(r.from,r.to);},runtime:()=>workspace.runtime,compile,flush:()=>sharedUI?.controller.flushEdits(),changed:()=>{queueDraft();sync();},download,open:project=>open(project)});
 const productTools=installProductTools({app,runtime:()=>workspace.runtime,compile,flush:()=>sharedUI?.controller.flushEdits(),changed:()=>{queueDraft();sync();},download,open:project=>open(project),find:()=>editor.find?.('find'),selectPass,creations:()=>creationTools.show(),engineExport:()=>creationTools.engineExport()});
-async function showReadOnly(payload:string){const project=decodeShare(payload);clearReadOnly();await open(project);readOnlyPayload=payload;document.body.classList.add('readonly-player');playerLayout();setRoute('editor');history.replaceState(null,'','#view/'+payload);const previous=document.getElementById('viewer-copy');previous?.remove();const copy=button('复制并创作',async()=>{clearReadOnly();await open(project,true);app.markModified();});copy.id='viewer-copy';document.querySelector('.project-bar')!.append(copy);}
+async function showReadOnly(payload:string){const project=decodeShare(payload);clearReadOnly();await open(project);readOnlyPayload=payload;document.body.classList.add('readonly-player');playerLayout();setRoute('editor');history.replaceState(null,'','#view/'+payload);const previous=document.getElementById('viewer-copy');previous?.remove();const copy=button('复制并创作',async()=>{clearReadOnly();await open(project,true);app.markModified();});copy.id='viewer-copy';document.querySelector('.project-bar')!.append(copy);
+ const gyro=workspace.runtime?.gyro;
+ if(gyro?.needsPermission&&workspace.runtime?.usesMotion){
+   const allow=button('启用运动感应',async()=>{if(await gyro.requestPermission())allow.remove();else allow.textContent='未授权 · 重试';});
+   allow.id='viewer-motion';document.querySelector('.project-bar')!.append(allow);
+ }
+}
 function basename() { return workspace.document.state.name.replace(/[<>:"/\\|?*\x00-\x1f]/g, '-').trim() || 'shader'; }
 function exportProject() { download(JSON.stringify(workspace.document.serialize(), null, 2), `${basename()}.hyshader`, 'application/json'); }
 function setRoute(next: string) {
+  if(route==='tutorial')tutorial.hide();
   if(readOnlyPayload&&next!=='editor')clearReadOnly();
   if (next === 'editor' && route !== 'editor') {
     editorReturnRoute = route === 'tutorial' ? 'tutorial/' + tutorial.currentId : route === 'practice' ? 'practice/'+practice.currentId : 'gallery';
@@ -196,7 +205,7 @@ function setRoute(next: string) {
   if (route === 'tutorial') { tutorial.show(next.split('/')[1] ?? tutorial.currentId); next = 'tutorial/' + tutorial.currentId; }
   if(route==='practice'){practice.show(next.split('/')[1]??'');next='practice'+(practice.currentId?'/'+practice.currentId:'');}
   workspace.runtime?.setVisible(route === 'editor'); history.replaceState(null, '',readOnlyPayload&&next==='editor'?'#view/'+readOnlyPayload:`#${next}`);
-  window.scrollTo(0, 0);
+  window.scrollTo(0, route==='tutorial' ? tutorial.scrollPosition : 0);
   if (next === 'gallery') { renderGallery(); void generateExampleThumbnails(); if (!publishedExamplesStarted) void refreshPublishedExamples(); }
 }
 async function ensureRuntime() {
@@ -206,15 +215,25 @@ async function ensureRuntime() {
     try { await runtime.initialize();runtime.setMSAA(preferences().msaa); }
     catch (error) { runtime.onError?.(`无法启动 WebGPU：${error instanceof Error ? error.message : String(error)}。仍可编辑、导入和保存代码。请使用支持 WebGPU 的浏览器或检查硬件加速。`); throw error; }
     workspace.runtime = runtime; runtime.onSoundError = message => notice(message, true); runtime.onCameraError = message => notice(message, true); runtime.onSoundProgress = fraction => { $('compile-state').textContent = t('正在合成音频… {percent}%',{percent:Math.round(fraction*100)}); }; updateBufferPreviews();
+    let nextTimeUpdate = 0;
+    const label = (id:string, text:string) => {
+      const element=$(id);
+      if (element.textContent!==text) element.textContent=text;
+    };
     runtime.onFrame = state => {
       const fpsText = state.playing && !state.fps ? '— FPS' : `${Math.round(state.fps)} FPS`;
-      if ($('fps-label').textContent !== fpsText) $('fps-label').textContent = fpsText;
-      $('time-label').textContent = `${state.time.toFixed(2)} s`;
-      $('resolution-label').textContent = `${state.width} × ${state.height}`;
-      if (!sharedUI) { const glyph = $('play-pause').querySelector('hy-icon')!; const name = state.playing ? 'pause' : 'play'; if (glyph.getAttribute('name') !== name) glyph.setAttribute('name', name); $('play-pause').setAttribute('aria-label', t(state.playing ? '暂停' : '播放')); }
-      $('gpu-overlay').hidden = true;
-      $('sound-toggle').textContent = t(state.sound.audible ? '静音' : '开启声音');
-      $('sound-toggle').setAttribute('aria-pressed', String(state.sound.audible));
+      label('fps-label', fpsText);
+      const now=performance.now();
+      if (!state.playing || state.frame<=1 || now>=nextTimeUpdate) {
+        label('time-label', state.time.toFixed(2)+' s');
+        nextTimeUpdate=now+50;
+      }
+      label('resolution-label', state.width+' × '+state.height);
+      if (!sharedUI) { const glyph = $('play-pause').querySelector('hy-icon')!; const name = state.playing ? 'pause' : 'play'; if (glyph.getAttribute('name') !== name) glyph.setAttribute('name', name); const title=t(state.playing ? '暂停' : '播放');if($('play-pause').ariaLabel!==title)$('play-pause').ariaLabel=title; }
+      if (!$('gpu-overlay').hidden) $('gpu-overlay').hidden = true;
+      label('sound-toggle',t(state.sound.audible ? '静音' : '开启声音'));
+      const pressed=String(state.sound.audible);
+      if ($('sound-toggle').getAttribute('aria-pressed')!==pressed) $('sound-toggle').setAttribute('aria-pressed',pressed);
     };
     runtime.setVisible(route === 'editor'); return runtime;
   })();
@@ -638,7 +657,7 @@ async function start() {
   hero.id = 'hero-example';
   $('gallery-hero').append(hero);
   bind('nav-practice',()=>setRoute('practice'));
-  bind('nav-tutorial', () => setRoute('tutorial/' + tutorial.currentId));
+  bind('nav-tutorial', () => setRoute('tutorial'));
   window.addEventListener('hashchange', () => { void run(async () => {
     const hash = location.hash.slice(1);
     if(hash.startsWith('view/')){await showReadOnly(hash.slice(5));return;}
@@ -652,7 +671,6 @@ async function start() {
     setRoute(editorReturnRoute);
     if (route === 'tutorial') {
       $('tutorial-title').focus({ preventScroll: true });
-      $('tutorial-title').scrollIntoView({ block: 'start' });
     }
   });
   bind('retry-example-previews', generateExampleThumbnails);

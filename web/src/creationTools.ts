@@ -13,6 +13,7 @@ import {translateHlsl} from './hlsl.js';
 import {translateWgsl} from './wgsl.js';
 import {builtinTexture} from '../../shared/dist/domain/builtinTextures.js';
 import {DEFAULT_HYA_EXPORT,hyaExportOptions} from '../../shared/dist/domain/hyaExport.js';
+import {FrameArchive} from '../../shared/dist/domain/sharing.js';
 const L=localizeText;
 export interface CreationPorts extends ProductPorts{library:CreationLibrary;selection():string}
 const kindName=(kind:CreationKind)=>L({function:'函数',template:'效果模板',preset:'参数预设'}[kind],{function:'Functions',template:'Effect templates',preset:'Parameter presets'}[kind]);
@@ -55,7 +56,7 @@ export function installCreationTools(p:CreationPorts){
    const label = el('label', '', 'product-field'), input = el('input');
    label.append(el('span',t(['画面宽度','画面高度','播放时长（秒）'][index]!)));
    input.type = 'number'; input.id = 'hya-export-' + key; input.value = String(DEFAULT_HYA_EXPORT[key]);
-   input.min = '1'; input.max = key === 'duration' ? '3600' : '2048'; input.step = '1';
+   input.min = '1'; input.max = key === 'duration' ? '3600' : '2048'; input.step = key==='duration'?'0.001':'1';
    label.htmlFor = input.id; label.append(input); settings.append(label); return input;
   });
   const loop = el('input'); loop.type = 'checkbox'; loop.id = 'hya-export-loop'; loop.checked = true;
@@ -83,14 +84,28 @@ export function installCreationTools(p:CreationPorts){
   preset.onchange=()=>{if(preset.selectedIndex){const [w,h]=preset.value.split('×');inputs[0]!.value=w!;inputs[1]!.value=h!;ratio=Number(w)/Number(h);}};
   inputs.slice(0,2).forEach((field,i)=>field.oninput=()=>{preset.selectedIndex=0;if(lock.checked&&field.valueAsNumber>0)inputs[1-i]!.value=String(Math.max(1,Math.round(field.valueAsNumber*(i?ratio:1/ratio))));});
   let player:AbortController|undefined;
-  const stop=()=>{player?.abort();canvas.hidden=true;};
+  const cover=el('canvas'), saveCover=el('button',L('下载首帧 PNG','Download cover PNG'),'secondary'),
+   batch=el('button',L('批量导出 ZIP','Export sizes as ZIP'),'secondary'), sizes=input(L('批量尺寸（最多 8 个）','Batch sizes (up to 8)'),'512x512, 1024x1024, 2048x2048'),
+   comparison=el('p','','muted'), budget=el('p','','muted');
+  saveCover.disabled=true;
+  saveCover.onclick=()=>cover.toBlob(blob=>{if(blob&&view.root.isConnected)p.download(blob,'HYA-cover.png','image/png');});
+  batch.onclick=()=>generate(false,true);
+  const stop=()=>{player?.abort();canvas.hidden=true;saveCover.disabled=true;comparison.textContent='';};
   const project=p.app.state.project;
   const sourceBytes=project.passes.filter(v=>v.enabled).reduce((n,v)=>n+v.code.length+project.common.length,0);
   const used=new Set(project.passes.filter(v=>v.enabled).flatMap(v=>v.channels.map(c=>'assetId' in c?c.assetId:'')));
   const textures=project.assets.filter(a=>used.has(a.id)).reduce((sum,a)=>sum+('faces' in a?Object.values(a.faces):[a.dataUrl]).reduce((n,uri)=>n+uri.length*.75,0),0);
+  const visual=project.passes.filter(v=>v.enabled);
+  const code=[sourceOf(project,'common'),...visual.map(v=>sourceOf(project,v.id))].join('\n').replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g,'');
+  const notes=[];
+  if(/\biGyro\b/.test(code))notes.push(L('陀螺仪需要播放器传入 readGyro，未提供时为零。','Gyroscope needs player readGyro, otherwise zero.'));
+  if(/\b(iAudio\w*|audioFFT|audioWave|iOrientation|iAccelerometer)\b/.test(code))notes.push(L('音频、加速度与姿态仅限工作台，导出值为零。','Audio, acceleration and orientation are studio only and export as zero.'));
+  if(hya)settings.append(budget,...notes.map(n=>el('p',n,'muted')));
   let projectBytes:number|undefined;
   const estimate=()=>{
     stop();
+    const mib=2*Number(inputs[0]!.value)*Number(inputs[1]!.value)*(4+visual.filter(v=>v.id!=='image').length*8)/1048576;
+    budget.textContent=visual.length+' Pass · '+L('双缓冲约 ','Render targets ≈ ')+mib.toFixed(1)+' MiB · '+L('源码循环处数 ','Loop sites ')+(code.match(/\b(for|while|loop)\b/g)?.length??0)+' · '+L('纹理调用处数 ','Texture call sites ')+(code.match(/\btexture\w*\s*\(/g)?.length??0);
     const bytes=sourceBytes+textures+(include.checked?(projectBytes??=new TextEncoder().encode(JSON.stringify(project)).length):0);
     stats.textContent=L('引用纹理约 ','Textures ≈ ')+(textures/1024).toFixed(1)+' KiB · '+L('文件预估 ','File ≈ ')+(bytes/1024).toFixed(1)+' KiB · '+L('预览后显示准确大小','Preview for exact file size');
   };
@@ -99,7 +114,7 @@ export function installCreationTools(p:CreationPorts){
   const interval=p.runtime()?.loop;
   if(hya&&interval){
     const use=el('button',L('使用时间轴区间','Use timeline range'),'secondary');
-    use.onclick=()=>{if(exporting)return;offset.field.value=String(interval.start);inputs[2]!.value=String(interval.end-interval.start);unlimited.checked=false;loop.checked=true;syncPlayback();estimate();};
+    use.onclick=()=>{if(exporting)return;if(interval.end-interval.start<1){view.error.textContent=L('HYA 有限循环至少需要 1 秒，请延长选区。','HYA loops require at least one second.');return;}offset.field.value=String(interval.start);inputs[2]!.value=String(interval.end-interval.start);unlimited.checked=false;loop.checked=true;syncPlayback();estimate();};
     settings.append(use);
   }
   settings.append(checkbox(include,L('附带完整工程（含未使用的素材及源码）','Include project, unused assets and sources')),stats);
@@ -127,7 +142,7 @@ export function installCreationTools(p:CreationPorts){
   select.onchange = update;
   button.onclick = () => generate(false);
   preview.onclick = () => generate(true);
-  async function generate(play:boolean) {
+  async function generate(play:boolean,multiple=false) {
    if (exporting || button.disabled) return;
    p.flush();
    update();
@@ -135,15 +150,15 @@ export function installCreationTools(p:CreationPorts){
    const target = currentTarget();
    const startTime=offset.field.valueAsNumber;
    stop();offset.field.disabled=preview.disabled=include.disabled=lock.disabled=preset.disabled=select.disabled=button.disabled=true;
-   exporting = true; for (const input of [...inputs, loop, unlimited]) input.disabled = true;
+   exporting = true;batch.disabled=sizes.field.disabled=true; for (const input of [...inputs, loop, unlimited]) input.disabled = true;
    view.error.textContent = t('正在编译并打包…');
    try {
     const {snapshot,matches:current}=p.app.renderingSnapshot();
     const matches=()=>current()&&view.root.isConnected;
     const options = hya ? hyaExportOptions({width:Number(inputs[0]!.value),height:Number(inputs[1]!.value),duration:Number(inputs[2]!.value),loop:loop.checked,unlimited:unlimited.checked}) : undefined;
-    await p.compile();
+    if(!hya && p.app.state.compile.acceptedRevision!==p.app.state.revision)await p.compile();
     if (!matches()) throw Error(t('作品已修改，已取消导出'));
-    if (p.app.state.compile.status !== 'ready') throw Error(t('请先修复编译错误'));
+    if (!hya && p.app.state.compile.status !== 'ready') throw Error(t('请先修复编译错误'));
     const builtin = async (id:string) => {
      const response = await fetch(builtinTexture(id).url);
      if (!response.ok) throw Error('Missing built-in texture: ' + id);
@@ -160,10 +175,34 @@ export function installCreationTools(p:CreationPorts){
      if (!matches()) throw Error(t('作品已修改，已取消导出'));
      const {createHyaAsset} = await import('./hyaPackage.js');
      if (!matches()) throw Error(t('作品已修改，已取消导出'));
+     if(multiple){
+      const list=sizes.field.value.trim().split(/[,，;\n]+/).map(item=>{
+        const m=/^\s*(\d+)\s*[x×X]\s*(\d+)\s*$/.exec(item);
+        if(!m)throw Error(L('尺寸格式示例 512x512, 1024x1024','Use 512x512, 1024x1024'));
+        return hyaExportOptions({...options,width:Number(m[1]),height:Number(m[2])});
+      });
+      if(list.length>8||new Set(list.map(v=>v.width+'x'+v.height)).size!==list.length)throw Error(L('请填写 1–8 个不同的尺寸','Enter 1–8 distinct sizes'));
+      const archive=new FrameArchive();let total=0;
+      for(const size of list){
+        if(!matches())return;
+        const item=createHyaAsset(snapshot,manifest,size,include.checked);
+        total+=item.bytes.byteLength;
+        if(total>128*1024*1024)throw Error(L('总大小超过 128 MiB，请减少尺寸数量','Batch exceeds 128 MiB. Use fewer sizes.'));
+        archive.add(size.width+'x'+size.height+'-'+item.filename,item.bytes);
+        await new Promise(resolve=>setTimeout(resolve,0));
+      }
+      if(matches()){p.download(archive.finish(),'ShaderLab-HYA.zip','application/zip');view.error.textContent=L('已导出 ','Exported ')+list.length+' HYA';}
+      return;
+     }
      const asset = createHyaAsset(snapshot, manifest, options, include.checked);
      stats.textContent='HYA · '+(asset.bytes.byteLength/1024).toFixed(1)+' KiB';
      try{localStorage.setItem(key,JSON.stringify({...options,startTime,lock:lock.checked,include:include.checked}));}catch{}
-     if(play){const {previewHya}=await import('./hyaPreview.js');if(!matches())return;player=new AbortController();canvas.hidden=false;await previewHya(canvas,p.runtime()!.engine.device,asset.bytes,player.signal);view.error.textContent='';return;}
+     if(play){const {previewHya}=await import('./hyaPreview.js');if(!matches())return;player=new AbortController();canvas.hidden=false;const signal=player.signal;
+      comparison.textContent=options?.loop?L('首轮播放结束后计算首尾帧差异…','Checking loop at end of first playback…'):'';
+      const runtime=p.runtime()!;
+      await previewHya(canvas,runtime.engine.device,asset.bytes,signal,()=>runtime.input.motion(runtime.gyro),cover,
+        value=>comparison.textContent=L('首尾帧平均 RGBA 差异 ','Mean RGBA loop difference ')+value.toFixed(2)+'% (64×64)');
+      if(!signal.aborted)saveCover.disabled=false;view.error.textContent='';return;}
      if (!matches()) throw Error(t('作品已修改，已取消导出'));
      p.download(asset.bytes, asset.filename, asset.mimeType);
      view.error.dataset.state = 'success';
@@ -180,7 +219,7 @@ export function installCreationTools(p:CreationPorts){
     view.error.textContent = t(String(error instanceof Error ? error.message : error));
    } finally {
     offset.field.disabled=preview.disabled=include.disabled=lock.disabled=preset.disabled=select.disabled=false;
-    exporting = false; for (const input of [...inputs, loop, unlimited]) input.disabled = false;
+    batch.disabled=sizes.field.disabled=exporting = false; for (const input of [...inputs, loop, unlimited]) input.disabled = false;
     syncPlayback();
     preview.disabled=button.disabled = engineExportMessages(p.app.state.project, target).length > 0;
    }
@@ -188,7 +227,7 @@ export function installCreationTools(p:CreationPorts){
   const field = el('label', t('目标引擎'));
   field.htmlFor = select.id;
   field.hidden = select.hidden = hya;
-  if(hya)view.body.append(description,settings,preview,canvas,button);
+  if(hya)view.body.append(description,settings,preview,canvas,button,comparison,saveCover,sizes.row,batch);
   else view.body.append(field,select,description,button);
   update();
   syncPlayback();

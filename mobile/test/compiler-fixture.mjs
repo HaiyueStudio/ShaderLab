@@ -9,8 +9,10 @@ await build({
     resolveDir:resolve(import.meta.dirname,'../../web/src'),
     contents:`
       export {examples} from './examples.ts';
-      export {TUTORIAL_CHAPTERS} from './tutorialContent.ts';
-      export {tutorialProject} from './tutorialLabs.ts';
+      export {TUTORIAL_CHAPTERS} from '../../shared/dist/domain/tutorials/tutorialContent.js';
+      import {makeTutorialProject} from '../../shared/dist/domain/tutorials/tutorialLabs.js';
+      import {createProject} from '../../mobile/src/project.ts';
+      export const tutorialProject=id=>makeTutorialProject(id,createProject);
       export {refreshProjectGlsl} from './glslProject.ts';
       export {createSourceConverter} from './sourceConversion.ts';
       export {translateGlsl} from './glsl.ts';

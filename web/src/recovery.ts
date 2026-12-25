@@ -1,3 +1,4 @@
+import {restorePart} from '../../shared/dist/domain/restore.js';
 import {LANGUAGE_LABELS} from './model.js';
 import type {GalleryStore} from './storage.js';
 import type {ShaderApplication,LanguageConversion} from '../../shared/dist/application/application.js';
@@ -79,11 +80,23 @@ export function createRecoveryUI(ports:Ports){
         const before=[...project.passes,project.sound].find(v=>v.id===pass.id)!;
         if(pass.enabled!==before.enabled||JSON.stringify(pass.channels)!==JSON.stringify(before.channels))diff.push(PASS_LABELS[pass.id]+' · '+L('通道 / 启用','Channels / enabled'));
       }
-      details.textContent=L('恢复将覆盖整个工程。● 标记代码变更。','Restore replaces the whole project. ● marks changed code. ')+diff.join(', ');
+      details.textContent=L('整版恢复会覆盖工程，也可单独恢复。● 标记代码变更。','Restore replaces the whole project. ● marks changed code. ')+diff.join(', ');
       preview.append(details,list,host);
       list.value=app.state.activePass;
       const render=()=>{destroy();host.replaceChildren();const pass=list.value as CodeId;destroy=comparison(host,sourceOf(current,pass),sourceOf(project,pass),languageOf(current,pass),languageOf(project,pass));};
       list.onchange=render;render();
+      for(const [scope,title] of [['pass',L('仅恢复此页','Restore pass')],['parameters',L('仅恢复参数与预设','Restore parameters')],['channels',L('仅恢复此页通道','Restore channels')]] as const){
+        preview.append(button(title,async()=>{
+          ports.flush();
+          if(owner.session!==app.state.session||selected!==selection)throw Error('Project changed');
+          const id=list.value as CodeId;
+          if(id==='common'&&scope==='channels')throw Error('Common 没有纹理通道');
+          const revision=app.state.revision, before=app.snapshot(),next=restorePart(before,project,id,scope);
+          await store.checkpoint(before,'before-restore',app.state.activePass);
+          if(owner.session!==app.state.session||revision!==app.state.revision||selected!==selection)throw Error('Project changed');
+          app.restoreSnapshot(next); await app.saveDraft(); ports.changed(); view.root.close();
+        }));
+      }
       preview.append(button('恢复此版本',async()=>{if(owner.session!==app.state.session)throw Error(t('作品已切换，请重新打开版本历史。'));ports.flush();const revision=app.state.revision;await store.checkpoint(app.snapshot(),'before-restore',app.state.activePass);if(owner.session!==app.state.session||revision!==app.state.revision)throw Error(t('作品已修改，请重新选择历史版本。'));project.updatedAt=new Date().toISOString();app.restoreSnapshot(project);if(!codeTabs(project).includes(app.state.activePass))app.dispatch({type:'pass.select',pass:'image'});await app.saveDraft();ports.changed();view.root.close();}));
     });choice.dataset.version=entry.id;list.append(choice);}
   }

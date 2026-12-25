@@ -519,5 +519,213 @@ export const tutorialMessages:Record<string,readonly [string,string]> = {
   "用可验证的步骤完成一件可分享的效果。": [
     "Complete a shareable effect using verifiable steps.",
     "確認できる手順で共有できるエフェクトを完成させます。"
+  ],
+  "参数与动画": [
+    "Parameters and animation",
+    "パラメーターとアニメーション"
+  ],
+  "从参数槽位出发，用关键帧控制运动节奏。": [
+    "Animate parameter slots with keyframes and easing.",
+    "スロットとキーフレームで動きを調整します。"
+  ],
+  "传感器与声音": [
+    "Sensors and sound",
+    "センサーと音"
+  ],
+  "让设备运动与声音驱动画面。": [
+    "Drive visuals with motion and sound.",
+    "端末の動きや音に反応する映像を作ります。"
+  ],
+  "3D 材质": [
+    "3D materials",
+    "3D マテリアル"
+  ],
+  "从 UV 到多通道材质，检查模型与环境光。": [
+    "Inspect UVs, material maps, models and lighting.",
+    "UV、マテリアル、モデル、環境光を確認します。"
+  ],
+  "工程实践": [
+    "Production workflows",
+    "制作ワークフロー"
+  ],
+  "拆分渲染流程，测量开销并交付实时素材。": [
+    "Split passes, measure cost and deliver real-time assets.",
+    "パスを分けて負荷を計測し、素材を書き出します。"
+  ],
+  "用 iParams 控制半径": [
+    "Controlling radius with iParams",
+    "iParams で半径を操作"
+  ],
+  "把一个数值控件接到圆的边界上。": [
+    "Connect a slider to a circle boundary.",
+    "スライダーで円の境界を操作します。"
+  ],
+  "颜色参数与插值": [
+    "Color controls and interpolation",
+    "色と補間"
+  ],
+  "用两个取色器给同一条渐变换色。": [
+    "Recolor a gradient with two color controls.",
+    "二つの色でグラデーションを作ります。"
+  ],
+  "向量控件与二维位置": [
+    "Vector controls and 2D position",
+    "ベクトルと二次元位置"
+  ],
+  "用一个 vec2 同时移动两个坐标。": [
+    "Position a marker with one vec2 control.",
+    "vec2 でマーカーを移動します。"
+  ],
+  "用注释生成参数": [
+    "Declaring controls in comments",
+    "コメントから操作項目を作成"
+  ],
+  "让源码携带控件名称、范围和初始值。": [
+    "Declare names, ranges and defaults in source.",
+    "名前、範囲、初期値をコードで定義します。"
+  ],
+  "关键帧与时间轴": [
+    "Keyframes on the timeline",
+    "キーフレームとタイムライン"
+  ],
+  "用三个时间点定义往返运动。": [
+    "Animate a round trip with three keys.",
+    "三つのキーで往復運動を設定します。"
+  ],
+  "缓动与速度曲线": [
+    "Easing and velocity",
+    "イージングと速度曲線"
+  ],
+  "对比匀速和平滑过渡的位移。": [
+    "Compare linear and smooth motion.",
+    "等速と滑らかな動きを比較します。"
+  ],
+  "陀螺仪与角速度": [
+    "Gyroscope and angular velocity",
+    "ジャイロと角速度"
+  ],
+  "把绕轴旋转的速度映射到指针偏转。": [
+    "Map rotation rate to a needle.",
+    "回転速度を針の振れに変換します。"
+  ],
+  "加速度与位移映射": [
+    "Mapping acceleration to offset",
+    "加速度と変位"
+  ],
+  "让光点响应设备的线性加速度。": [
+    "Move a light with linear acceleration.",
+    "直線加速度に光を反応させます。"
+  ],
+  "设备姿态与地平线": [
+    "Device orientation and horizon",
+    "端末の姿勢と水平線"
+  ],
+  "用倾斜角旋转一条地平线。": [
+    "Tilt a horizon using orientation angles.",
+    "傾きで水平線を回転させます。"
+  ],
+  "FFT 与频谱柱": [
+    "FFT spectrum bars",
+    "FFT とスペクトル"
+  ],
+  "从频谱纹理读取不同频段的强度。": [
+    "Read levels across the frequency spectrum.",
+    "周波数ごとの強度を取得します。"
+  ],
+  "频段驱动的光环": [
+    "Audio-reactive rings",
+    "音域に反応するリング"
+  ],
+  "用三个频段分别控制形状、亮度和波纹。": [
+    "Map three bands to shape, light and ripples.",
+    "三つの音域で形や明るさ、波紋を制御します。"
+  ],
+  "UV 接缝与贴图方向": [
+    "UV seams and texture orientation",
+    "UV の継ぎ目と向き"
+  ],
+  "用坐标色和方格检查模型贴图。": [
+    "Check a model with UV colors and a grid.",
+    "UV の色と格子でモデルを確認します。"
+  ],
+  "切线空间法线贴图": [
+    "Tangent-space normal maps",
+    "接空間の法線マップ"
+  ],
+  "把有正负的法线编码成 RGB 纹理。": [
+    "Encode signed normals into an RGB texture.",
+    "法線を RGB テクスチャに変換します。"
+  ],
+  "粗糙度与高光": [
+    "Roughness and highlights",
+    "粗さとハイライト"
+  ],
+  "将粗糙度写入材质读取的绿色通道。": [
+    "Write roughness into the green channel.",
+    "粗さを緑チャンネルに書き込みます。"
+  ],
+  "自发光遮罩": [
+    "Emissive masks",
+    "発光マスク"
+  ],
+  "为模型生成独立的发光纹理。": [
+    "Create a separate emissive map.",
+    "独立した発光テクスチャを作成します。"
+  ],
+  "HDR 环境与曝光": [
+    "HDR lighting and exposure",
+    "HDR 環境と露出"
+  ],
+  "理解高亮值压缩和环境光的区别。": [
+    "Separate exposure mapping from environment lighting.",
+    "露出補正と環境光の違いを理解します。"
+  ],
+  "GLB 模型验收": [
+    "Checking a GLB model",
+    "GLB モデルの確認"
+  ],
+  "用检查纹理定位模型接缝和拉伸。": [
+    "Find stretched UVs and seams on a model.",
+    "モデルの UV の伸びや継ぎ目を確認します。"
+  ],
+  "多 Pass 与中间纹理": [
+    "Multiple passes and intermediate textures",
+    "複数パスと中間テクスチャ"
+  ],
+  "在 Buffer A 生成高度，交给 Image 着色。": [
+    "Generate height in Buffer A and shade it in Image.",
+    "Buffer A の高さを Image で着色します。"
+  ],
+  "测量每帧开销": [
+    "Profiling frame cost",
+    "フレーム負荷の計測"
+  ],
+  "固定输入并比较两种循环规模的耗时。": [
+    "Compare two loop budgets under fixed conditions.",
+    "同じ条件でループの処理時間を比較します。"
+  ],
+  "表达式与像素调试": [
+    "Expression and pixel debugging",
+    "式とピクセルのデバッグ"
+  ],
+  "通过中间量定位边界和颜色截断。": [
+    "Inspect intermediate values and clipping.",
+    "中間値と色のクリップを調べます。"
+  ],
+  "无缝循环与相位": [
+    "Seamless loops and phase",
+    "シームレスループと位相"
+  ],
+  "让运动在指定秒数后回到起点。": [
+    "Close a motion path at a chosen time.",
+    "指定した秒数で動きを一周させます。"
+  ],
+  "导出实时 HYA 素材": [
+    "Exporting a live HYA asset",
+    "リアルタイム HYA 素材の書き出し"
+  ],
+  "检查透明背景、循环和播放器参数。": [
+    "Verify alpha, looping and player parameters.",
+    "透明度、ループ、再生パラメーターを確認します。"
   ]
 };

@@ -1,5 +1,5 @@
 import {ApplicationSettings,Color,GridLayout,Label,ScrollView,StackLayout,TextField,Utils,type Page,type View} from '@nativescript/core';
-import {TUTORIAL_CHAPTERS,TUTORIAL_STAGES,TUTORIAL_REFERENCES,type TutorialChapter} from '../../web/src/tutorialContent.js';
+import {TUTORIAL_CHAPTERS,TUTORIAL_STAGES,TUTORIAL_REFERENCES,searchTutorials,type TutorialChapter} from '../../shared/dist/domain/tutorials/tutorialContent.js';
 import {LEARNING_STORAGE,parseLearning} from '../../shared/dist/domain/learning.js';
 import {getLocale,localizeText,messageSource,t} from '../../shared/dist/views/i18n.js';
 import {shaderAppearance} from '../../shared/dist/views/presentation.js';
@@ -50,10 +50,21 @@ export function nativeTutorialIndex(ports:TutorialPorts){
  const search=identify(new TextField(),'tutorial-search');localizedProperty(search,'hint','搜索章节、知识点');localizedProperty(search,'accessibilityLabel','搜索章节、知识点');search.style.placeholderColor=new Color(C.muted);search.accessibilityLabel=search.hint;search.autocorrect=false;search.autocapitalizationType='none';search.paddingLeft=search.paddingRight=12;search.height=44;search.marginTop=16;search.marginBottom=22;search.returnKeyType='search';search.on('returnPress',()=>search.dismissSoftInput());body.addChild(search);
  const selected=identify(stack(),'tutorial-selected-stage'),selectedTitle=text('',20,C.text,true),description=text('',13,C.muted),lessons=identify(stack(),'tutorial-chapters');selectedTitle.marginBottom=8;description.marginBottom=16;selected.addChild(selectedTitle);selected.addChild(description);selected.addChild(lessons);body.addChild(selected);
  const refresh=()=>{read();draw();};
+ let indexedLocale:string|undefined,localizedIndex:string[]=[];
+ function matchingChapters(){
+  const needle=query.trim().toLowerCase();
+  if(!needle)return TUTORIAL_CHAPTERS.filter(c=>c.stage===active);
+  if(indexedLocale!==getLocale()){
+   indexedLocale=getLocale();
+   localizedIndex=TUTORIAL_CHAPTERS.map(c=>[t(c.title),t(c.goal),t(TUTORIAL_STAGES[c.stage]!.title)].join(' ').toLowerCase());
+  }
+  const matches=new Set(searchTutorials(needle));
+  return TUTORIAL_CHAPTERS.filter((c,i)=>matches.has(c)||localizedIndex[i]!.includes(needle));
+ }
  function draw(){
   const next=TUTORIAL_CHAPTERS.find(c=>!completed.has(c.id))??TUTORIAL_CHAPTERS[0]!,allDone=completed.size===TUTORIAL_CHAPTERS.length;resumeCaption.text=allDone?L('学习路线已完成','PATH COMPLETE'):completed.size?L('继续你的学习','CONTINUE LEARNING'):L('从这里开始','START HERE');count.text=`${completed.size} / ${TUTORIAL_CHAPTERS.length} `+L('章','chapters');nextTitle.text=t(next.title);totalProgress.update(completed.size/TUTORIAL_CHAPTERS.length);start.text=allDone?L('重温教程','Review a chapter'):completed.size?L('继续学习','Continue learning'):L('开始第一章','Start first chapter');
   for(const [index,view]of stageViews.entries()){const chapters=TUTORIAL_CHAPTERS.filter(c=>c.stage===index),done=chapters.filter(c=>completed.has(c.id)).length;view.count.text=`${done}/${chapters.length}`;view.bar.update(done/chapters.length);view.view.backgroundColor=new Color(index===active&&!query?'#20234a':C.surface);view.view.borderColor=new Color(index===active&&!query?C.accent:C.border);view.button.accessibilityState=index===active&&!query?'selected':undefined;view.button.accessibilityLabel=L('阶段 ','Stage ')+(index+1)+' · '+t(TUTORIAL_STAGES[index]!.title)+` · ${done}/${chapters.length}`;}
-  const needle=query.trim().toLocaleLowerCase(),chapters=needle?TUTORIAL_CHAPTERS.filter(c=>[c.id,c.title,t(c.title),c.goal,t(c.goal),t(TUTORIAL_STAGES[c.stage]!.title)].join(' ').toLocaleLowerCase().includes(needle)):TUTORIAL_CHAPTERS.filter(c=>c.stage===active);selectedTitle.text=needle?L('搜索结果','Search results')+` · ${chapters.length}`:t(TUTORIAL_STAGES[active]!.title);description.text=needle?L('点击章节即可继续阅读。','Open a chapter to start reading.'):t(TUTORIAL_STAGES[active]!.description);lessons.removeChildren();
+  const needle=query.trim(),chapters=matchingChapters();selectedTitle.text=needle?L('搜索结果','Search results')+` · ${chapters.length}`:t(TUTORIAL_STAGES[active]!.title);description.text=needle?L('点击章节即可继续阅读。','Open a chapter to start reading.'):t(TUTORIAL_STAGES[active]!.description);lessons.removeChildren();
   if(!chapters.length){const empty=paragraph(L('没有找到相关章节，试试“颜色”“距离场”或“光照”。','No chapters found. Try another concept.'));empty.marginTop=14;lessons.addChild(empty);}
   chapters.forEach(c=>lessons.addChild(chapterRow(c,TUTORIAL_CHAPTERS.indexOf(c),completed.has(c.id),()=>open(()=>ports.chapter(c.id)))));
  }

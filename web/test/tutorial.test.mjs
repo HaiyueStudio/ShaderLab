@@ -5,10 +5,10 @@ import { TUTORIAL_LABS, tutorialProject } from '../dist/tutorialLabs.js';
 import { tutorialDiff } from '../dist/tutorialDiff.js';
 import { validateProject } from '../dist/model.js';
 
-test('65 progressive chapters have their own derivations, experiments, runnable examples and references',()=>{
- assert.equal(TUTORIAL_CHAPTERS.length,65);assert.equal(TUTORIAL_STAGES.length,8);
- assert.equal(new Set(TUTORIAL_CHAPTERS.map(c=>c.id)).size,65);
- assert.deepEqual(TUTORIAL_STAGES.map((_,i)=>TUTORIAL_CHAPTERS.filter(c=>c.stage===i).length),[4,4,15,11,14,4,9,4]);
+test('87 progressive chapters have their own derivations, experiments, runnable examples and references',()=>{
+ assert.equal(TUTORIAL_CHAPTERS.length,87);assert.equal(TUTORIAL_STAGES.length,12);
+ assert.equal(new Set(TUTORIAL_CHAPTERS.map(c=>c.id)).size,87);
+ assert.deepEqual(TUTORIAL_STAGES.map((_,i)=>TUTORIAL_CHAPTERS.filter(c=>c.stage===i).length),[4,4,15,11,14,4,9,4,6,5,6,5]);
  for(const [index,c] of TUTORIAL_CHAPTERS.entries()){
    for(const field of ['goal','intro','detail','formula','pitfall','exercise','change','expected']) assert.ok(c[field].trim().length>0,c.id+':'+field);
    assert.equal(c.steps.length,3);assert.ok(c.steps.every(step=>step.title && step.body.length>30),c.id);
@@ -18,7 +18,7 @@ test('65 progressive chapters have their own derivations, experiments, runnable 
    if(lab.baseId) assert.ok(TUTORIAL_CHAPTERS.slice(0,index).some(chapter=>chapter.id===lab.baseId),'base must precede chapter');
  }
  const normalized=TUTORIAL_LABS.map(lab=>lab.code.replace(/\/\/[^\n]*/g,'').replace(/\s+/g,''));
- assert.equal(new Set(normalized).size,65,'chapter code differs beyond comments and whitespace');
+ assert.equal(new Set(normalized).size,87,'chapter code differs beyond comments and whitespace');
 });
 
 test('existing deep links and Chinese/English search remain available',()=>{
@@ -28,11 +28,11 @@ test('existing deep links and Chinese/English search remain available',()=>{
  assert.ok(searchTutorials('投影').some(c=>c.id==='capsule-distance'));
  assert.ok(searchTutorials('IQ').length>0);
  assert.equal(searchTutorials('no-such-chapter-98765').length,0);
- assert.equal(searchTutorials('   ').length,65);
+ assert.equal(searchTutorials('   ').length,87);
 });
 
 test('every example creates a valid unsaved document and progressive input bindings',()=>{
- assert.equal(TUTORIAL_LABS.length,65);
+ assert.equal(TUTORIAL_LABS.length,87);
  for(const lab of TUTORIAL_LABS){
    const a=tutorialProject(lab.id),b=tutorialProject(lab.id);
    assert.notEqual(a.id,b.id);assert.deepEqual(validateProject(a),a);assert.equal(a.assets.length,0);

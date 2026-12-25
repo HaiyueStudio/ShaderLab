@@ -55,8 +55,9 @@ import { savePhoto } from '@haiyue/native/media';
 import { createProject, parseProject, passOf, PASS_IDS, PASS_LABELS, PREVIEW_SCALES, CUBE_FACES, CUBE_FACE_LABELS, cameraFacing, codeOf, type CodeId, type ShaderLanguage, type ShaderProject, type Channel, type BufferId, type PassId } from './project';
 import { examples } from '../../web/src/examples.js';
 import { BUILTIN_TEXTURES, builtinTexture } from '../../shared/dist/domain/builtinTextures.js';
-import { TUTORIAL_CHAPTERS } from '../../web/src/tutorialContent.js';
-import { tutorialProject } from '../../web/src/tutorialLabs.js';
+import { TUTORIAL_CHAPTERS } from '../../shared/dist/domain/tutorials/tutorialContent.js';
+import { makeTutorialProject } from '../../shared/dist/domain/tutorials/tutorialLabs.js';
+const tutorialProject=(id:string)=>makeTutorialProject(id,createProject);
 import { translateGlsl } from '../../web/src/glsl.js';
 import { createSourceConverter } from '../../web/src/sourceConversion.js';
 import { externalCommon, glslCommon } from '../../web/src/sourceCommon.js';
@@ -266,7 +267,7 @@ export function galleryPage() {
     p.on('navigatedTo', () => {galleryActive=true;void perform(refresh);});
     return p;
 }
-function tutorialPorts():TutorialPorts{return{page,chapter:tutorialChapter,editor:id=>editorPage(tutorialProject(id),true),practice:id=>practiceIndex(project=>editorPage(project),practiceForChapter(id),tutorialChapter)};}
+function tutorialPorts():TutorialPorts{return{page,chapter:tutorialChapter,editor:id=>editorPage(tutorialProject(id),true),practice:id=>{const challenge=practiceForChapter(id);return challenge?practiceIndex(project=>editorPage(project),challenge,tutorialChapter):editorPage(tutorialProject(id),true);}};}
 export function tutorialIndex(){return nativeTutorialIndex(tutorialPorts());}
 export function tutorialReviewPage(){projects=new MobileProjects('ShaderLab-TutorialReview');return tutorialReview(tutorialIndex);}
 export function uiRefreshReviewPage(){projects=new MobileProjects('ShaderLab-UIRefreshReview/'+Date.now());return uiRefreshReview(galleryPage,projects);}

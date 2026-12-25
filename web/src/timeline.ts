@@ -1,3 +1,4 @@
+import {trackEditor} from './tracks.js';
 import { action, input, select, productDialog, productElement as el, type ProductPorts } from './toolDialog.js';
 import { localizeText as L } from '../../shared/dist/views/i18n.js';
 import { renderingParameters } from '../../shared/dist/domain/automation.js';
@@ -168,12 +169,13 @@ export function timeline(p: ProductPorts) {
     el(
       'p',
       L(
-        '按 60 FPS 定位，变速时静音，反馈从第 0 帧重放。关键帧覆盖对应槽位的静态值。',
-        'Seek at 60 FPS. Speed changes mute audio. Feedback replays from frame 0. Keys override the slot value.',
+        '按 60 FPS 定位，变速时静音，反馈从最近的有效快照或第 0 帧重放。关键帧覆盖对应槽位的静态值。',
+        'Seek at 60 FPS. Speed changes mute audio. Feedback uses a valid checkpoint or frame 0. Keys override the slot value.',
       ),
       'muted',
     ),
   );
+  const addTrack=trackEditor();
   const keys = el('div');
   view.body.append(keys);
   const draw = () => {
@@ -216,6 +218,7 @@ export function timeline(p: ProductPorts) {
           );
         }),
       );
+      addTrack(card,param,time.field,end.field,write,jump);
       for (const k of param.keys ?? []) {
         const row = el('div', '', 'product-row');
         row.append(

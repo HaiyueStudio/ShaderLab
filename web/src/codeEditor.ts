@@ -3,7 +3,7 @@ import {shaderCodeMenu} from './codeContextMenu.js';
 import { basicSetup } from 'codemirror';
 import { invertedEffects } from '@codemirror/commands';
 import { EditorState, Prec, Compartment, StateField, StateEffect } from '@codemirror/state';
-import { EditorView, keymap, placeholder } from '@codemirror/view';
+import { Decoration, WidgetType, type DecorationSet, EditorView, keymap, placeholder } from '@codemirror/view';
 import { StreamLanguage, HighlightStyle, syntaxHighlighting, type StreamParser } from '@codemirror/language';
 import { tags } from '@lezer/highlight';
 import { setDiagnostics } from '@codemirror/lint';
@@ -16,7 +16,7 @@ import {typescriptParser} from './typescriptLanguage.js';
 import {LANGUAGE_LABELS} from './model.js';
 import { hlslParser } from './hlslLanguage.js';
 
-export const BUILTINS = ['iResolution', 'iTime', 'iTimeDelta', 'iFrame', 'iFrameRate', 'iMouse', 'iGyro', 'iDate', 'iSampleRate', 'iChannelResolution', 'iChannelTime', 'iParams', 'iChannel0', 'iChannel1', 'iChannel2', 'iChannel3', 'iSampler', 'channel0', 'channel1', 'channel2', 'channel3'];
+export const BUILTINS = ['iResolution', 'iTime', 'iTimeDelta', 'iFrame', 'iFrameRate', 'iMouse', 'iGyro','iAudioBands','iOrientation','iAccelerometer','audioFFT','audioWave', 'iDate', 'iSampleRate', 'iChannelResolution', 'iChannelTime', 'iParams', 'iChannel0', 'iChannel1', 'iChannel2', 'iChannel3', 'iSampler', 'channel0', 'channel1', 'channel2', 'channel3'];
 const keywords = new Set('fn var let const override struct return if else for while loop continuing break continue switch case default discard enable requires diagnostic true false'.split(' '));
 const types = /^(?:[fiub]32|f16|bool|vec[234][fhiu]?|mat[234]x[234][fh]?|array|ptr|atomic|sampler|texture_\w+)$/;
 export const wgslParser: StreamParser<{ depth: number }> = {
@@ -44,6 +44,25 @@ const colors = HighlightStyle.define([
 ]);
 const editorTheme = EditorView.theme({ '&': { height: '100%', backgroundColor: '#13161d', color: '#d4dbe5', fontSize: '13px' }, '.cm-scroller': { fontFamily: '"Cascadia Code", "SFMono-Regular", Consolas, monospace', lineHeight: '1.85' }, '.cm-gutters': { backgroundColor: '#13161d', color: '#505d70', border: 'none' }, '.cm-activeLineGutter': { backgroundColor: '#202630', color: '#b5ef6b' }, '.cm-activeLine': { backgroundColor: '#1b202a80' }, '.cm-cursor': { borderLeftColor: '#b5ef6b' }, '.cm-selectionBackground, &.cm-focused .cm-selectionBackground': { backgroundColor: '#354251' }, '.cm-content': { padding: '16px 0' }, '.cm-line': { padding: '0 20px' }, '.cm-tooltip': { backgroundColor: '#202630', color: '#d4dbe5', borderColor: '#3a4552' } }, { dark: true });
 const languageEffect = StateEffect.define<ShaderLanguage>();
+class InlineError extends WidgetType{
+  constructor(readonly message:string){super();}
+  override eq(other:InlineError){return other.message===this.message;}
+  toDOM(){
+    const label=document.createElement('span');
+    label.className='cm-shader-error';label.title=this.message;
+    label.textContent=this.message.split('\n')[0]!.slice(0,180);
+    return label;
+  }
+}
+const inlineMessages=StateEffect.define<DecorationSet>();
+const errorWidgets=StateField.define<DecorationSet>({
+  create:()=>Decoration.none,
+  update(value,tr){
+    for(const effect of tr.effects)if(effect.is(inlineMessages))return effect.value;
+    return tr.docChanged?Decoration.none:value;
+  },
+  provide:field=>EditorView.decorations.from(field)
+});
 const languageState = StateField.define<ShaderLanguage>({ create: () => 'wgsl', update: (value, tr) => {
   for (const effect of tr.effects) if (effect.is(languageEffect)) value = effect.value;
   return value;
@@ -73,7 +92,7 @@ export class CodeEditor {
   private readonly onChange: (pass: CodeId, code: string, language: ShaderLanguage,group?:boolean) => void;
   private readonly compile: () => void;
   private createState(code: string, onChange: (pass: CodeId, code: string, language: ShaderLanguage,group?:boolean) => void, compile: () => void, language: ShaderLanguage = 'wgsl') {
-    return EditorState.create({ doc: code, extensions: [basicSetup, languageState.init(() => language), this.languageConfig.of(languageExtensions(language)), syntaxHighlighting(colors), shaderCodeMenu(()=>this.language),
+    return EditorState.create({ doc: code, extensions: [basicSetup,errorWidgets, languageState.init(() => language), this.languageConfig.of(languageExtensions(language)), syntaxHighlighting(colors), shaderCodeMenu(()=>this.language),
       invertedEffects.of(tr => tr.effects.some(effect => effect.is(languageEffect)) ? [
         languageEffect.of(tr.startState.field(languageState)),
         this.languageConfig.reconfigure(languageExtensions(tr.startState.field(languageState))),
@@ -97,7 +116,13 @@ export class CodeEditor {
   }
   reset() { this.states.clear(); this.replacing = true; this.view.setState(this.createState('', this.onChange, this.compile)); this.replacing = false; }
   diagnostics(diagnostics: ShaderDiagnostic[]) {
-    this.view.dispatch(setDiagnostics(this.view.state, diagnostics.filter(d => d.pass === this.pass && (d.language ?? 'wgsl') === this.language).map(d => {
+    const relevant=diagnostics.filter(d=>d.pass===this.pass&&(d.language??'wgsl')===this.language);
+    const errors=new Map<number,string>();
+    for(const d of relevant)if(d.severity==='error'&&!errors.has(d.line)&&errors.size<40)errors.set(d.line,d.message);
+    const lines=[...errors].map(([line,message])=>Decoration.widget({widget:new InlineError(message),side:1})
+      .range(this.view.state.doc.line(Math.max(1,Math.min(line,this.view.state.doc.lines))).to));
+    this.view.dispatch({effects:inlineMessages.of(Decoration.set(lines,true))});
+    this.view.dispatch(setDiagnostics(this.view.state, relevant.map(d => {
       const line = this.view.state.doc.line(Math.max(1, Math.min(this.view.state.doc.lines, d.line)));
       const from = Math.min(line.to, line.from + d.column - 1);
       return { from, to: Math.min(line.to, from + 1), severity: d.severity, message: d.message };
