@@ -20,3 +20,47 @@ test('export UTF-8 matches TextEncoder for all Unicode widths, malformed surroga
   assert.deepEqual(utf8Bytes(source),encoder.encode(source));
  }
 });
+
+test('damaged entries are isolated, reserved and only discarded if still invalid', async()=>{
+  const b=backend(), lib=new CreationLibrary(b,()=> 'alternate');
+  b.data.set('creation:item:broken',{});
+  b.data.set('creation:item:wrong',snippet());
+  const report=await lib.inspect();
+  assert.deepEqual(report.unreadable,['broken','wrong']);
+  assert.equal(report.items.length,BUILTIN_CREATIONS.length);
+  const asset={...snippet(),id:'custom'};
+  await lib.save(asset);
+  await assert.rejects(lib.save({...asset,id:'broken'}),/Unreadable/);
+  const result=await lib.import(creationBundle([{...asset,id:'broken'}]));
+  assert.equal(result.conflicts,1);
+  assert.deepEqual(b.data.get('creation:item:broken'),{});
+  assert.deepEqual(parseCreationBundle(await lib.export()).items.map(x=>x.id),['custom','alternate']);
+  b.data.set('creation:item:wrong',{...asset,id:'wrong'});
+  await lib.discardUnreadable(report.unreadable);
+  assert.equal(b.data.has('creation:item:broken'),false);
+  assert.equal(b.data.has('creation:item:wrong'),true);
+  const failing=new CreationLibrary({run:fn=>fn({keys:async()=>['creation:item:io'],get:async()=>{throw Error('read error');}})},env.ids.next);
+  await assert.rejects(failing.list(),/read error/);
+});
+
+test('200 custom assets and built-in favorites roundtrip without consuming each other’s quota', async()=>{
+  const b=backend(), lib=new CreationLibrary(b,env.ids.next);
+  const items=Array.from({length:201},(_,i)=>({...snippet(),id:'test-'+i}));
+  assert.equal((await lib.import(creationBundle(items.slice(0,188)))).added,188);
+  assert.equal((await lib.import(creationBundle(items.slice(0,189)))).added,1);
+  await lib.import(creationBundle(items.slice(189,199)));
+  await lib.save(items[199]);
+  await lib.save({...snippet(),favorite:true});
+  const packed=await lib.export();
+  assert.equal(parseCreationBundle(packed).items.length,200);
+  const other=new CreationLibrary(backend(),env.ids.next);
+  assert.equal((await other.import(packed)).added,200);
+  assert.equal((await other.list()).find(v=>v.id===snippet().id).favorite,true);
+  assert.equal((await other.import(creationBundle(BUILTIN_CREATIONS))).added,0);
+  assert.equal(await other.export(),packed);
+  await assert.rejects(lib.save(items[200]),/200/);
+  await assert.rejects(lib.import(creationBundle([items[200]])),/200/);
+  assert.equal(await lib.export(),packed);
+  assert.throws(()=>creationBundle(items));
+  assert.throws(()=>creationBundle([],['wrong']));
+});

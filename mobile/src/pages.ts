@@ -256,7 +256,7 @@ export function galleryPage() {
             }
             const savedProject=await currentProject();
             if(!galleryActive)return;
-            if(choice==='metadata')nativeMetadata(p,savedProject,async value=>{value.updatedAt=new Date().toISOString();await projects.save(value);await refresh();});
+            if(choice==='metadata')nativeMetadata(p,savedProject,async value=>{await projects.archive.organize(savedProject.id,savedProject.library,value.library!);await refresh();});
             else if(choice==='copy'){await projects.save(duplicateProject(savedProject,crypto.randomUUID(),new Date().toISOString()));await refresh();}
             else if(choice==='contribute')nativeExampleContribution(p,savedProject);
         });organize.accessibilityIdentifier='organize-'+project.id;GridLayout.setColumn(organize,2);footer.addChild(organize);GridLayout.setColumn(remove,3);

@@ -125,6 +125,8 @@ export function createTutorialLab(
   message.setAttribute('role', 'status');
   let editor: CodeEditor | undefined, draft: ShaderProject | undefined;
   let initialSources: string[] = [];
+  let lastRunModified = false;
+  const changed = () => draft?.passes.some((pass, i) => pass.code !== initialSources[i]) ?? false;
   const player = new TutorialPlayer(original, (text, error) => {
     message.textContent = text;
     message.classList.toggle('error', !!error);
@@ -228,6 +230,7 @@ export function createTutorialLab(
   function render() {
     window.clearTimeout(delay);
     if (draft) {
+      lastRunModified = changed();
       player.render(structuredClone(draft));
       return;
     }
@@ -327,12 +330,14 @@ export function createTutorialLab(
     for (const b of [...control.controls, keyCode, stepKey, complete, ...tabs]) b.disabled = !!draft;
   }
   function closeEditor(discard = false) {
-    if (discard || !draft?.passes.some((pass, i) => pass.code !== initialSources[i])) {
+    if (discard || !changed()) {
       editor?.destroy();
       editor = undefined;
       draft = undefined;
       initialSources = [];
       editing.replaceChildren();
+      if (lastRunModified && !discard) render();
+      lastRunModified = false;
     }
     label.classList.remove('linked');
     setEditorVisible(false);

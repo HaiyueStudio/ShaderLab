@@ -16,7 +16,7 @@ export class StudioInput {
   spin: [number, number, number] = [0, 0, 0];
   gain = 1;
   keys = new Set<number>();
-  track: Sample[] = [];
+  track: (Sample & { keyboard: Uint8Array })[] = [];
   recording = false;
   replay = false;
   private cursor = 0;
@@ -38,18 +38,13 @@ export class StudioInput {
     if (this.replay && this.track.length) {
       if (this.track[this.cursor]!.t > time) this.cursor = 0;
       while (this.cursor + 1 < this.track.length && this.track[this.cursor + 1]!.t <= time) this.cursor++;
-      // A seek or a lower output FPS can cross several key transitions.
-      if (this.replayIndex < 0 || this.cursor < this.replayIndex) {
-        this.replayIndex = -1;
-        this.previous.clear();
-        keyboard.reset();
-      }
-      while (this.replayIndex < this.cursor) {
-        keyboard.endFrame();
-        const keys = this.track[++this.replayIndex]!.keys;
-        for (const k of this.previous) if (!keys.includes(k)) keyboard.up(k);
-        this.previous = new Set(keys);
-        for (const k of keys) keyboard.down(k);
+      // Merge intervening presses once on forward skips. Seeking restores just the target.
+      if (this.replayIndex !== this.cursor) {
+        const frame = this.track[this.cursor]!;
+        const first = this.replayIndex < 0 ? this.cursor : this.replayIndex + 1;
+        keyboard.restore(frame.keyboard, this.track, first, this.cursor);
+        this.previous = new Set(frame.keys);
+        this.replayIndex = this.cursor;
       }
       sample = this.track[this.cursor]!;
     } else {
@@ -73,7 +68,13 @@ export class StudioInput {
     }
     if (this.recording) {
       if (this.track.length >= 18000 || time < (this.track.at(-1)?.t ?? 0)) this.recording = false;
-      else this.track.push({ ...sample, mouse: [...sample.mouse], keys: keyboard.heldKeys() });
+      else
+        this.track.push({
+          ...sample,
+          mouse: [...sample.mouse],
+          keys: keyboard.heldKeys(),
+          keyboard: keyboard.snapshot(),
+        });
     }
     this.last = sample;
     return sample;

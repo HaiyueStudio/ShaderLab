@@ -4,14 +4,48 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, extname, resolve, sep } from 'node:path';
+import { lstat, rm } from 'node:fs/promises';
+import { setTimeout as delay } from 'node:timers/promises';
+import { basename, dirname, extname, resolve, sep } from 'node:path';
 import { spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { defaultWebGpuAngleBackend } from '../webgpu-gate/chrome-runner.mjs';
+
+const profilePrefix = 'haiyue-editor-e2e-profile-';
+
+function waitForExit(child, ms) {
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve(true);
+  return new Promise(resolveExit => {
+    const finish = exited => {
+      clearTimeout(timer);
+      child.off('exit', onExit);
+      resolveExit(exited);
+    };
+    const onExit = () => finish(true);
+    const timer = setTimeout(() => finish(false), ms);
+    child.once('exit', onExit);
+  });
+}
+
+async function removeProfile(profile) {
+  if (dirname(profile) !== resolve(tmpdir()) || !basename(profile).startsWith(profilePrefix))
+    throw Error('Unexpected Chrome profile path');
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const info = await lstat(profile);
+      if (!info.isDirectory() || info.isSymbolicLink()) throw Error('Unexpected Chrome profile type');
+      await rm(profile, {recursive: true, force: true});
+      return;
+    } catch (error) {
+      if (error.code === 'ENOENT') return;
+      if (attempt >= 8 || !['EBUSY', 'EPERM', 'ENOTEMPTY', 'EACCES'].includes(error.code)) throw error;
+      await delay(200 * (attempt + 1));
+    }
+  }
+}
 
 export function defaultChromePath() {
   if (process.platform === 'darwin') return '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
@@ -43,7 +77,7 @@ export async function runEditorBrowserScenario({
     server.listen(0, '127.0.0.1', resolveListen);
   });
 
-  const profile = mkdtempSync(resolve(tmpdir(), 'haiyue-editor-e2e-profile-'));
+  const profile = mkdtempSync(resolve(tmpdir(), profilePrefix));
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('Could not allocate the editor E2E server port.');
   const target = new URL(`http://127.0.0.1:${address.port}/${route.replace(/^\/+/, '')}`);
@@ -214,18 +248,33 @@ export async function runEditorBrowserScenario({
       cdp.close();
     }
   } finally {
-    if (child.exitCode === null) {
+    // Give Chrome time to flush its profile and release child-process file handles.
+    const started = Date.now();
+    const forced = !(await waitForExit(child, 10_000));
+    if (forced) {
       child.kill('SIGTERM');
-      await Promise.race([
-        new Promise(resolveExit => child.once('exit', resolveExit)),
-        new Promise(resolveTimeout => setTimeout(resolveTimeout, 2_000)),
-      ]);
+      await waitForExit(child, 5_000);
     }
-    await closeServer(server);
+    const status = () =>
+      `pid=${child.pid} forced=${forced} exit=${child.exitCode ?? child.signalCode ?? 'pending'} elapsed=${Date.now()-started}ms`;
+    const cleanup = async () => {
+      try {
+        await removeProfile(profile);
+        if (forced || process.env.SHADERLAB_E2E_DEBUG) console.info('[editor-e2e] Chrome profile removed ' + status());
+      } catch (error) {
+        console.warn(`[editor-e2e] Could not remove temporary Chrome profile ${profile} ${status()}: ${error.message}`);
+      }
+    };
     try {
-      rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-    } catch (error) {
-      console.warn(`[editor-e2e] Could not remove temporary Chrome profile: ${error.message}`);
+      await closeServer(server);
+    } finally {
+      if (child.pid && child.exitCode === null && child.signalCode === null) {
+        // A busy Windows host can deliver the exit event well after termination was requested.
+        child.once('exit', cleanup);
+        console.warn('[editor-e2e] Waiting for delayed Chrome exit before cleanup ' + status());
+      } else {
+        await cleanup();
+      }
     }
   }
 }

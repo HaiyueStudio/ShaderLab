@@ -62,7 +62,7 @@ const report=await runEditorBrowserScenario({root,downloadDirectory:downloads,ro
  // A short browser-encoded changing video, with vertical color markers for orientation.
  const video=await evaluate(`(async()=>{
  const c=document.createElement('canvas');c.width=32;c.height=32;const ctx=c.getContext('2d');let frame=0;
- const draw=()=>{ctx.fillStyle='rgb(220,'+(frame++%120)+',0)';ctx.fillRect(0,0,32,16);ctx.fillStyle='rgb(0,'+(frame%120)+',220)';ctx.fillRect(0,16,32,16);};
+ const draw=()=>{ctx.fillStyle='rgb(220,'+(++frame>6&&frame<19?210:frame%120)+',0)';ctx.fillRect(0,0,32,16);ctx.fillStyle='rgb(0,'+(frame%120)+',220)';ctx.fillRect(0,16,32,16);};
  draw();const stream=c.captureStream(30),rec=new MediaRecorder(stream,{mimeType:'video/webm;codecs=vp8'}),chunks=[];
  rec.ondataavailable=e=>chunks.push(e.data);
  const done=new Promise(resolve=>rec.onstop=resolve);rec.start();const timer=setInterval(draw,33);await new Promise(resolve=>setTimeout(resolve,2200));rec.stop();await done;clearInterval(timer);stream.getTracks().forEach(t=>t.stop());
@@ -105,6 +105,27 @@ const report=await runEditorBrowserScenario({root,downloadDirectory:downloads,ro
  await evaluate(`haiyueEditor.releaseResource(${JSON.stringify(invalid.resourceId)})`);
  assert.equal(failed.status,'failed');assert.equal((await call('shader.query')).revision,revision);
  checks.push('Video file upload, orientation, playback/pause/reset, shared channels, time/resolution, export/import and atomic invalid decode verified');
+ // The top marker flashes green only in the middle of the clip. Feedback must retain it at 1.2s.
+ await call('shader.pass.enable',{pass:'buffer-a',enabled:true});
+ await call('shader.channel.set',{pass:'buffer-a',index:0,channel:{kind:'video',assetId:asset.id}});
+ await call('shader.channel.set',{pass:'buffer-a',index:1,channel:{kind:'buffer',pass:'buffer-a'}});
+ await call('shader.code.set',{pass:'buffer-a',code:`fn mainImage(p:vec2f)->vec4f{
+   let g=channel0(vec2f(0.5,0.75)).g;
+   return vec4f(max(g,channel1(vec2f(0.5)).r),g,0.0,1.0);
+ }`});
+ await call('shader.channel.set',{pass:'image',index:0,channel:{kind:'buffer',pass:'buffer-a'}});
+ await call('shader.code.set',{pass:'image',code:'fn mainImage(p:vec2f)->vec4f{return channel0(vec2f(0.5));}'});
+ await compile();
+ await evaluate('document.getElementById("product-menu").click()');
+ await evaluate('document.getElementById("timeline-button").click()');
+ await waitFor(()=>evaluate('!!document.querySelector("#timeline-dialog input[type=range]")'),'timeline dialog');
+ await evaluate(`(()=>{const slider=document.querySelector('#timeline-dialog input[type=range]');slider.value=1.2;slider.dispatchEvent(new Event('change'));})()`);
+ await waitFor(()=>evaluate('Math.abs(shaderEditor.getStatus().time-1.2)<.005'),'video feedback seek');
+ await nextPaint();
+ const peak=(await sample()).center;
+ assert.ok(peak[0]>170 && peak[1]<100,JSON.stringify(peak));
+ await evaluate('document.getElementById("timeline-dialog").close()');
+ checks.push('Seeking across a video flash preserves the peak in Buffer A and displays the final decoded frame');
  const tanh=await call('shader.glsl.translate',{code:'void mainImage(out vec4 c,in vec2 p){vec4 a=tanh(vec4(-2.0,-1.0,0.0,1.0));vec3 b=tanh(vec3(-2.0,-1.0,0.0));vec2 d=tanh(vec2(-1.0,1.0));float s=tanh(0.0);if(distance(a.xyz,b)>0.001||distance(a.yw,d)>0.001||s!=0.0){c=vec4(1.0,0.0,0.0,1.0);return;}c=a*0.5+0.5;}'});
  assert.ok(tanh.code,JSON.stringify(tanh));await call('shader.code.set',{pass:'image',code:tanh.code});await compile();
  const tanhPixel=(await sample()).center;[-2,-1,0,1].forEach((x,i)=>assert.ok(Math.abs(tanhPixel[i]-Math.round((Math.tanh(x)*0.5+0.5)*255))<=1,JSON.stringify(tanhPixel)));

@@ -1,4 +1,5 @@
 import {StackLayout,Label,TextField,TextView,Switch,File,knownFolders,path,type Page} from '@nativescript/core';
+import {confirmNative} from './confirmation';
 import {hyShowNativeOverlay} from '@haiyue/native/ui';
 import {nativeAction, paintNativeIcon, pickNative} from './presentation';
 import {shaderTheme} from '../../../shared/dist/views/presentation.js';
@@ -21,7 +22,7 @@ function body(){const v=new StackLayout();v.padding=16;return v;}
 function field(host:StackLayout,label:string,value='',id?:string){host.addChild(text(label,'muted'));const v=new TextField();v.text=value;v.hint=label;v.accessibilityLabel=label;v.autocorrect=false;v.autocapitalizationType='none';v.marginBottom=10;if(id)v.id=v.accessibilityIdentifier=id;host.addChild(v);return v;}
 function panel(page:Page,title:string,content:StackLayout){const modal=hyShowNativeOverlay(page,{title,content,theme:shaderTheme,kind:'drawer',width:700,closeLabel:L('关闭','Close')});const leave=()=>modal.close();page.on('navigatingFrom',leave);void modal.closed.finally(()=>page.off('navigatingFrom',leave));return modal;}
 export interface NativeCreationPorts extends NativeProductPorts{library:CreationLibrary;selection():string;open(project:ShaderProject):Promise<void>;manifest(project:ShaderProject):ReturnType<typeof createEngineManifest>;package(project:ShaderProject,target?:EngineTarget):ReturnType<typeof createEnginePackage>}
-export async function nativeCreationLibrary(p:NativeCreationPorts){p.flush();const owner=p.app.state.session,pass=p.app.state.activePass,language=languageOf(p.app.state.project,pass),captured=p.selection(),content=body(),error=text(''),tabs=new StackLayout(),list=new StackLayout(),save=body();let kind:CreationKind='function',favorites=false,query='',items=await p.library.list();content.addChild(error);
+export async function nativeCreationLibrary(p:NativeCreationPorts){p.flush();const owner=p.app.state.session,pass=p.app.state.activePass,language=languageOf(p.app.state.project,pass),captured=p.selection(),content=body(),error=text(''),tabs=new StackLayout(),list=new StackLayout(),save=body();let kind:CreationKind='function',favorites=false,query='',snapshot=await p.library.inspect();content.addChild(error);
  const modal=panel(p.page,L('创作素材库','Creation library'),content);modal.page.accessibilityIdentifier='creation-library';
  const assert=()=>{if(owner!==p.app.state.session)throw Error(L('作品已切换，请重新打开素材库','Project changed. Reopen the library.'));};
  const action=(host:StackLayout,label:string,fn:()=>unknown,id?:string)=>{const b=nativeAction(label);if(id)b.id=b.accessibilityIdentifier=id;b.marginBottom=6;b.on('tap',()=>{if(!b.isEnabled)return;b.isEnabled=false;error.text='';void Promise.resolve().then(()=>{assert();return fn();}).catch(e=>error.text=String(e instanceof Error?e.message:e)).finally(()=>b.isEnabled=true);});host.addChild(b);return b;};
@@ -30,8 +31,20 @@ export async function nativeCreationLibrary(p:NativeCreationPorts){p.flush();con
   paintNativeIcon(control,selected?'star-selected':'star',18,'12 center');control.paddingLeft=32;control.accessibilityState=selected?'selected':undefined;
  };
  const search=field(content,L('搜索素材','Search assets'));search.on('textChange',()=>{query=search.text??'';draw();});const favorite=action(content,L('只看收藏','Favorites'),()=>{favorites=!favorites;paintFavorite(favorite,favorites);draw();});paintFavorite(favorite,false);content.addChild(list);content.addChild(save);
- const reload=async()=>{items=await p.library.list();draw();};
- function draw(){list.removeChildren();save.removeChildren();list.addChild(text(kindName(kind),'section'));const authored=(item:CreationItem)=>BUILTIN_CREATIONS.some(seed=>seed.id===item.id&&seed.name===item.name&&seed.description===item.description);const found=filterCreations(items,kind,'',favorites).filter(item=>!query||[item.name,item.description,...item.tags,...(authored(item)?[t(item.name),t(item.description)]:[])].join(' ').toLocaleLowerCase().includes(query.toLocaleLowerCase()));if(!found.length)list.addChild(text(L('没有匹配素材','No matching assets'),'muted'));
+ const reload=async()=>{snapshot=await p.library.inspect();draw();};
+ function draw(){
+  const {items,unreadable}=snapshot;
+  list.removeChildren();save.removeChildren();
+  if(unreadable.length){
+   const label=L('删除损坏记录','Delete unreadable entries');
+   list.addChild(text(L('以下素材无法读取，已保留并跳过导出','Unreadable assets retained and excluded from export')+' · '+unreadable.join(', ')));
+   action(list,label,async()=>{
+    if(!await confirmNative(list,{title:label,message:L('此操作无法撤销。','This cannot be undone.')+'\n'+unreadable.join(', '),accept:label,destructive:true}))return;
+    await p.library.discardUnreadable(unreadable);
+    await reload();
+   });
+  }
+  list.addChild(text(kindName(kind),'section'));const authored=(item:CreationItem)=>BUILTIN_CREATIONS.some(seed=>seed.id===item.id&&seed.name===item.name&&seed.description===item.description);const found=filterCreations(items,kind,'',favorites).filter(item=>!query||[item.name,item.description,...item.tags,...(authored(item)?[t(item.name),t(item.description)]:[])].join(' ').toLocaleLowerCase().includes(query.toLocaleLowerCase()));if(!found.length)list.addChild(text(L('没有匹配素材','No matching assets'),'muted'));
   for(const item of found){const card=body();card.className='card';card.addChild(text(authored(item)?t(item.name):item.name,'section'));card.addChild(text(authored(item)?t(item.description):item.description,'muted'));card.addChild(text(item.tags.join(' · '),'muted'));const star=action(card,item.favorite?t('取消收藏'):L('收藏','Favorite'),async()=>{await p.library.save({...item,favorite:!item.favorite});await reload();});paintFavorite(star,!!item.favorite);
    action(card,L('查看内容','View contents'),()=>{const detail=body(),source=new TextView();source.editable=false;source.height=340;source.fontFamily='monospace';source.fontSize=12;source.text=item.kind==='function'?item.sources[language]??L('没有当前语言版本','No current language version'):item.kind==='preset'?item.parameters.map(v=>`iParams[${v.slot}] · ${v.name} (${v.kind}) = ${v.value}`).join('\n'):item.project.passes.filter(v=>v.enabled).map(v=>v.id+'\n'+sourceOf(item.project,v.id)).join('\n\n');detail.addChild(source);panel(modal.page,item.name,detail);});
    const use=action(card,item.kind==='template'?L('由模板创建作品','Create from template'):item.kind==='function'?L('插入到当前页顶部','Insert at module top'):L('应用参数预设','Apply parameter preset'),async()=>{p.flush();assert();if(item.kind==='template'){await p.open(instantiateTemplate(item,crypto.randomUUID(),new Date().toISOString()));modal.close();}else if(item.kind==='function'){if(p.app.state.activePass!==pass||languageOf(p.app.state.project,pass)!==language)throw Error('Pass / language changed');p.app.setSource(pass,insertCreationFunction(sourceOf(p.app.state.project,pass),item,language),language);p.changed();modal.close();}else{const values=applyCreationPreset(p.app.state.project.parameters??[],item);p.app.configureParameters(values);p.runtime()?.setParameters(values);p.changed();error.text=L('已应用参数预设','Parameter preset applied');}},'creation-use-'+item.id);if(item.kind==='function')use.isEnabled=!!item.sources[language];

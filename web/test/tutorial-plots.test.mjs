@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { TUTORIAL_CHAPTERS } from '../dist/tutorialContent.js';
-import { diagrams } from '../dist/tutorialFormula.js';
+import { searchTutorials, TUTORIAL_CHAPTERS } from '../dist/tutorialContent.js';
+import { diagramSearchText, diagrams } from '../dist/tutorialFormula.js';
 import { closest, smooth } from '../dist/tutorialPlots/drawing.js';
 
 test('every tutorial has an interactive formula with reachable defaults and bounds', () => {
@@ -39,4 +39,16 @@ test('worked examples match the displayed distances, transmission and frame-inde
   assert.match(read('sensor-orientation', -0.15), /0.00/);
   assert.match(read('workflow-profile', 0.5), /1,843,200/);
   assert.equal(read('workflow-loop', 0), read('workflow-loop', 4));
+});
+
+test('tutorial searches include diagram explanations and mixed fields', () => {
+  for (const [query, id] of [
+    ['体积 光程', 'volume-march'],
+    ['半亮宽度', 'material-emission'],
+    ['锯齿波', 'param-annotations'],
+  ])
+    assert.ok(
+      searchTutorials(query, diagramSearchText).some((chapter) => chapter.id === id),
+      query,
+    );
 });

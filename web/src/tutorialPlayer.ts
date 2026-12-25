@@ -12,6 +12,8 @@ export class TutorialPlayer {
   private visible = true;
   private playing = false;
   private ready = false;
+  private needsPresentation = false;
+  private presentationFrame = 0;
   private key = '';
   private observer: IntersectionObserver;
   constructor(
@@ -35,9 +37,19 @@ export class TutorialPlayer {
   }
   private sync = () => {
     if (!this.ready || this.disposed) return;
-    const active = this.visible && !document.hidden && this.playing;
+    const visible = this.visible && !document.hidden;
+    const active = visible && this.playing;
+    cancelAnimationFrame(this.presentationFrame);
     this.runtime!.setPlaying(active);
-    this.runtime!.setVisible(active);
+    this.runtime!.setVisible(active || (visible && this.needsPresentation));
+    // step() writes the offscreen texture. Give the engine one frame to present it even when paused.
+    if (active) this.needsPresentation = false;
+    if (visible && this.needsPresentation) {
+      this.presentationFrame = requestAnimationFrame(() => {
+        this.needsPresentation = false;
+        if (!this.disposed && !this.playing) this.runtime!.setVisible(false);
+      });
+    }
   };
   play(active: boolean) {
     this.playing = active;
@@ -49,7 +61,11 @@ export class TutorialPlayer {
     const stale = () => revision !== this.revision || this.disposed;
     if (this.ready && key && key === this.key) {
       if (project.parameters) this.runtime!.setParameters(project.parameters);
-      if (!this.playing) this.runtime!.step();
+      if (!this.playing) {
+        this.runtime!.step();
+        this.needsPresentation = true;
+        this.sync();
+      }
       this.status('');
       return;
     }
@@ -98,6 +114,7 @@ export class TutorialPlayer {
           runtime.step();
           this.key = key;
         }
+        this.needsPresentation = true;
         this.sync();
         this.status('');
       })
@@ -107,6 +124,7 @@ export class TutorialPlayer {
   }
   dispose() {
     this.disposed = true;
+    cancelAnimationFrame(this.presentationFrame);
     this.observer.disconnect();
     document.removeEventListener('visibilitychange', this.sync);
     this.runtime?.setVisible(false);

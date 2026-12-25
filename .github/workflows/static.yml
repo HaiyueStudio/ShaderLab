@@ -48,6 +48,10 @@ jobs:
         env:
           WEBGPU_ANGLE_BACKEND: swiftshader
         run: npm run test:studio -w ./web
+      - name: Check tutorial editing and all interactive diagrams
+        env:
+          WEBGPU_ANGLE_BACKEND: swiftshader
+        run: npm run test:tutorial -w ./web
       - name: Stage and check the published example catalog
         working-directory: web
         run: node ../scripts/run-editor-app-kit.mjs stage-pages

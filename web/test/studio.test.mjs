@@ -413,3 +413,76 @@ test('RGBA8 readback preserves alpha, skips padded rows and owns the copied pixe
   assert.deepEqual([...padded.pixels], [0, 1, 255, 0, 2, 3, 4, 127, 255, 77, 0, 1, 9, 8, 7, 253]);
   assert.deepEqual([...aligned.pixels], [255, 77, 0, 1, 9, 8, 7, 253]);
 });
+
+test('recorded taps survive dropped frames, repeats and reverse seeks without retriggering', () => {
+  const input = new StudioInput(),
+    keys = new KeyboardState();
+  const read = (t) => input.read(t, [], { read: () => NO_GYRO, acceleration: NO_GYRO, orientation: NO_GYRO }, keys);
+  const state = () => [2, 1, 0].map((row) => keys.pixels()[(row * 256 + 32) * 4]);
+  input.recording = true;
+  read(0);
+  for (const time of [1, 3]) {
+    keys.down(32);
+    keys.up(32);
+    read(time);
+    keys.endFrame();
+    read(time + 1);
+  }
+  keys.reset();
+  input.recording = false;
+  input.replay = true;
+  read(0);
+  read(2);
+  assert.deepEqual(state(), [0, 255, 255]);
+  keys.endFrame();
+  read(2.2);
+  assert.deepEqual(state(), [0, 0, 255]);
+  read(4);
+  assert.deepEqual(state(), [0, 255, 0]);
+  read(2);
+  assert.deepEqual(state(), [0, 0, 255]);
+  read(1);
+  assert.deepEqual(state(), [0, 255, 255]);
+
+  // Offline export copies a track to a second runtime. A skip must never mutate the source snapshots.
+  const offline = new StudioInput();
+  offline.track = input.track.slice();
+  offline.replay = true;
+  keys.reset();
+  for (const [t, expected] of [
+    [0, [0, 0, 0]],
+    [1, [0, 255, 255]],
+    [2, [0, 0, 255]],
+    [3, [0, 255, 0]],
+    [4, [0, 0, 0]],
+  ]) {
+    offline.read(t, [], {}, keys);
+    assert.deepEqual(state(), expected);
+    keys.endFrame();
+  }
+});
+
+test('video feedback submits only decoded frames, and cancellation drops the pending frame', async () => {
+  const runtime = mockRuntime();
+  const submitted = [];
+  let decoded;
+  runtime.active.videos.set('clip', {
+    async seekFrame(t) {
+      await Promise.resolve();
+      decoded = t;
+    },
+  });
+  runtime.render = () => {
+    submitted.push(decoded);
+    runtime.frame++;
+  };
+  assert.equal(await runtime.seek(0.3, 10), true);
+  assert.deepEqual(submitted, [0, 0.1, 0.2, 0.3]);
+  runtime.active.videos.set('clip', {
+    async seekFrame() {
+      runtime.setPlaying(false);
+    },
+  });
+  assert.equal(await runtime.seek(0.3, 10), false);
+  assert.equal(submitted.length, 4);
+});

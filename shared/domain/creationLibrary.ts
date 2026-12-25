@@ -6,7 +6,8 @@ export const CREATION_KINDS=['function','template','preset'] as const;
 export type CreationKind=typeof CREATION_KINDS[number];
 interface Base {id:string;name:string;description:string;tags:string[];favorite:boolean;updatedAt:string}
 export type CreationItem=Base & ({kind:'function';sources:Partial<Record<ShaderLanguage,string>>}|{kind:'template';project:ShaderProject}|{kind:'preset';parameters:ShaderParameter[]});
-export interface CreationBundle {format:'haiyue-shader-library';version:1;items:CreationItem[]}
+export const MAX_CREATIONS = 200;
+export interface CreationBundle {format:'haiyue-shader-library';version:1;items:CreationItem[];builtinFavorites?:string[]}
 export function validateCreation(value:unknown):CreationItem {
  const p=value as CreationItem,assert=(condition:unknown,message:string)=>{if(!condition)throw Error(message);};
  assert(p&&typeof p==='object'&&typeof p.id==='string'&&/^[\w-]{1,80}$/.test(p.id),'素材 ID 无效 / Invalid asset ID');
@@ -24,11 +25,15 @@ export function validateCreation(value:unknown):CreationItem {
 export function parseCreationBundle(source:string):CreationBundle {
  if(utf8Length(source)>64*1024*1024)throw Error('素材包不能超过 64 MB / Library exceeds 64 MB');
  const p=JSON.parse(source) as CreationBundle;
- if(!p||p.format!=='haiyue-shader-library'||p.version!==1||!Array.isArray(p.items)||p.items.length>200)throw Error('不支持的素材包 / Unsupported library');
+ if(!p||p.format!=='haiyue-shader-library'||p.version!==1||!Array.isArray(p.items)||p.items.length>MAX_CREATIONS)throw Error('不支持的素材包 / Unsupported library');
  const ids=new Set<string>(),items=p.items.map(value=>{const item=validateCreation(value);if(ids.has(item.id))throw Error('素材 ID 重复 / Duplicate asset ID');ids.add(item.id);return item;});
- return{format:p.format,version:1,items};
+ const favorites=p.builtinFavorites;
+ if(favorites!==undefined && (!Array.isArray(favorites)||favorites.length>MAX_CREATIONS||
+    favorites.some(id=>typeof id!=='string'||!/^builtin-[\w-]{1,72}$/.test(id))||new Set(favorites).size!==favorites.length))
+   throw Error('内置收藏无效 / Invalid built-in favorites');
+ return{format:p.format,version:1,items,...(favorites?.length?{builtinFavorites:favorites}:{})};
 }
-export function creationBundle(items:readonly CreationItem[]){const text=JSON.stringify({format:'haiyue-shader-library',version:1,items},null,2);parseCreationBundle(text);return text;}
+export function creationBundle(items:readonly CreationItem[],builtinFavorites:readonly string[]=[]){const text=JSON.stringify({format:'haiyue-shader-library',version:1,items,...(builtinFavorites.length?{builtinFavorites}:{})},null,2);parseCreationBundle(text);return text;}
 export function filterCreations(items:readonly CreationItem[],kind:CreationKind,query='',favorites=false){const q=query.trim().toLocaleLowerCase();return items.filter(v=>v.kind===kind&&(!favorites||v.favorite)&&(!q||[v.name,v.description,...v.tags].join(' ').toLocaleLowerCase().includes(q))).sort((a,b)=>Number(b.favorite)-Number(a.favorite)||b.updatedAt.localeCompare(a.updatedAt)||a.name.localeCompare(b.name));}
 /** Insert at module scope as one source edit; never place a declaration inside mainImage. */
 export function insertCreationFunction(source:string,item:CreationItem,language:ShaderLanguage){

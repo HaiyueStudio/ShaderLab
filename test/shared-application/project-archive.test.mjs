@@ -102,3 +102,25 @@ test('favorite updates merge with saved and draft metadata, leaving history unch
   await f.archive.remove(p.id);
   await assert.rejects(f.archive.setFavorite(p.id,true));
 });
+
+test('organizing a gallery item merges changes without overwriting newer metadata or consuming a draft', async () => {
+  const f=fixture(), p=f.project();
+  await f.archive.save(p,'poster');
+  const history=await f.archive.history(p.id);
+  p.passes.find(pass=>pass.id==='buffer-a').enabled=true;
+  await f.archive.draft({...p,name:'work in progress',library:{folder:'',favorite:false,tags:['draft']}},'buffer-a','owner');
+  await f.archive.setFavorite(p.id,true);
+  await f.archive.organize(p.id,p.library,{folder:'examples',tags:[],favorite:false});
+  const saved=await f.archive.loadWork(p.id);
+  assert.equal(saved.project.updatedAt,p.updatedAt);
+  assert.equal(saved.thumbnail,'poster');
+  assert.deepEqual(saved.project.library,{folder:'examples',favorite:true,tags:[]});
+  await f.archive.discardDraft(p.id,'other');
+  const draft=await f.archive.restoreDraft(p.id);
+  assert.equal(draft.pass,'buffer-a');
+  assert.equal(draft.project.name,'work in progress');
+  assert.deepEqual(draft.project.library,{folder:'examples',favorite:true,tags:['draft']});
+  assert.deepEqual(await f.archive.history(p.id),history);
+  assert.equal((await f.archive.loadVersion(p.id,history[0].id)).library,undefined);
+  assert.throws(()=>f.archive.organize(p.id,p.library,{folder:'',tags:[''],favorite:false}));
+});

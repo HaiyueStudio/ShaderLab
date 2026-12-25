@@ -15,7 +15,7 @@ import { PASS_LABELS, type ShaderProject, type Channel } from './model.js';
 import { builtinTexture } from './builtinTextures.js';
 
 import { createTutorialLab, element } from './tutorialLab.js';
-import { formulaDiagram } from './tutorialFormula.js';
+import { formulaDiagram, diagramSearchText } from './tutorialFormula.js';
 
 const groupedChapters = TUTORIAL_STAGES.map((_, stage) => TUTORIAL_CHAPTERS.filter((c) => c.stage === stage));
 const chapterNumbers = new Map(TUTORIAL_CHAPTERS.map((c, index) => [c.id, index + 1]));
@@ -120,6 +120,10 @@ export class TutorialPage {
       }
     };
   }
+  revisit() {
+    this.drawer.close();
+    this.article.querySelector<HTMLElement>('#tutorial-title')?.focus({ preventScroll: true });
+  }
   get currentId() {
     return this.current.id;
   }
@@ -144,7 +148,7 @@ export class TutorialPage {
     bar.value = count;
     document.getElementById('tutorial-continue')!.textContent =
       count === total ? '复习本章' : this.learned.has(this.current.id) ? '下一未学章节' : '继续学习';
-    const found = searchTutorials(this.search.value);
+    const found = searchTutorials(this.search.value, diagramSearchText);
     this.counter.textContent = found.length + ' / ' + TUTORIAL_CHAPTERS.length + ' 章';
     const matches = new Set(found);
     const stageLinks = document.querySelectorAll('#tutorial-stages a');

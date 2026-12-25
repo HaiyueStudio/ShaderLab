@@ -182,7 +182,15 @@ async function showReadOnly(payload:string){const project=decodeShare(payload);c
 function basename() { return workspace.document.state.name.replace(/[<>:"/\\|?*\x00-\x1f]/g, '-').trim() || 'shader'; }
 function exportProject() { download(JSON.stringify(workspace.document.serialize(), null, 2), `${basename()}.hyshader`, 'application/json'); }
 function setRoute(next: string) {
-  if(route==='tutorial')tutorial.hide();
+  if (route === 'tutorial') {
+    if ((next === 'tutorial' || next.startsWith('tutorial/')) &&
+        findTutorial(next.split('/')[1] ?? tutorial.currentId).id === tutorial.currentId) {
+      tutorial.revisit();
+      history.replaceState(null, '', '#tutorial/' + tutorial.currentId);
+      return;
+    }
+    tutorial.hide();
+  }
   if(readOnlyPayload&&next!=='editor')clearReadOnly();
   if (next === 'editor' && route !== 'editor') {
     editorReturnRoute = route === 'tutorial' ? 'tutorial/' + tutorial.currentId : route === 'practice' ? 'practice/'+practice.currentId : 'gallery';

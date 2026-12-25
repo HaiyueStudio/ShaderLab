@@ -2441,7 +2441,7 @@ export const TUTORIAL_CHAPTERS: TutorialChapter[] = [
 ];
 export function findTutorial(id: string) { return TUTORIAL_CHAPTERS.find(chapter => chapter.id === id) ?? TUTORIAL_CHAPTERS[0]!; }
 let index: string[] | undefined;
-export function searchTutorials(query: string) {
+export function searchTutorials(query: string, supplemental?: ReadonlyMap<string, string>) {
   const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   if (!words.length) return TUTORIAL_CHAPTERS.slice();
   const documents = index ??= TUTORIAL_CHAPTERS.map(chapter => [
@@ -2451,5 +2451,8 @@ export function searchTutorials(query: string) {
     ...chapter.references.map(id => TUTORIAL_REFERENCES[id]!.author), code[chapter.id],
     bufferSources[chapter.id] ?? '',
   ].join(' ').toLowerCase());
-  return TUTORIAL_CHAPTERS.filter((_,i) => words.every(word => documents[i]!.includes(word)));
+  return TUTORIAL_CHAPTERS.filter((chapter,i) => {
+    const extra = supplemental?.get(chapter.id)?.toLowerCase();
+    return words.every(word => documents[i]!.includes(word) || extra?.includes(word));
+  });
 }

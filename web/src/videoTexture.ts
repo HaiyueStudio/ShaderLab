@@ -38,6 +38,33 @@ export class VideoSource {
     }
   }
   reset() { this.failedPlayback = false; this.video.currentTime = 0; }
+  async seekFrame(seconds: number, cancelled: () => boolean) {
+    const video = this.video;
+    const target = Number.isFinite(video.duration) && video.duration > 0 ? seconds % video.duration : seconds;
+    const ready = () => !video.seeking && video.readyState >= 2;
+    if (cancelled() || this.dead || (video.currentTime === target && ready())) return;
+    video.pause();
+    if (video.currentTime !== target) video.currentTime = target;
+    if (ready()) return;
+    await new Promise<void>((resolve, reject) => {
+      const finish = (failure?: Error) => {
+        clearInterval(poll);
+        clearTimeout(timer);
+        for (const event of events) video.removeEventListener(event, check);
+        failure ? reject(failure) : resolve();
+      };
+      const check = () => {
+        if (cancelled() || this.dead) finish();
+        else if (video.error) finish(new Error('视频帧解码失败。'));
+        else if (ready()) finish();
+      };
+      const events = ['seeked', 'loadeddata', 'canplay', 'error'];
+      const poll = setInterval(check, 50);
+      const timer = setTimeout(() => finish(new Error('等待视频定位超时。')), 15000);
+      for (const event of events) video.addEventListener(event, check);
+      check();
+    });
+  }
   step(seconds: number) {
     this.video.pause();
     const end = this.video.duration;

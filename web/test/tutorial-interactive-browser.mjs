@@ -91,15 +91,33 @@ await runEditorBrowserScenario({
     await shot('editing');
     await cdp.call('Input.insertText', { text: 'let d = ;' });
     await nextPaint();
+    await click('nav-tutorial');
+    assert.deepEqual(await editorState(), ['true', '收起代码', true]);
     await click('lesson-edit');
     assert.deepEqual(await editorState(), ['false', '编辑代码', false]);
+    await evaluate(`document.querySelector('#tutorial-outline a[href="#tutorial/circle"]').click()`);
     assert.equal(await evaluate('document.querySelector("#lesson-slider").disabled'), true);
     await click('lesson-edit');
     assert.deepEqual(await editorState(), ['true', '收起代码', true]);
     assert.ok(await evaluate('document.querySelector("#lesson-editor").textContent.includes("let d = ;")'));
     await click('lesson-run');
     await waitFor(() => evaluate('!!document.querySelector(".lesson-status.error")'), 'compilation error');
+    if (await evaluate('document.getElementById("lesson-play").getAttribute("aria-pressed")==="true"'))
+      await click('lesson-play');
+    await evaluate('document.querySelector("#lesson-editor .cm-content").focus()');
+    for (const type of ['keyDown', 'keyUp'])
+      await cdp.call('Input.dispatchKeyEvent', {
+        type,
+        modifiers: 2,
+        key: 'z',
+        code: 'KeyZ',
+        windowsVirtualKeyCode: 90,
+      });
+    await nextPaint();
     await click('lesson-edit');
+    await ready();
+    assert.equal(await evaluate('document.querySelector("#lesson-slider").disabled'), false);
+    assert.equal(await evaluate('document.getElementById("lesson-play").getAttribute("aria-pressed")'), 'false');
     await click('lesson-reset');
     await ready();
     assert.equal(await evaluate('document.querySelector("#lesson-slider").disabled'), false);

@@ -1,5 +1,5 @@
 import {PASS_IDS,validateProject,codeTabs,cameraFacing,type ShaderProject,type TextureAsset,type CodeId,type ShaderLanguage} from '../domain/model.js';
-import {withFavorite,type LibraryProject} from '../domain/library.js';
+import {validateLibrary,type LibraryMetadata,type LibraryProject} from '../domain/library.js';
 import {languageOf} from '../domain/sourceLanguage.js';
 import {equalData} from '../domain/values.js';
 import type {ShaderEnvironment} from '../ports/services.js';
@@ -143,13 +143,32 @@ export class ProjectArchive {
     return {works: items.sort((a,b) => b.project.updatedAt.localeCompare(a.project.updatedAt)), unreadable};
   }
 
-  async setFavorite(id: string, favorite: boolean) {
+  setFavorite(id: string, favorite: boolean) {
+    return this.updateLibrary(id, {favorite});
+  }
+
+  // Only apply fields changed in the dialog. The saved work and its draft may have diverged.
+  organize(id: string, before: LibraryMetadata | undefined, after: LibraryMetadata) {
+    validateLibrary(after);
+    const patch: Partial<LibraryMetadata> = {};
+    if ((before?.folder ?? '') !== after.folder) patch.folder = after.folder;
+    if ((before?.favorite ?? false) !== after.favorite) patch.favorite = after.favorite;
+    if (JSON.stringify(before?.tags ?? []) !== JSON.stringify(after.tags)) patch.tags = [...after.tags];
+    if (!Object.keys(patch).length) return Promise.resolve();
+    return this.updateLibrary(id, patch);
+  }
+
+  private async updateLibrary(id: string, patch: Partial<LibraryMetadata>) {
     await this.backend.run(async tx => {
       const record = this.record(await tx.get(key(id)));
       if (!record?.saved || record.deletedAt || record.id !== id || record.saved.project.id !== id)
         throw Error('作品不存在。');
       // A newly saved snapshot may also be referenced by a history entry.
-      const update = (s: Snapshot) => ({...s, project: withFavorite(s.project, favorite)});
+      const update = (s: Snapshot) => {
+        const library = {tags: [], folder: '', favorite: false, ...s.project.library, ...patch};
+        validateLibrary(library);
+        return {...s, project: {...s.project, library}};
+      };
       record.saved = update(record.saved);
       if (record.draft) record.draft.snapshot = update(record.draft.snapshot);
       await tx.set(key(id), record);

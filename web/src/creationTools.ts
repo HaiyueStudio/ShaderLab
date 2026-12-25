@@ -18,13 +18,27 @@ const L=localizeText;
 export interface CreationPorts extends ProductPorts{library:CreationLibrary;selection():string}
 const kindName=(kind:CreationKind)=>L({function:'函数',template:'效果模板',preset:'参数预设'}[kind],{function:'Functions',template:'Effect templates',preset:'Parameter presets'}[kind]);
 export function installCreationTools(p:CreationPorts){
- async function show(){p.flush();const owner=p.app.state.session,capturedPass=p.app.state.activePass,captured=p.selection(),language=languageOf(p.app.state.project,capturedPass),view=productDialog(L('创作素材库','Creation library'));view.root.id='creation-library';let kind:CreationKind='function',query='',favorites=false,items=await p.library.list();
+ async function show(){p.flush();const owner=p.app.state.session,capturedPass=p.app.state.activePass,captured=p.selection(),language=languageOf(p.app.state.project,capturedPass),view=productDialog(L('创作素材库','Creation library'));view.root.id='creation-library';let kind:CreationKind='function',query='',favorites=false,snapshot=await p.library.inspect();
   const assert=()=>{if(owner!==p.app.state.session)throw Error(L('作品已切换，请重新打开素材库','Project changed. Reopen the library.'));};
   const run=(label:string,fn:()=>unknown,id?:string)=>{const b=el('button',label,'secondary');b.type='button';if(id)b.id=id;b.onclick=()=>{if(b.disabled)return;b.disabled=true;view.error.textContent='';void Promise.resolve().then(()=>{assert();return fn();}).catch(e=>view.error.textContent=String(e instanceof Error?e.message:e)).finally(()=>b.disabled=false);};return b;};
   const tabs=el('nav','','creation-tabs'),filters=el('div','','product-row'),search=el('input'),star=run(L('只看收藏','Favorites'),()=>{favorites=!favorites;star.setAttribute('aria-pressed',String(favorites));draw();});search.type='search';search.placeholder=L('搜索名称、说明或标签','Search names, descriptions or tags');search.ariaLabel=search.placeholder;search.oninput=()=>{query=search.value;draw();};star.prepend(icon('star'));star.setAttribute('aria-pressed',String(favorites));filters.append(search,star);const list=el('div','','creation-list'),save=el('section','','creation-save'),transfer=el('div','','product-row');
   for(const value of CREATION_KINDS){const b=run(kindName(value),()=>{kind=value;for(const tab of tabs.querySelectorAll('button'))tab.setAttribute('aria-selected',String(tab===b));draw();});b.dataset.kind=value;b.role='tab';b.setAttribute('aria-selected',String(value===kind));tabs.append(b);}tabs.role='tablist';
-  const reload=async()=>{items=await p.library.list();if(view.root.isConnected)draw();};
-  function draw(){list.replaceChildren();save.replaceChildren();const found=filterCreations(items,kind,query,favorites);if(!found.length)list.append(el('p',L('没有匹配素材','No matching assets'),'muted'));
+  const reload=async()=>{snapshot=await p.library.inspect();if(view.root.isConnected)draw();};
+  const warning=el('div','','product-row');
+  function draw(){
+   const {items,unreadable}=snapshot;
+   warning.replaceChildren();
+   warning.hidden=!unreadable.length;
+   if(unreadable.length){
+    const label=L('删除损坏记录','Delete unreadable entries');
+    warning.append(el('p',L('以下素材无法读取，已保留并跳过导出','Unreadable assets retained and excluded from export')+' · '+unreadable.join(', ')),
+     run(label,async()=>{
+      if(!confirm(L('永久删除以下损坏记录？此操作无法撤销。','Permanently delete these unreadable entries? This cannot be undone.')+'\n'+unreadable.join(', ')))return;
+      await p.library.discardUnreadable(unreadable);
+      await reload();
+     }));
+   }
+   list.replaceChildren();save.replaceChildren();const found=filterCreations(items,kind,query,favorites);if(!found.length)list.append(el('p',L('没有匹配素材','No matching assets'),'muted'));
    for(const item of found){const card=el('article','','creation-card'),heading=el('div','','product-row'),fav=run('',async()=>{await p.library.save({...item,favorite:!item.favorite});await reload();});fav.append(icon('star'));fav.setAttribute('aria-pressed',String(!!item.favorite));fav.ariaLabel=item.favorite?t('取消收藏'):L('收藏素材','Favorite asset');heading.append(el('h3',item.name),fav);card.append(heading,el('p',item.description,'muted'),el('small',item.tags.join(' · '),'muted'));
     const detail=el('details'),summary=el('summary',L('查看内容','View contents')),code=el('pre');code.textContent=item.kind==='function'?item.sources[language]??L('没有当前语言版本','No source for current language'):item.kind==='preset'?item.parameters.map(v=>`iParams[${v.slot}] · ${v.name} (${v.kind}) = ${v.value}`).join('\n'):item.project.passes.filter(v=>v.enabled).map(v=>v.id+'\n'+sourceOf(item.project,v.id)).join('\n\n');detail.append(summary,code);card.append(detail);
     const use=run(item.kind==='function'?L('插入到当前页顶部','Insert at module top'):item.kind==='template'?L('由模板创建作品','Create from template'):L('应用参数预设','Apply parameter preset'),async()=>{p.flush();assert();if(item.kind==='function'){if(p.app.state.activePass!==capturedPass||languageOf(p.app.state.project,capturedPass)!==language)throw Error('Pass / language changed');p.app.setSource(capturedPass,insertCreationFunction(sourceOf(p.app.state.project,capturedPass),item,language),language);p.changed();view.root.close();}else if(item.kind==='template'){await p.open(instantiateTemplate(item,crypto.randomUUID(),new Date().toISOString()));view.root.close();}else{const parameters=applyCreationPreset(p.app.state.project.parameters??[],item);p.app.configureParameters(parameters);p.runtime()?.setParameters(parameters);p.changed();view.error.textContent=L('已应用参数预设','Parameter preset applied');}});use.dataset.use=item.id;if(item.kind==='function')use.disabled=!item.sources[language];card.append(use);
@@ -35,7 +49,7 @@ export function installCreationTools(p:CreationPorts){
    save.append(run(L('保存到素材库','Save to library'),async()=>{p.flush();const base={id:crypto.randomUUID(),name:name.value.trim(),description:description.value.trim(),tags:[...new Set(tags.value.split(/[,，]/).map(v=>v.trim()).filter(Boolean))],favorite:true,updatedAt:new Date().toISOString()},item:CreationItem=kind==='function'?{...base,kind,sources:{[language]:source!.value}}:kind==='template'?{...base,kind,project:p.app.snapshot()}:{...base,kind,parameters:[...p.app.state.project.parameters??[]]};await p.library.save(item);await reload();},'creation-save'));
   }
   transfer.append(run(L('导入素材包','Import library'),()=>{const file=el('input');file.type='file';file.accept='.hylib,application/json';file.onchange=()=>{void(async()=>{try{const selected=file.files?.[0];if(!selected)return;if(selected.size>64*1024*1024)throw Error('Library exceeds 64 MB');const result=await p.library.import(await selected.text());await reload();view.error.textContent=L('导入完成','Imported')+` · +${result.added} / ${result.skipped} skipped / ${result.conflicts} copies`;}catch(e){view.error.textContent=String(e);}})();};file.click();}),run(L('导出素材库','Export library'),async()=>p.download(await p.library.export(),'ShaderLab-library.hylib','application/json'),'creation-export'));
-  view.body.append(tabs,filters,list,save,transfer);draw();return view;
+  view.body.append(tabs,filters,warning,list,save,transfer);draw();return view;
  }
  function engineExport(hya = false) {
   p.flush();

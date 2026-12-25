@@ -1,5 +1,131 @@
 # ShaderLab 技术债审计
 
+## 2026-12-25 修复与复测
+
+本次复审的 **11 项均已修复**。下表对应修复后的代码。后文保留 `f74f93a` 的问题描述、原行号与复现方法。
+
+| 编号 | 改动 | 验证 |
+|---|---|---|
+| F028 | `web/src/tutorialPage.ts:123` 与 `main.ts` 在重复进入同章时复用实验。 | Chrome 中分别点击顶部入口与当前目录项，检查代码、展开状态和撤销记录。 |
+| F029 | `web/src/studioInput.ts:45` 按帧恢复三行键盘位图，向前跳帧合并短按，倒退只恢复目标帧。 | `web/test/studio.test.mjs` 覆盖短按、跳帧、重复读取、回退和离线复制。 |
+| F030 | `shared/application/project-archive.ts:151` 合并本次变更的元数据，图库整理不再触发完整保存。 | 断言草稿内容、Pass、所有者、历史、缩略图、保存时间和并发收藏。 |
+| F031 | `mobile/src/platform/archive-backend.ts:44` 兼容旧 JSON 归档，在非活动文件中完成写入后原子替换索引，清理失败可重试。 | NativeScript 文件和 Android 重命名替身覆盖第二次写入失败、发布失败、遗留暂存文件、旧文件占用、重启与多实例串行。 |
+| F032 | `shared/application/creation-library.ts:68` 隔离无效数据，保留损坏键，读写错误继续抛出。两端列出遗漏，确认清理时再次校验。 | 错误 JSON、结构异常、ID 冲突、恢复后避免误删、存储失败均有测试。 |
+| F033 | `web/src/videoTexture.ts:41` 等待视频定位和解码，`runtime.ts` 在反馈重放期间逐帧同步。无视频时不增加等待。 | Chrome 生成带短暂闪光的 WebM，定位到 1.2 秒后分别校验反馈峰值和当前帧。单测覆盖取消与帧序。 |
+| F034 | `web/src/tutorialLab.ts:339` 检查上次运行版本，撤销后收起恢复原实验。暂停时播放器只唤醒一帧显示结果。 | Chrome 执行错误代码、暂停、撤销、收起，断言报错消除、控件恢复、暂停保持。 |
+| F035 | `web/package.json` 与 `.github/workflows/static.yml:54` 接入两套教程浏览器回归，复用已有构建。 | 本地运行 `npm run test:tutorial -w ./web`。 |
+| F036 | `shared/domain/creationLibrary.ts:9` 与应用层统一 200 项自定义素材上限，内置收藏写入 v1 可选字段，兼容旧包。 | 188、189、200、201 项边界，收藏迁移和旧包导入，Chrome 下载与重启。 |
+| F037 | `web/src/tutorialFormula.ts:45` 注入图例索引，支持正文和图例混合检索。 | “体积 光程”“半亮宽度”“锯齿波”均命中对应章节。 |
+| F038 | `scripts/editor-e2e/browserDriver.mjs:33` 等待 Chrome 正常退出，超时才终止本次子进程。仅对核验过的临时目录异步重试清理。 | 设置 `SHADERLAB_E2E_DEBUG=1` 核对退出状态和耗时。负载高时曾延迟退出，已补充迟到的退出事件处理，并清除本轮遗留目录。模拟延迟退出时只清理一次，最终复跑两套教程时均正常退出并删除了各自的临时目录。 |
+
+分层检查、类型检查、生产构建和全量单测通过。共享应用 105 项、共享 UI 17 项、Web 477 项、移动端 93 项，共 692 项通过，1 项仅 macOS 执行。浏览器定向验证教程、工作台、视频纹理和素材库。未运行移动真机断电、iOS 原生文件系统和远端 CI。视频逐帧解码的开销随跳转距离增加。移动归档首次写入会创建新索引，旧版本无法识别新索引，降级前应从新版导出作品。
+
+## 2026-12-25 复审基线 · f74f93a
+
+基线为干净的 `main`，与 `origin/main` 同步。以下为修复前的审计快照。F001–F027 沿用历史 **RESOLVED** 状态，未发现需要重开的同一缺陷。历史中的依赖公告结论只代表当时的检查。F030 是另一条写入路径，F035 涉及上次接入 CI 之后新增的套件。
+
+### 执行摘要
+
+- **审计时新增 11 项，High 1 项、Medium 8 项、Low 2 项。** 优先保护临时代码、录制内容和草稿，再处理异常恢复与测试覆盖。本轮没有发现需要整体重写的依据。
+- **F028** 重复点击当前教程入口就能清空未转存的编辑，章节地址保持不变。已在 Chrome 复现。
+- **F029、F033** 录制器漏掉帧间短按，视频反馈工程在时间轴跳转时也可能从错误的历史画面继续。共同的验收标准是让同一输入在同一时刻得到一致的输出。
+- **F030、F031** 移动端编辑作品元数据会让恢复提示消失。原生后端按文件替换，批量导入中途失败会留下部分结果。
+- **F032、F036** 一条损坏记录可以阻断整个素材库。合法的 189 条自定义素材包也会被空库拒绝。
+- **F034、F035、F037、F038** 教程编辑与诊断同步、自动回归、搜索和 Chrome 临时目录清理都有可局部落地的改进。
+- 边界检查、类型检查、构建通过。默认测试 **683 通过、1 跳过、0 失败**。这些结果没有覆盖下方所有交互和设备情形。
+
+### 实际架构与变更热点
+
+`shared/domain` 管工程校验、参数与教程资料，`shared/application` 管会话修订、保存和编译提交。平台后端通过存储及预览端口接入。Web 与移动端共用部分编辑器视图，Web 的教程实验、代码编辑和动态图仍由浏览器实现。移动图库也有直接写归档的入口。这与 G02、G07 的分层基本吻合，风险集中在绕过编辑会话的写入与平台能否兑现相同的提交语义。参见 `docs/for-ai/adr/2026-10-16-g02-shared-application.md:7`、`docs/for-ai/adr/2026-10-17-g07-shared-editor-views.md:7`、`mobile/src/pages.ts:227–259`。
+
+Web 入口切换页面，教程实验自行持有临时工程、播放器与 CodeMirror。工作台运行时按帧读取输入、管理双缓冲与时间轴，导出可以复用录制轨道。高频改动与大文件的交集包括 `web/src/main.ts:184–209`、`web/src/runtime.ts:99–139` 和 `mobile/src/pages.ts:227–259`。这些文件的优先检查点分别是路由生命周期、按帧状态和持久化边界。规模本身不计作缺陷。
+
+### 发现清单
+
+S 表示局部修复及回归，M 表示跨组件调整，L 表示涉及持久化协议或跨帧重放。严重度按用户影响、可恢复性和触发条件估计。表中“模拟”与“静态”分别表示有替身实验、仅核对代码路径。
+
+| ID | 类别 | File:Line | 严重度 | 工作量 | 触发与影响 | 建议 |
+|---|---|---|---|---|---|---|
+| F028 RESOLVED | 教程 / 编辑生命周期 | `web/src/main.ts:184–185,205,660`、`web/src/tutorialPage.ts:126–131,190–203,384–392`、`web/src/tutorialLab.ts:357,424–428` | High | S | **Chrome 复现**。编辑圆形章节后再次点击顶部「教程」，地址仍为 `#tutorial/circle`，但编辑器被销毁，重开修改消失。目录中当前章节也走同一入口。提示只要求切换章节前转存。 | 先解析目标章节，命中当前章节时复用实验实例并处理抽屉和焦点。只在真正离开时释放。 |
+| F029 RESOLVED | 录制 / 回放 / 导出 | `web/src/keyboardTexture.ts:10–28`、`web/src/studioInput.ts:38–54,74–76`、`web/src/runtime.ts:709,833,993–996`、`web/src/mediaExport.ts:195–196` | Medium | M | **Node 复现**。两次采样间完成空格按下和松开，实时三行 held/pressed/toggle 为 0/255/255，轨道两帧均为空数组，重放变为 0/0/0。开关状态可持续偏离，使用录制轨道的导出也受影响。 | 保存按键边沿或三行状态。明确跳帧、回退与单帧脉冲的重建规则。 |
+| F030 RESOLVED | 移动图库 / 草稿 | `mobile/src/pages.ts:227,232–240,249–259`、`mobile/src/storage.ts:32–33`、`shared/application/project-archive.ts:72,82–84,146–156` | Medium | M | **内存归档复现**。有草稿时从图库整理文件夹，已保存版本获得新时间戳，完整 save 把较旧草稿移入 draft-checkpoint，重开不再提示恢复。代码暂时仍在有限历史中。 | 沿用收藏的元数据事务模式，只合并被修改的字段，保留草稿身份、源码、活动 Pass 和历史。 |
+| F031 RESOLVED | 原生存储 / 事务契约 | `shared/ports/archive.ts:1–11`、`mobile/src/platform/archive-backend.ts:9–24`、`shared/application/creation-library.ts:13–16` | Medium | L | **模拟故障复现**。同一事务写两项，第二次 Android 文件重命名失败，调用报错，重建后端后第一项已经可读。单个文件原子替换没有覆盖整批写入。 | 先为多键导入增加可恢复的批次清单，最后切换可见版本，再回收旧数据。 |
+| F032 RESOLVED | 素材库 / 错误隔离 | `shared/application/creation-library.ts:9–15`、`web/src/creationTools.ts:21,26`、`mobile/src/platform/creation-tools.ts:24,33` | Medium | M | **内存后端复现**。空库能列出 12 项，加入一条 `creation:item:broken = {}` 后，列举、保存合法项、导入和导出均抛“素材 ID 无效”。两端共用此逻辑。 | 统一逐条扫描，区分校验失败与存储故障，保留损坏键，让用户能读取正常项并处理坏项。 |
+| F033 RESOLVED | 视频纹理 / 反馈定位 | `web/src/timeline.ts:103–109`、`web/src/runtime.ts:73–78,105–135,403,498,611,758–765`、`web/src/videoTexture.ts:40–44`、`web/README.md:41` | Medium | L | **静态确认时序缺口**。定位时视频先暂停归零，反馈逐帧重算期间没有同步推进视频，结束才设目标时间。正在 seek 的视频还会跳过纹理更新，最终一次重绘不能修复已累积的历史。 | 先对依赖视频的反馈链明确限制精确定位和循环，再按帧同步解码、上传与提交。保留无视频快路径。 |
+| F034 RESOLVED | 教程 / 诊断一致性 | `web/src/tutorialLab.ts:128–137,322–339,355–364`、`web/src/tutorialPlayer.ts:46–55,101–106` | Medium | S | **Chrome 复现**。运行错误源码，撤销到原文但不再运行，收起代码后参数已解锁，错误仍留在页面。关闭条件只比较编辑内容和打开时的快照，没有核对上次运行的版本。 | 跟踪上次提交或失败的源码版本。回到原文且与最后运行不一致时恢复原实验，保留暂停状态。 |
+| F035 RESOLVED | 测试 / CI | `web/package.json:20–23`、`test/shared-ui/legacy-browser.mjs:4`、`.github/workflows/static.yml:38–57`、`web/test/tutorial-interactive-browser.mjs:8`、`web/test/tutorial-plots-browser.mjs:9` | Medium | S | **脚本核对**。默认单测只选 `*.test.mjs`，默认浏览器清单和 Pages 检查也没有调用新增的两个教程浏览器套件。已有 tutorial-browser 不能替代它们。 | 增加复用现成构建的 `test:tutorial`，串入 Web 浏览器命令和 Pages verify。 |
+| F036 RESOLVED | 素材库 / 容量规则 | `shared/application/creation-library.ts:9–15`、`shared/domain/creationLibrary.ts:24–31`、`README.md:74` | Medium | M | **边界复现**。189 条自定义函数能生成合法包，却在空库导入时报“不支持的素材包”。应用层先排除内置项计数，再把 12 个内置项带进 200 项的包校验。188 条可导入。 | 分开计算包大小和库容量，统一保存、导入和导出对内置项的处理，容量不足给出可操作的错误提示。 |
+| F037 RESOLVED | 教程 / 搜索 | `web/src/tutorialPage.ts:147,230`、`shared/domain/tutorials/tutorialContent.ts:2444–2453`、`web/src/tutorialFormula.ts:50–54`、`web/src/tutorialPlots/advanced.ts:83,299`、`web/src/tutorialPlots/scene.ts:323` | Low | S | **Node 复现**。搜索“半亮宽度”“锯齿波”“光程”均漏掉对应图例所在章。新增讲解存在于 Web 绘图定义中，共享索引只收录原章节字段等。 | 搜索索引允许 Web 注入纯文本补充字段，对一次查询中的多词统一匹配。共享层不导入 Canvas。 |
+| F038 RESOLVED | 测试资源 / Windows | `scripts/editor-e2e/browserDriver.mjs:46,63,213–228` | Low | S | **本轮观察**。Chrome 用例成功退出后清理独立 profile 出现 EPERM 警告，稍后可删除。现有代码已有重试，但失败只写警告。本轮目录已清理，没有证据表明这会关闭 Codex。 | 区分正常退出与强制终止，记录退出事件、耗时和清理失败状态，仅对本次生成且路径已核对的目录延迟重试。 |
+
+### 最值得先修的五项
+
+1. **F028，保住当前章节的编辑会话。** 在 `web/src/main.ts:184` 进入 `tutorial.hide()` 之前，先把 `tutorial`、显式章节 ID 和回退 ID 解析成实际目标。相同章节只关闭目录、定位标题，避免销毁实验。测试分别覆盖编辑区展开、收起两种状态，点击顶部入口和当前目录项后，验证修改、撤销栈及选中步骤保留。真正切换章节仍按现有提示处理。
+2. **F029，为录制定义可重放的键盘样本。** 在 `web/src/studioInput.ts:74–76` 采集 `endFrame()` 前的 held、pressed、toggle。可按位存储，避免逐帧保存整张 RGBA 纹理。由 `KeyboardState` 提供统一读写方法。重复读取同一输出帧不得再次翻转开关，跨多个输入帧时要处理累计边沿。扩展 `web/test/studio.test.mjs:337–357`，增加同帧按下松开、低帧率、倒退和离线回放一致性用例。
+3. **F030，分离作品整理和保存源码。** 给 `shared/application/project-archive.ts:146–156` 的字段级写入补一个受限的 library patch。用最新归档记录合并文件夹、标签和收藏差量，不能用弹窗打开时的工程快照覆盖后续保存。替换 `mobile/src/pages.ts:259` 的完整 save。回归用例先存 A、再写草稿 B，整理后应仍可恢复 B，读取保存版本仍为 A。
+4. **F031，兑现批量事务的提交边界。** 在 `mobile/src/platform/archive-backend.ts:17–23` 先写新批次的暂存内容，全部成功后原子发布清单。重开时只读取已提交批次，延后清理旧文件。保留旧版本无清单文件的读取兼容。用第二次写入失败、清单切换前终止、切换后清理失败三种场景验收，重开只能看到完整旧批次或完整新批次。
+5. **F032，允许从单条损坏中恢复。** 将 `shared/application/creation-library.ts:9–15` 的重复枚举提取为共享读取函数，返回有效项和不可读键。只隔离可以判定为坏记录的异常，I/O 失败继续向上传递。正常素材可浏览，导出时明确列出遗漏。不能可靠核算冲突和容量时保护写入，提供备份或移除坏项的路径。补测坏项与正常项并存、后端拒绝读取和同 ID 冲突。
+
+### 低成本优先项
+
+- [x] F028 在相同教程路由上保留现有实验对象，补点击当前章节回归。
+- [x] F034 运行失败后撤销并收起，断言错误清除且有效预览恢复。只清空错误文字无法覆盖“上次运行成功但画面过期”的情况。
+- [x] F035 统一运行 `node test/tutorial-interactive-browser.mjs` 与 `node test/tutorial-plots-browser.mjs`，沿用当前 Chrome 参数，避免重复构建。
+
+### 看起来可疑但应该保留的设计
+
+- `web/src/renderPlan.ts:4–12` 与 `web/src/runtime.ts:638–649` 对无历史依赖的 Pass 复用纹理。只有需要读上一帧的源才额外分配，给所有 Pass 强制双缓冲会增加显存占用。
+- `web/src/tutorialPlayer.ts:46–59,90–113` 将准备、过期检查与释放串行化。匹配同一缓存键时只更新参数。这是防止异步结果乱序和重复编译的保护，F034 应在编辑会话补齐状态同步。
+- `web/src/studioInput.ts:84,108,153–166` 断开音频时保留会话文件集合，`web/src/resources.ts:161–171` 允许再次选择和移除文件，`web/src/runtime.ts:553` 在更换工程时清空。保留列表有明确用途，录音轨道的释放需要单独验证。
+- `shared/application/project-archive.ts:76–80,146–156` 先写记录再清理不再引用的资产，收藏只更新元数据。这些约束应在 F030、F031 的改动中保留。
+
+### 待维护者确认
+
+- `web/README.md:51` 的“停止”是否包括用户点击暂停？`web/src/workspace.ts:53` 经 `web/src/runtime.ts:602–609` 暂停播放时不会主动断开 Spectrum。隐藏页面、断开输入和销毁有释放路径，见 `web/src/runtime.ts:1065–1068`、`web/src/inputPanel.ts:151–152`、`web/src/studioInput.ts:117–123,153–164`。若要暂停即断开，请区分用户操作与定位中的内部暂停。若要保持监听，应明确展示采集中状态。本轮没有打开真实麦克风。
+- F036 的 200 项是单包上限、用户自建素材上限，还是含内置项的总上限？无论沿用哪种口径，都应区分格式错误、空间不足与合并冲突。
+- `web/src/tutorialSteps.ts:198–204,216–232` 和 `web/src/tutorialExperiments.ts:142–147,171–174` 依赖固定 WGSL 片段定位、替换。当前 87 章校验通过。若计划开放外部章节编写，再考虑稳定的教学片段标识和缺失时的降级提示。
+
+### 证据、范围与限制
+
+- 复核了既有报告、README、Web 和移动清单、`docs/for-ai/adr/` 两份架构决策、移动构建及语言文档，检查了工程状态、平台边界、渲染、存储、依赖配置、错误处理、测试、文档和资源回收。安全卫生仅做常规防御性检查，本轮没有新增已确认的安全漏洞结论。
+- Windows，Node 24.19.0，npm 12.2.2。`npm run check:boundaries`、`npm run typecheck`、`npm run build` 和 `npm test` 均成功。共享应用 102、共享 UI 17、Web 474、移动端 90 项通过。另有 1 项仅 macOS 运行，见 `mobile/test/canvas-image-data.test.mjs:17`。未安装 knip、madge、depcheck、c8、nyc，无仓库覆盖率脚本，本轮不报告覆盖率。
+- 另用独立 Chrome 会话在 `#tutorial/circle` 复现 F028、F034。F028 观察编辑前后路由、文本、展开状态和调参控件，F034 观察编译报错、撤销和收起后的错误节点。未重跑全部浏览器、移动真机、原生打包和跨平台视频解码套件。
+- F029 使用现有构建产物在第 0 帧和 1/60 秒之间执行 down(32)、up(32)，核对实时与回放的三行纹理。F030 使用内存归档，F031 用 NativeScript 文件和 Android rename 替身模拟第二次提交失败，未进行设备断电测试。F032、F036 以独立内存素材库复现，F037 对照图例与实际搜索结果。
+- `npm ls --all --offline` 返回 0 个依赖树问题。在线 `npm audit` 首次请求被沙箱拒绝，联网重试被自动审批拒绝，理由是向外部 npm registry 发送依赖元数据可能泄露私有包信息。**本轮没有获得最新漏洞公告结果**。没有安装或更新依赖。
+- 检查 `git log --oneline -200`、`git log --stat --since="6 months ago"` 与按提交列出的文件名。下表统计 web、mobile、shared、scripts、test 的跟踪代码、样式、脚本和着色器测试夹具，排除依赖、构建产物与 vendored 代码。按换行符计 509 个文件、50,799 行。频次按近六个月触及该文件的提交计数，未追溯重命名前路径。
+
+<details>
+<summary>代码体量与变更频次各前 20 名</summary>
+
+| 排名 | 文件 | 行数 | 文件 | 提交次数 |
+|---|---|---:|---|---:|
+| 1 | `shared/domain/tutorials/tutorialContent.ts` | 2455 | `mobile/src/pages.ts` | 16 |
+| 2 | `web/src/runtime.ts` | 1074 | `web/src/main.ts` | 14 |
+| 3 | `mobile/src/pages.ts` | 943 | `mobile/test/compiler-browser.mjs` | 10 |
+| 4 | `shared/domain/tutorials/advanced.ts` | 902 | `shared/views/i18n.ts` | 10 |
+| 5 | `web/src/main.ts` | 842 | `web/index.html` | 10 |
+| 6 | `web/test/browser-smoke.mjs` | 749 | `web/src/wgsl.ts` | 10 |
+| 7 | `shared/views/tutorial-messages.ts` | 731 | `web/styles.css` | 10 |
+| 8 | `web/src/glsl.ts` | 698 | `web/src/runtime.ts` | 9 |
+| 9 | `scripts/editor-e2e/browserDriver.mjs` | 614 | `mobile/src/gpu-runtime.ts` | 8 |
+| 10 | `mobile/src/gpu-runtime.ts` | 550 | `web/src/codeEditor.ts` | 8 |
+| 11 | `shared/views/japanese.ts` | 525 | `web/src/productTools.ts` | 8 |
+| 12 | `mobile/src/experiments/gui-ui/view.ts` | 492 | `mobile/src/practice.ts` | 7 |
+| 13 | `scripts/webgpu-gate/chrome-runner.mjs` | 486 | `scripts/check-boundaries.mjs` | 7 |
+| 14 | `web/src/tutorialPlots/advanced.ts` | 469 | `web/src/glsl.ts` | 7 |
+| 15 | `web/workbench.css` | 467 | `mobile/src/platform/product-tools.ts` | 6 |
+| 16 | `web/src/tutorialPlots/geometry.ts` | 465 | `shared/application/application.ts` | 6 |
+| 17 | `web/src/tutorialPlots/scene.ts` | 451 | `shared/views/editor-page.ts` | 6 |
+| 18 | `mobile/src/experiments/gui-ui/page.ts` | 449 | `shared/views/japanese.ts` | 6 |
+| 19 | `web/src/portableEngineTargets.ts` | 440 | `web/src/creationTools.ts` | 6 |
+| 20 | `web/src/tutorialLab.ts` | 431 | `web/src/recovery.ts` | 6 |
+
+</details>
+
+---
+
+## 历史审计与修复记录
+
 2026-12-23 · 基线 `01bbb60` 加审查开始时的工作区（31 个修改文件、16 个新增文件）· Web、共享层、移动端及构建发布链路
 
 ## 2026-12-23 修复与复测

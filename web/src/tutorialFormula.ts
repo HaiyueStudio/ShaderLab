@@ -42,6 +42,10 @@ const edge = demo(
 );
 export const diagrams: Diagrams = { ...geometry, ...fields, ...scene, ...inputs, ...advanced, functions: edge };
 
+export const diagramSearchText = new Map(
+  Object.entries(diagrams).map(([id, plot]) => [id, plot.label + ' ' + (plot.explanation ?? '')]),
+);
+
 // The diagrams are independent of project state and also work without WebGPU.
 export function formulaDiagram(id: string) {
   const example = diagrams[id];

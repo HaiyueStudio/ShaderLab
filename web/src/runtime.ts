@@ -121,8 +121,13 @@ export class ShaderRuntime {
         for(const [index,saved] of this.historyFrames)if(saved.fps===fps&&index<=last&&index>first)first=index;
         if(first){this.checkpoint(first,fps,true);this.frame=first;this.time=(first-1)/fps;}
       }
+      const videos = [...active.videos.values()];
       for (let i = first; i <= last; i++) {
         if (cancelled()) return false;
+        if (videos.length) {
+          await Promise.all(videos.map(source => source.seekFrame(i / fps, cancelled)));
+          if (cancelled()) return false;
+        }
         if(reusable && i>first && (i===last||i%300===0))this.checkpoint(i,fps,false);
         this.advanceFrame(fps);
         if (feedback && i % 12 === 11) {
@@ -132,7 +137,6 @@ export class ShaderRuntime {
       }
       if (cancelled()) return false;
       this.assertReady();
-      active.videos.forEach(s => s.video.currentTime = seconds % s.video.duration);
       if (resume) this.setPlaying(true);
       return true;
     } finally {
