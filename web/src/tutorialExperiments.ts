@@ -1,5 +1,6 @@
 import { code, bufferSources } from '../../shared/dist/domain/tutorials/tutorialSources.js';
 import { advancedById } from '../../shared/dist/domain/tutorials/advanced.js';
+import { sourceExcerpt } from './tutorialSteps.js';
 import { passOf, type ShaderProject } from './model.js';
 
 // Use a uniform while dragging and materialize ordinary WGSL literals for editing/export.
@@ -47,7 +48,7 @@ function integer(
     changes: (v) => patterns.map((p) => ({ source: p.replace('$', String(start)), replacement: p.replace('$', v) })),
   };
 }
-function choice(...pairs: [string, string][]): Rule {
+function choice(pair: [string, string], labels = pair, ...extra: [string, string][]): Rule {
   return {
     start: 0,
     target: 1,
@@ -55,8 +56,8 @@ function choice(...pairs: [string, string][]): Rule {
     max: 1,
     step: 1,
     uniform: false,
-    choices: pairs[0]!,
-    changes: (v) => pairs.map(([source, other]) => ({ source, replacement: v === '1' ? other : source })),
+    choices: labels,
+    changes: (v) => [pair, ...extra].map(([source, other]) => ({ source, replacement: v === '1' ? other : source })),
   };
 }
 function decimal(n: number) {
@@ -119,12 +120,15 @@ const rules: Record<string, Rule> = {
   reflection: n('0.0),$);', 64, 16, 1),
   animation: n('sin(iTime*$)', 1.5, 3),
   textures: n('length(p-center)-$', 0.65, 0.35),
-  'mouse-position': choice(['(2.0*iMouse.xy-iResolution.xy)/iResolution.y', 'iMouse.xy/iResolution.xy']),
+  'mouse-position': choice(
+    ['(2.0*iMouse.xy-iResolution.xy)/iResolution.y', 'iMouse.xy/iResolution.xy'],
+    ['居中等比', '归一化 UV'],
+  ),
   'mouse-drag': n('origin,center)-$', 0.006, 0.02, 0.001),
   'keyboard-held': n('keyDirection()*$', 0.4, 0.15),
-  'keyboard-toggle': choice(['keyState(32u,2u)', 'keyState(32u,0u)']),
+  'keyboard-toggle': choice(['keyState(32u,2u)', 'keyState(32u,0u)'], ['按下切换', '按住生效']),
   'keyboard-movement': n('keyDirection()*$*iTimeDelta', 0.6, 1.2),
-  interaction: choice(['65u', '48u'], ['90u', '57u']),
+  interaction: choice(['65u', '48u'], ['A–Z', '0–9'], ['90u', '57u']),
   feedback: n('exp(-$*iTimeDelta)', 1.4, 4),
   atmosphere: n('exp(-$*hitInfo.x)', 0.12, 0.15, 0.001),
   glow: { ...n('', 1, 2), changes: (v) => [{ source: '*emission*', replacement: '*emission*' + v + '*' }] },
@@ -138,7 +142,8 @@ export function lessonExperiment(id: string) {
   function line(value: number) {
     const source = pass === 'image' ? code[id]! : bufferSources[id]!;
     const edits = rule.changes(rule.uniform || rule.step < 1 ? decimal(value) : String(value));
-    let text = source.split('\n').find((line) => line.includes(edits[0]!.source))!;
+    const anchor = edits[0]!.source;
+    let text = sourceExcerpt(source, id === 'functions' ? [anchor, 'let mask ='] : anchor);
     if (value !== rule.start) for (const edit of edits) text = text.replaceAll(edit.source, edit.replacement);
     return text.trim();
   }

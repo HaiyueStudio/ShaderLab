@@ -411,14 +411,26 @@ body:has(#tutorial-drawer[open]) {overflow:hidden}
 .lesson-divider input {position:absolute;inset:0;opacity:0;cursor:ew-resize;width:100%;height:100%;margin:0;touch-action:none}
 .lesson-divider:focus-within {outline:1px solid var(--lime)}
 .lesson-tools {margin-top:10px}
+.lesson-actions hy-tooltip {display:inline-flex}
+.lesson-actions button.icon-button {display:inline-grid;min-height:0;place-items:center;width:34px;height:34px;padding:0;border-radius:8px;color:#bfcedc}
+.lesson-actions button.icon-button:hover:not(:disabled) {color:var(--lime);border-color:var(--hy-hover-border-color);background:var(--hy-hover-bg-color)}
+.lesson-actions #lesson-run {background:var(--lime);color:#07121c;border-color:var(--lime)}
+.lesson-actions #lesson-run:hover {filter:brightness(1.1)}
+.lesson-choices {display:flex;flex-wrap:wrap;align-items:center;gap:4px 20px;margin:9px 0}
+.lesson-choices hy-radio {max-width:100%;line-height:30px;--hy-font-family:Consolas,monospace;--hy-radio-dot-color:var(--lime)}
+.lesson-choices hy-radio[checked] {--hy-radio-text-color:var(--lime)}
+.lesson-choices hy-radio:focus-within {outline:1px solid var(--lime);outline-offset:2px;border-radius:4px}
+@media (pointer:coarse) {.lesson-actions button.icon-button {width:40px;height:40px}.lesson-choices hy-radio {line-height:36px}}
 .lesson-tabs {flex-wrap:nowrap;border-bottom:1px solid var(--line);padding-bottom:10px}
 .lesson-tabs button {flex:1;padding:6px}
-.lesson button[aria-pressed=true],#tutorial-learned[aria-pressed=true] {background:#153937;border-color:#338573;color:var(--lime)}
+.lesson button[aria-expanded=true],.lesson button[aria-pressed=true],#tutorial-learned[aria-pressed=true] {background:#153937;border-color:#338573;color:var(--lime)}
 .lesson-label {justify-content:space-between;margin-top:14px;font-weight:500}
 .lesson-label output,.lesson-step strong {color:var(--lime)}
 .lesson-params input,.lesson-plot input {display:block;width:100%;margin:10px 0;accent-color:var(--lime);cursor:pointer}
-.lesson-key,.lesson-step code {display:block;width:100%;text-align:left;white-space:pre-wrap;overflow-wrap:anywhere;background:#07121c;color:#7cdbff;letter-spacing:0;font:12px/1.65 Consolas,monospace;padding:9px 11px;margin:8px 0;border:1px solid var(--line);border-radius:7px}
-.lesson-key:hover,.lesson-key:focus,.lesson .linked {border-color:var(--lime);color:var(--lime)}
+.lesson-step code {font:inherit;color:inherit}
+.lesson-key {display:block;width:100%;text-align:left;white-space:pre-line;overflow-wrap:anywhere;background:#07121c;color:#d4dbe5;letter-spacing:0;font:12px/1.65 Consolas,monospace;padding:9px 11px;margin:8px 0;border:1px solid var(--line);border-radius:7px}
+.lesson-key:hover:not(:disabled),.lesson-key:focus,.lesson .linked {border-color:var(--lime)}
+.lesson-key:disabled {opacity:1}
 .lesson-step {margin-top:15px}
 .lesson small,.lesson-plot figcaption {display:block;color:#afc0cd;font-size:12px;line-height:1.75;overflow-wrap:anywhere}
 .lesson-params button:last-child {margin-top:10px}
@@ -426,7 +438,16 @@ body:has(#tutorial-drawer[open]) {overflow:hidden}
 .lesson-status.error {color:#ff998a}
 .lesson-editing .tutorial-code {margin-top:10px;height:clamp(180px,32vh,380px)}
 .lesson-plot {margin:10px 0;padding:12px;background:#0e151e;border:1px solid var(--line);border-radius:9px}
-.lesson-plot canvas {display:block;width:100%;max-width:640px;margin:auto}
+.lesson-plot canvas {display:block;width:100%;max-width:580px;margin:0 auto 16px;border-radius:6px;background:#0a131e}
+.lesson-plot p {margin:0 0 16px;color:#c8d7e4;line-height:1.8}
+.lesson-plot label {display:flex;align-items:center;justify-content:space-between;gap:12px;color:#d9e8f4;font-size:13px}
+.lesson-plot output {color:var(--lime);font:600 14px Consolas,monospace}
+.lesson-plot input {min-height:22px;margin:4px 0 8px}
+.lesson-plot figcaption {font-size:13px;font-variant-numeric:tabular-nums}
+@media(max-width:600px){
+ .tutorial-formula {padding:12px;white-space:pre-wrap;overflow-wrap:anywhere}
+ .lesson-plot input {min-height:32px}
+}
 @container (max-width:570px) {.lesson-grid {grid-template-columns:minmax(0,1fr);gap:12px}}
 @media(max-width:760px) {
  #tutorial {padding:14px 14px 0}

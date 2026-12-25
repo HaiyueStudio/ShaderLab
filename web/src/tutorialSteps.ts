@@ -97,6 +97,113 @@ const surface: Record<string, Pair> = {
   atmosphere: ['vec3f(hitInfo.x/10.0)', 'vec3f(exp(-0.12*hitInfo.x))'],
   glow: ['vec3f(emission)', 'vec3f(0.12,1.8,1.2)*emission'],
 };
+// Select the calculation being taught, independently of the expression used to visualize it.
+type Focus = string | [from: string, through: string];
+const firstFocus: Record<string, Focus> = {
+  functions: 'let d =',
+  'keyboard-toggle': 'let held =',
+  'keyboard-movement': ['var position =', 'if (iFrame>0)'],
+  interaction: 'if (iMouse.z>0.0)',
+};
+const secondFocus: Record<string, Focus> = {
+  functions: 'let hard =',
+  circle: ['let aa =', 'return 1.0 - smoothstep'],
+  ellipse: ['let f = dot', 'let fill ='],
+  segments: 'let t = clamp',
+  sdf: 'let boundary =',
+  'rounded-box': 'return sdBox(',
+  boolean: 'let d = min',
+  intersection: 'let d = max',
+  difference: 'let d = max',
+  noise: 'let value = lattice1',
+  'noise-1d-linear': 'let value = noise1',
+  'noise-1d-smooth': 'let value = noise1',
+  'noise-heightmap': ['var color = mix', 'smoothstep(0.4,0.43,h)'],
+  'noise-3d': 'return mix(z0,z1,u.z)',
+  sdf3d: ['let d = sceneDistance', 'let fill ='],
+  'mouse-position': 'if (abs(iMouse.z)',
+  'mouse-drag': 'let line = coverage',
+  'keyboard-toggle': 'let pressed =',
+  'keyboard-movement': ['position += keyDirection', 'position = clamp'],
+  'param-slots': 'let mask =',
+  'workflow-debug': 'let mask =',
+  'workflow-hya': 'let mask =',
+};
+const finalFocus: Record<string, Focus> = {
+  coordinates: 'let p =',
+  color: 'let color = mix',
+  functions: ['let aa =', 'let mask ='],
+  circle: 'let ring =',
+  ellipse: 'let outline =',
+  segments: 'return length(p - (a + t * ab))',
+  curves: ['let flower =', 'let line ='],
+  sdf: 'let band =',
+  'circle-distance': 'let closest =',
+  'plane-distance': ['let normal =', 'let d ='],
+  primitives: ['let q = abs', 'return outside'],
+  'rounded-box': 'let d = sdRoundBox',
+  'capsule-distance': 'let t = clamp',
+  'triangle-distance': 'return select(nearest',
+  'polygon-distance': 'let a = radius',
+  'star-distance': ['let crossing =', 'inside = !inside'],
+  'ellipse-distance': ['let a = axes', 'nearest = min'],
+  'arc-distance': 'return length(p - closest)',
+  transforms: 'let d = scale',
+  boolean: ['let a = sdRoundBox', 'let d = min'],
+  intersection: ['let a = sdRoundBox', 'let d = max'],
+  difference: ['let a = sdRoundBox', 'let d = max'],
+  smooth: ['let h = clamp', 'return mix(b, a'],
+  patterns: ['let row =', 'let local ='],
+  noise: ['let value = lattice1', 'let d = p.y'],
+  'noise-1d-linear': 'return mix(lattice1',
+  'noise-1d-smooth': 'return mix(lattice1',
+  'noise-2d': 'let value = select',
+  'noise-fbm': 'return sum/weight',
+  'noise-heightmap': 'let contour =',
+  'noise-3d': 'let value = noise3',
+  'noise-fbm3d': 'let value = select',
+  warp: ['let q = p+', 'let bands ='],
+  rays: 'let rayDirection =',
+  sdf3d: 'let d = sceneDistance',
+  march: 'return vec2f(t,f32(queries))',
+  'sphere-distance': ['var d = min', 'd = min(d,'],
+  'box-distance-3d': 'return length(max(q,vec3f',
+  'torus-distance': 'return length(vec2f(length',
+  'cylinder-distance': ['let q = vec2f(length', 'return length(max(q,vec2f'],
+  'extrusion-distance': ['let q = vec2f(d2', 'return length(max(q,vec2f'],
+  normals: 'color = n*',
+  'volume-sphere': 'var color = volume',
+  'volume-box': ['let rd = toVolumeLocal', 'let segment ='],
+  'volume-march': ['accumulated +=', 'transmittance *='],
+  'voxel-height': 'let light = max(dot(hit.normal',
+  'voxel-caves': 'return noise3(p*',
+  lighting: 'color = base*',
+  shadows: 'color = base*',
+  occlusion: 'color *= ambientOcclusion',
+  reflection: ['let fresnel =', 'color = mix(color,environment'],
+  animation: 'let b = sdCircle',
+  textures: ['let mask =', 'let picture ='],
+  'mouse-position': ['let uv =', 'var color = mix'],
+  'mouse-drag': 'let accent = select',
+  'keyboard-held': 'center += keyDirection',
+  'keyboard-toggle': 'let toggled =',
+  'keyboard-movement': ['let state = channel1', 'let center = state'],
+  interaction: 'let tile =',
+  atmosphere: 'color = mix(color,vec3f(0.14',
+  glow: 'color = color/',
+  scene: 'let rd = normalize(forward',
+  performance: 'let effort =',
+};
+
+export function sourceExcerpt(source: string, focus: Focus) {
+  const [from, through] = typeof focus === 'string' ? [focus, focus] : focus;
+  const first = source.indexOf(from);
+  const last = source.indexOf(through, first);
+  if (first < 0 || last < 0) throw Error('教程代码片段与示例不匹配 · ' + from + ' … ' + through);
+  const end = source.indexOf('\n', last);
+  return source.slice(source.lastIndexOf('\n', first) + 1, end < 0 ? undefined : end).trim();
+}
+
 export function lessonStep(original: ShaderProject, id: string, index: number) {
   const project = structuredClone(original);
   const result = stepSource(id, index);
@@ -120,5 +227,8 @@ export function stepSource(id: string, index: number) {
       source = source.slice(0, last) + line + source.slice(end + 1);
     }
   }
-  return { pass, source, line } as const;
+  const focus = [firstFocus, secondFocus, finalFocus][index]?.[id];
+  const focusPass = id === 'keyboard-movement' && index < 2 ? 'buffer-a' : pass;
+  if (focus) line = sourceExcerpt(focusPass === pass ? source : bufferSources[id]!, focus);
+  return { pass, source, line, focusPass } as const;
 }

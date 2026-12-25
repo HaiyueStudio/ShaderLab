@@ -4,10 +4,12 @@ import { localizeStaticUI } from './settings.js';
 import { defineInputComponents } from '@haiyue/ui/input';
 import { defineToastComponents } from '@haiyue/ui/toast';
 import { defineIconComponents } from '@haiyue/ui/icon';
+import { defineRadioComponents } from '@haiyue/ui/radio';
+import { defineTooltipComponents } from '@haiyue/ui/tooltip';
 
 /** Use the installed UI package's public components and theme tokens. */
 export function initializeUI(): () => void {
-  defineIconComponents(); defineInputComponents();
+  defineIconComponents(); defineInputComponents(); defineRadioComponents(); defineTooltipComponents();
   defineContextMenuComponents(); defineSelectComponents(); defineSplitComponents(); defineCheckboxComponents(); defineDropdownComponents();
   defineNotificationComponents(); defineToastComponents();
   const reference=document.getElementById('builtin-variables')!,referenceButton=document.getElementById('builtin-variables-button')!,list=reference.querySelector('dl')!;

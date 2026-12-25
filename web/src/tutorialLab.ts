@@ -1,5 +1,9 @@
+import type { HYRadio } from '@haiyue/ui/radio';
+import type { HYTooltip } from '@haiyue/ui/tooltip';
+import type { HYIconName } from '@haiyue/ui/icon';
+import { icon } from './icons.js';
 import { ShaderGalleryCard } from './galleryCard.js';
-import { CodeEditor } from './codeEditor.js';
+import { CodeEditor, highlightWgsl } from './codeEditor.js';
 import { CompileError } from './runtime.js';
 import { PASS_LABELS, passOf, type ShaderProject, type PassId } from './model.js';
 import { lessonExperiment } from './tutorialExperiments.js';
@@ -19,6 +23,91 @@ function button(label: string, click: () => void, classes = 'secondary compact')
   b.onclick = click;
   return b;
 }
+function previewAction(toolbar: HTMLElement, id: string, name: HYIconName, label: string, click: () => void) {
+  const tooltip = document.createElement('hy-tooltip') as HYTooltip;
+  tooltip.delay = 1000;
+  tooltip.placement = 'top';
+  const control = button('', click, 'secondary icon-button');
+  control.id = id;
+  const glyph = icon(name, 17);
+  control.append(glyph);
+  tooltip.append(control);
+  toolbar.append(tooltip);
+  function update(nextName: HYIconName, nextLabel: string) {
+    glyph.name = nextName;
+    control.setAttribute('aria-label', nextLabel);
+    tooltip.label = nextLabel;
+  }
+  update(name, label);
+  return { control, update };
+}
+
+function experimentControl(title: string, rule: ReturnType<typeof lessonExperiment>['rule'], change: () => void) {
+  const label = element('label', 'lesson-label', title);
+  const params = element('div', 'lesson-params');
+  params.append(label);
+  if (rule.choices) {
+    const group = element('div', 'lesson-choices');
+    group.setAttribute('role', 'radiogroup');
+    label.id = 'lesson-choice-label';
+    group.setAttribute('aria-labelledby', label.id);
+    const radios = rule.choices.map((text, index) => {
+      const radio = document.createElement('hy-radio') as HYRadio;
+      radio.name = 'lesson-choice';
+      radio.value = String(index);
+      radio.label = text;
+      radio.checked = index === rule.start;
+      radio.addEventListener('checked-change', change);
+      group.append(radio);
+      return radio;
+    });
+    // Each component owns a separate shadow root, so native arrow navigation cannot cross between them.
+    group.onkeydown = (event) => {
+      if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) return;
+      const next = radios.find((radio) => !radio.checked && !radio.disabled);
+      if (!next) return;
+      event.preventDefault();
+      next.checked = true;
+      next.focus();
+      change();
+    };
+    params.append(group);
+    return {
+      params,
+      label,
+      controls: radios,
+      value: () => radios.findIndex((radio) => radio.checked),
+      reset: () => {
+        radios[rule.start]!.checked = true;
+      },
+    };
+  }
+  const output = element('output');
+  const slider = element('input');
+  slider.type = 'range';
+  slider.id = 'lesson-slider';
+  label.htmlFor = slider.id;
+  Object.assign(slider, { min: String(rule.min), max: String(rule.max), step: String(rule.step) });
+  const set = (value: number) => {
+    slider.value = String(value);
+    output.value = slider.value;
+  };
+  const reset = () => set(rule.start);
+  reset();
+  slider.oninput = () => {
+    output.value = slider.value;
+    change();
+  };
+  label.append(output);
+  params.append(slider);
+  const target = button('试试建议值', () => {
+    set(rule.target);
+    change();
+  });
+  target.id = 'lesson-target';
+  return { params, label, controls: [slider, target], target, value: () => Number(slider.value), reset };
+}
+
 export function createTutorialLab(
   chapter: TutorialChapter,
   create: () => ShaderProject,
@@ -35,6 +124,7 @@ export function createTutorialLab(
   const message = element('div', 'lesson-status');
   message.setAttribute('role', 'status');
   let editor: CodeEditor | undefined, draft: ShaderProject | undefined;
+  let initialSources: string[] = [];
   const player = new TutorialPlayer(original, (text, error) => {
     message.textContent = text;
     message.classList.toggle('error', !!error);
@@ -68,7 +158,11 @@ export function createTutorialLab(
     before.style.clipPath = 'inset(0 ' + (100 - Number(split.value)) + '% 0 0)';
     line.style.left = split.value + '%';
   };
-  const compare = button('对比', () => {
+  const toolbar = element('div', 'lesson-tools lesson-actions');
+  toolbar.setAttribute('role', 'group');
+  toolbar.setAttribute('aria-label', '预览操作');
+  const play = previewAction(toolbar, 'lesson-play', 'play', '播放', togglePlay);
+  const { control: compare } = previewAction(toolbar, 'lesson-compare', 'columns', '对比', () => {
     divider.hidden = before.hidden = !before.hidden;
     compare.setAttribute('aria-pressed', String(!before.hidden));
     split.dispatchEvent(new Event('input'));
@@ -77,44 +171,30 @@ export function createTutorialLab(
       split.focus({ preventScroll: true });
     }
   });
-  compare.id = 'lesson-compare';
-  const play = button('播放', togglePlay);
-  play.id = 'lesson-play';
-  const toolbar = element('div', 'lesson-tools');
-  const edit = button('编辑代码', () => openEditor());
-  edit.id = 'lesson-edit';
-  const reset = button('还原', restore);
-  reset.id = 'lesson-reset';
-  toolbar.append(play, compare, edit, reset);
+  compare.setAttribute('aria-pressed', 'false');
+  play.control.setAttribute('aria-pressed', 'false');
+  const edit = previewAction(toolbar, 'lesson-edit', 'code', '编辑代码', () => {
+    if (editing.hidden) openEditor();
+    else closeEditor();
+  });
+  previewAction(toolbar, 'lesson-reset', 'reset', '还原', restore);
   frame.append(card, canvas, before, divider);
   stage.append(frame, toolbar);
   const experiment = lessonExperiment(chapter.id),
     { rule } = experiment;
-  const label = element('label', 'lesson-label', chapter.experiment.parameter);
-  const output = element('output'),
-    slider = element('input');
-  slider.type = 'range';
-  slider.id = 'lesson-slider';
-  label.htmlFor = slider.id;
-  Object.assign(slider, {
-    min: String(rule.min),
-    max: String(rule.max),
-    step: String(rule.step),
-    value: String(rule.start),
-  });
-  label.append(output);
+  const control = experimentControl(chapter.experiment.parameter, rule, adjust);
+  const { params, label } = control;
   const keyCode = button('', () => openEditor(true), 'lesson-key');
-  keyCode.title = '在编辑器中定位这行代码';
+  keyCode.title = '在编辑器中定位这段代码';
   const hint = element('small', '', chapter.experiment.expected);
-  const target = button('试试建议值', () => {
-    slider.value = String(rule.target);
-    adjust();
-  });
-  target.id = 'lesson-target';
-  const params = element('div', 'lesson-params');
-  params.append(label, slider, keyCode, hint, target);
+  params.append(keyCode, hint);
+  if (control.target) params.append(control.target);
   const stepBar = element('div', 'lesson-tabs');
   const stepText = element('div', 'lesson-step');
+  const stepKey = button('', () => openEditor(true), 'lesson-key');
+  const stepCode = element('code');
+  stepKey.title = keyCode.title;
+  stepKey.append(stepCode);
   const tabs = chapter.steps.map((_, i) => button('0' + (i + 1), () => selectStep(i)));
   tabs.forEach((tab, i) => {
     tab.title = chapter.steps[i]!.title;
@@ -127,8 +207,12 @@ export function createTutorialLab(
   const grid = element('div', 'lesson-grid');
   grid.append(stage, panel);
   const editing = element('section', 'lesson-editing');
-  editing.hidden = true;
+  editing.id = 'lesson-editing';
+  edit.control.setAttribute('aria-controls', editing.id);
+  const draftHint = element('small', '', '临时代码已保留。展开代码可继续编辑，点击还原可恢复调参。');
+  stage.append(draftHint);
   root.append(grid, message, editing);
+  setEditorVisible(false);
 
   let selected = -1,
     playing = false,
@@ -138,8 +222,8 @@ export function createTutorialLab(
   function setPlaying(value: boolean) {
     playing = value;
     player.play(value);
-    play.textContent = value ? '暂停' : '播放';
-    play.setAttribute('aria-pressed', String(value));
+    play.update(value ? 'pause' : 'play', value ? '暂停' : '播放');
+    play.control.setAttribute('aria-pressed', String(value));
   }
   function render() {
     window.clearTimeout(delay);
@@ -154,11 +238,11 @@ export function createTutorialLab(
       );
       return;
     }
-    if (Number(slider.value) === rule.start && (!rule.uniform || !started)) {
+    if (control.value() === rule.start && (!rule.uniform || !started)) {
       player.render(original(), 'original');
       return;
     }
-    player.render(experiment.apply(original(), Number(slider.value), true).project, rule.uniform ? 'uniform' : '');
+    player.render(experiment.apply(original(), control.value(), true).project, rule.uniform ? 'uniform' : '');
   }
   let started = false;
   function start(force = false) {
@@ -202,13 +286,7 @@ export function createTutorialLab(
     canvas.focus({ preventScroll: true });
   };
   function update() {
-    const v = Number(slider.value);
-    output.value = rule.choices ? (v === 0 ? '原值' : '建议值') : String(v);
-    slider.setAttribute(
-      'aria-valuetext',
-      rule.choices ? (v === 0 ? chapter.experiment.before : chapter.experiment.after) : output.value,
-    );
-    keyCode.textContent = experiment.line(v);
+    if (selected < 0) keyCode.replaceChildren(highlightWgsl(experiment.line(control.value())));
     params.hidden = selected >= 0;
     stepText.hidden = selected < 0;
     [complete, ...tabs].forEach((tab, i) => tab.setAttribute('aria-pressed', String(i === selected + 1)));
@@ -216,50 +294,67 @@ export function createTutorialLab(
   function adjust() {
     selected = -1;
     update();
-    if (!rule.uniform) {
+    if (!rule.uniform && !rule.choices) {
       window.clearTimeout(delay);
       delay = window.setTimeout(() => start(true), 85);
     } else start(true);
   }
-  slider.oninput = adjust;
   function selectStep(index: number) {
     if (draft) return;
     selected = index;
     update();
     const step = chapter.steps[index]!,
       result = stepSource(chapter.id, index);
+    stepCode.replaceChildren(highlightWgsl(result.line));
     stepText.replaceChildren(
       element('strong', '', step.title),
-      element('code', '', result.line),
-      element('small', '', step.body),
+      stepKey,
+      element('small', '', step.summary ?? step.body),
     );
     start(true);
   }
   function project() {
     if (draft) return structuredClone(draft);
     if (selected >= 0) return lessonStep(original(), chapter.id, selected).project;
-    if (Number(slider.value) === rule.start) return structuredClone(original());
-    return experiment.apply(original(), Number(slider.value)).project;
+    if (control.value() === rule.start) return structuredClone(original());
+    return experiment.apply(original(), control.value()).project;
+  }
+  function setEditorVisible(visible: boolean) {
+    editing.hidden = !visible;
+    draftHint.hidden = visible || !draft;
+    edit.control.setAttribute('aria-expanded', String(visible));
+    edit.update('code', visible ? '收起代码' : '编辑代码');
+    for (const b of [...control.controls, keyCode, stepKey, complete, ...tabs]) b.disabled = !!draft;
+  }
+  function closeEditor(discard = false) {
+    if (discard || !draft?.passes.some((pass, i) => pass.code !== initialSources[i])) {
+      editor?.destroy();
+      editor = undefined;
+      draft = undefined;
+      initialSources = [];
+      editing.replaceChildren();
+    }
+    label.classList.remove('linked');
+    setEditorVisible(false);
   }
   function openEditor(locate = false) {
     if (editor) {
+      setEditorVisible(true);
+      editor.view.requestMeasure();
       editor.view.focus();
       root.scrollIntoView({ block: 'start' });
       return;
     }
     draft = project();
-    editing.hidden = false;
-    edit.disabled = true;
-    for (const b of [slider, target, keyCode, complete, ...tabs]) b.disabled = true;
+    initialSources = draft.passes.map((pass) => pass.code);
+    setEditorVisible(true);
     const actions = element('div', 'lesson-tools');
     const code = element('div', 'tutorial-code');
     code.id = 'lesson-editor';
-    const run = button('运行', () => start(true), 'primary compact');
-    run.id = 'lesson-run';
-    const controls = element('div', 'lesson-tools');
-    const transfer = button('转入新草稿', () => open(project()));
-    transfer.id = 'lesson-draft';
-    controls.append(run, transfer, element('small', '', 'Ctrl / ⌘ + Enter · 仅本章临时修改，切换章节前请转入新草稿'));
+    const controls = element('div', 'lesson-tools lesson-actions');
+    previewAction(controls, 'lesson-run', 'play', '运行', () => start(true));
+    previewAction(controls, 'lesson-draft', 'file-text', '转入新草稿', () => open(project()));
+    controls.append(element('small', '', 'Ctrl / ⌘ + Enter · 仅本章临时修改，切换章节前请转入新草稿'));
     editing.append(actions, code, controls);
     editor = new CodeEditor(
       code,
@@ -279,9 +374,10 @@ export function createTutorialLab(
         actions.append(tab);
         return tab;
       });
-    const active = selected >= 0 && chapter.id !== 'feedback' ? 'image' : experiment.pass;
+    const step = selected >= 0 ? stepSource(chapter.id, selected) : undefined;
+    const active = step?.focusPass ?? experiment.pass;
     passTabs[draft.passes.filter((p) => p.enabled).findIndex((p) => p.id === active)]!.click();
-    const needle = selected >= 0 ? stepSource(chapter.id, selected).line : keyCode.textContent!;
+    const needle = step?.line ?? keyCode.textContent!;
     const source = editor.view.state.doc.toString(),
       pos = source.indexOf(needle);
     if (pos >= 0) {
@@ -296,15 +392,8 @@ export function createTutorialLab(
     root.scrollIntoView({ block: 'start' });
   }
   function restore() {
-    editor?.destroy();
-    editor = undefined;
-    draft = undefined;
-    editing.hidden = true;
-    editing.replaceChildren();
-    edit.disabled = false;
-    label.classList.remove('linked');
-    for (const b of [slider, target, keyCode, complete, ...tabs]) b.disabled = false;
-    slider.value = String(rule.start);
+    closeEditor(true);
+    control.reset();
     selected = -1;
     divider.hidden = before.hidden = true;
     compare.setAttribute('aria-pressed', 'false');
@@ -319,7 +408,7 @@ export function createTutorialLab(
     stepLink(index: number) {
       const result = stepSource(chapter.id, index);
       const link = button(
-        result.line,
+        '',
         () => {
           if (draft) {
             message.textContent = '请先还原临时代码，再切换步骤。';
@@ -328,6 +417,7 @@ export function createTutorialLab(
         },
         'lesson-key',
       );
+      link.append(highlightWgsl(result.line));
       link.title = '演示这一步';
       return link;
     },

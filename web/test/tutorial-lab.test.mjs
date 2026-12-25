@@ -37,9 +37,10 @@ for (const { id, steps } of TUTORIAL_CHAPTERS)
     assert.equal(experiment.line(experiment.rule.start), experiment.apply(project, experiment.rule.start).line);
     const outputs = steps.map((_, i) => lessonStep(project, id, i));
     for (const [i, output] of outputs.entries()) {
-      const { pass, source, line } = stepSource(id, i);
+      const { pass, source, line, focusPass } = stepSource(id, i);
       assert.equal(output.project.passes.find((p) => p.id === pass).code, source);
-      assert.ok(source.includes(line));
+      assert.ok(output.project.passes.find((p) => p.id === focusPass && p.enabled).code.includes(line));
+      assert.doesNotMatch(line, /^return vec4f\((?:color|vec3f\((?:mask|fill|hard|value)\)),\s*1\.0\);$/);
     }
     assert.equal(new Set(outputs.map((o) => o.line)).size, 3);
     assert.deepEqual(outputs[2].project, project);
@@ -65,6 +66,22 @@ for (const { id, steps } of TUTORIAL_CHAPTERS)
     }
     assert.equal(JSON.stringify(project), original);
   });
+
+test('antialiasing explains the exact operations from the selected shader', () => {
+  const chapter = TUTORIAL_CHAPTERS.find((c) => c.id === 'functions');
+  const experiment = lessonExperiment(chapter.id);
+  for (const frequency of [4, 8.5, 12]) {
+    const code = experiment.line(frequency);
+    assert.ok(code.includes('sin(p.x*' + frequency.toFixed(1) + ')'));
+    assert.match(code, /let hard = .*step[\s\S]+fwidth\(d\)[\s\S]+smoothstep\(-aa, aa, d\)[\s\S]+select\(hard, soft/);
+  }
+  assert.match(stepSource(chapter.id, 0).line, /let d = .*sin/);
+  assert.match(stepSource(chapter.id, 1).line, /let hard = 1.0 - step/);
+  assert.match(stepSource(chapter.id, 2).line, /fwidth\(d\)[\s\S]+smoothstep[\s\S]+select\(hard, soft/);
+  assert.ok(chapter.formula.includes('fwidth(d) = |dpdx(d)| + |dpdy(d)|'));
+  assert.ok(chapter.steps.every((step) => step.summary.length < step.body.length));
+  for (const term of ['dpdx', 'dpdy']) assert.ok(searchTutorials(term).some((c) => c.id === chapter.id));
+});
 
 test('advanced lessons preserve controls, keys, intermediate buffers and independent projects', () => {
   const vec = tutorialProject('param-vector');

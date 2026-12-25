@@ -3,7 +3,7 @@ import { code, bufferSources } from './tutorialSources.js';
 export interface TutorialChapter {
   id: string; title: string; stage: number; goal: string; intro: string; detail: string;
   formula: string; pitfall: string; exercise: string; references: string[];
-  change: string; expected: string; steps: {title: string; body: string}[];
+  change: string; expected: string; steps: {title: string; body: string; summary?: string}[];
   experiment: {parameter: string; before: string; after: string; expected: string};
 }
 export const TUTORIAL_STAGES = [
@@ -122,7 +122,7 @@ export const TUTORIAL_CHAPTERS: TutorialChapter[] = [
     "goal": "理解 mainImage 如何把一个像素坐标映射到颜色。",
     "intro": "把画布想象成同时求值的许多个问题：这个位置应该是什么颜色？mainImage 的 fragCoord 是当前像素的位置，返回的 vec4f 依次为红、绿、蓝与 Alpha。",
     "detail": "先输出一种固定颜色，再让其中一个分量随横坐标变化。片元之间不能靠普通全局变量传递数据；每个像素看到的私有变量都独立初始化。",
-    "formula": "return vec4f(0.1, 0.6, 0.9, 1.0);",
+    "formula": "return vec4f(0.12, 0.55, 0.82, 1.0);",
     "pitfall": "Shader 中的 var 不是跨帧记忆。持久状态需要 Buffer。",
     "exercise": "依次让 R、G、B 为 1；再把 R 换成 fragCoord.x / iResolution.x。",
     "references": [
@@ -201,14 +201,14 @@ export const TUTORIAL_CHAPTERS: TutorialChapter[] = [
     "steps": [
       {
         "title": "固定两个端点",
-        "body": "先单独输出 background，再单独输出 foreground，确认两种颜色。这样可以区分配色问题与插值公式问题。"
+        "body": "用 select 将画面一分为二。uv.x 小于或等于 0.5 时取深蓝色 background，大于 0.5 时取薄荷绿 foreground。先看清两个端点，再引入过渡。"
       },
       {
         "title": "展开 mix",
         "body": "mix(a,b,t) 等于 a×(1−t)+b×t。t=0、0.5、1 分别得到起点、中点和终点；用 uv.x 当 t 就形成横向渐变。"
       },
       {
-        "title": "把颜色与几何分离",
+        "title": "用灰度权重混合两端颜色",
         "body": "后续只需把 uv.x 替换为图形遮罩，background 和 foreground 可保持不变。先让代码中颜色参数与遮罩计算处于不同语句。"
       }
     ],
@@ -224,35 +224,38 @@ export const TUTORIAL_CHAPTERS: TutorialChapter[] = [
     "title": "step、smoothstep 与抗锯齿",
     "stage": 0,
     "goal": "把硬阈值变成稳定的像素覆盖率。",
-    "intro": "step 把函数分成两侧，能画出边界却容易出现锯齿。smoothstep 用一段过渡区把边缘连续化。过渡太宽像模糊，太窄仍然闪烁。",
-    "detail": "对距离 d 使用 fwidth(d) 估算一个像素跨过的变化量，再在零附近插值。先在一致控制流中计算导数，随后才按条件选颜色，避免导数的非一致控制流问题。",
-    "formula": "let aa = max(fwidth(d), 0.0001);\nlet mask = 1.0 - smoothstep(-aa, aa, d);",
-    "pitfall": "smoothstep 的下界必须小于上界；不要靠反转两个边界来反转遮罩。",
-    "exercise": "把分辨率切到 25%，比较固定过渡宽度与 fwidth 的效果。",
+    "intro": "想象一条曲线穿过一个像素，像素中心刚好落在曲线下方。用 step 判断中心在哪一侧，整格就会变成薄荷绿。曲线稍微移动，中心跨过边界，整格又跳成深蓝。沿着斜线看，这些整格的跳变就形成了台阶。我们希望边缘像素能同时带一点两侧的颜色。",
+    "detail": "先把上一章 mix 的权重换成一条随位置变化的边界。用 d 表示像素中心与曲线的纵向差值。离曲线很远时，权重只取 0 或 1。靠近曲线时，用 smoothstep 让权重连续变化。关键是确定多近才算靠近。屏幕导数能告诉我们，向旁边挪一个像素，d 大约会变多少。波峰附近的曲线较平，横向挪一格时 d 变化很小。在陡坡上，同样挪一格，d 的变化就大得多。",
+    "formula": "fwidth(d) = |dpdx(d)| + |dpdy(d)|\naa = max(fwidth(d), 0.0001)\nt = clamp((d + aa) / (2 × aa), 0, 1)\nsoft = 1 − t² × (3 − 2t)",
+    "pitfall": "对连续的 d 求导。若先做 step 再求导，大片区域只剩相同的 0 或 1，原来的坡度信息就丢了。先让相邻片元都算出 aa，再用 select 选左右结果。把 fwidth 放在仅右半屏执行的 if 里，可能触发 WGSL 的导数一致性错误。",
+    "exercise": "在代码里把 aa 暂时改成常数 0.02，比较波峰和陡坡的边缘厚度。再还原，用 0.5 * fwidth(d) 和 2.0 * fwidth(d) 分别替换 fwidth(d)。哪一种更锐利？哪一种开始显得模糊？",
     "references": [
       "book-functions"
     ],
-    "change": "保留前背景混色，让正弦边界决定遮罩，比较硬阈值与导数抗锯齿。",
-    "expected": "正弦分界线两侧颜色不同；左半使用 step，右半使用平滑覆盖。",
+    "change": "同一条正弦曲线，左半屏用 step 二选一，右半屏用 fwidth 和 smoothstep 估算前景覆盖率。放大观察两侧的斜边。",
+    "expected": "曲线下方是薄荷绿，上方是深蓝。左侧边缘有台阶，右侧边缘有一条很窄的混色带。",
     "steps": [
       {
-        "title": "构造有符号边界",
-        "body": "d=p.y−0.35*sin(p.x*4) 在曲线上为零，下方为负，上方为正。它不是精确距离，但足以做本章的覆盖率演示。"
+        "title": "用 d 找到边界",
+        "summary": "灰度是 0.5 + d。中灰处 d = 0，正好沿着正弦曲线。下方更暗，上方更亮。",
+        "body": "在同一个横坐标 p.x 上，用像素高度 p.y 减去曲线高度 0.35 × sin(4 × p.x)。例如曲线高度为 0.20，像素高度为 0.18，得到 d = −0.02，表示像素在曲线下方。预览把 0.5 + d 写进三个颜色通道，方便你在中灰两侧同时看见正负变化。"
       },
       {
-        "title": "先做二值判断",
-        "body": "1−step(0,d) 让负侧为 1。靠近边界的像素只有全开或全关，低分辨率时容易看见台阶。"
+        "title": "用 step 观察台阶",
+        "summary": "d < 0 时显示白色，d ≥ 0 时显示黑色。沿斜边看，像素只有黑白两种，没有中间灰。",
+        "body": "step(0.0, d) 在 d ≥ 0 时返回 1。用 1 减去它，就让曲线下方的前景权重为 1。假设两个相邻像素的 d 分别是 −0.001 和 0.001，虽然只差 0.002，hard 却直接从 1 跳到 0。放大预览时看到的台阶正是这样产生的。"
       },
       {
-        "title": "让过渡跟像素走",
-        "body": "fwidth(d) 估计像素邻域的 d 变化量。用它构造 −aa 到 aa 的过渡，最后通过 p.x 选择对照输出；导数在分支外计算。"
+        "title": "用屏幕导数确定过渡宽度",
+        "summary": "fwidth(d) 估算相邻像素间 d 的变化量。左侧用 hard，右侧用 soft。看右侧斜边上薄荷绿和深蓝之间的过渡。",
+        "body": "dpdx(d) 和 dpdy(d) 分别估算相邻片元沿屏幕横向、纵向的 d 变化量。fwidth(d) 把两者的绝对值相加。假设它们是 −0.006 和 0.004，就得到半宽 aa = 0.01。max 把半宽限制在至少 0.0001，避免 smoothstep 的两个端点重合。smoothstep 先把宽度为 2 × aa 的过渡区映射到 0 到 1，再用一条两端平缓的曲线插值。用 1 减去结果，让前景仍然在下方。此时 d 从 −0.01 经过 0 到 0.01，soft 依次取 1、0.5、0。当 p.x > 0 时，select 取 soft，否则取 hard。得到的 mask 就是上一章 mix 的权重。"
       }
     ],
     "experiment": {
       "parameter": "曲线频率",
       "before": "4.0",
       "after": "12.0",
-      "expected": "曲线更密；切到 25% 分辨率后更容易看出左右抗锯齿差异。"
+      "expected": "调高频率，让斜边更陡。对照左右两侧，左边直接跳色，右边会随坡度调整混色范围。"
     }
   },
   {
@@ -278,7 +281,7 @@ export const TUTORIAL_CHAPTERS: TutorialChapter[] = [
       },
       {
         "title": "复用覆盖函数",
-        "body": "coverage(d) 对整个内部填充。画面颜色仍用前章的 mix；只替换产生遮罩的函数。"
+        "body": "把上一章计算 aa 和 soft 的两行代码封装成 coverage(d)。圆心附近 d 为负，返回 1，显示白色。圆外返回 0，显示黑色。沿着圆周，d 经过 0，灰度也经过 0.5。"
       },
       {
         "title": "从填充得到描边",
@@ -371,8 +374,8 @@ export const TUTORIAL_CHAPTERS: TutorialChapter[] = [
     "stage": 1,
     "goal": "把角度、半径和参数当成绘图工具。",
     "intro": "length(p) 给出半径，atan2(p.y,p.x) 给出角度。半径随角度周期变化可以形成花瓣，角度遮罩可以从圆环裁出弧段。角度在 −π 与 π 处有接缝，处理跨缝区间时要显式环绕。",
-    "detail": "二次 Bézier 曲线通过三个控制点及参数 t 描述一条路径。参数式给出曲线上的点，却没有直接给出任意像素到曲线的距离；入门可以把曲线采样成短线段，再取最小距离。",
-    "formula": "B(t) = (1−t)² A + 2(1−t)t C + t² B,  0 ≤ t ≤ 1",
+    "detail": "本章用角度算出目标半径，再与片元半径相减。换成二次 Bézier 曲线时，可以让参数 t 从 0 走到 1，按 B(t) = (1−t)²A + 2(1−t)tC + t²B 求曲线上的点。连接相邻采样点，再用上一章的线段距离取最小值，就能画出曲线。",
+    "formula": "θ = atan2(p.y, p.x)\nr(θ) = 0.46 + 0.12 × cos(5θ)\nd = length(p) − r(θ)",
     "pitfall": "r−radius(angle) 通常不是精确 SDF。高曲率曲线需要更多采样段。",
     "exercise": "用 sin(5 × angle) 改造圆形边界，画一朵五瓣花，再尝试保留一个弧段。",
     "references": [
@@ -1311,7 +1314,7 @@ export const TUTORIAL_CHAPTERS: TutorialChapter[] = [
     "goal": "扭曲坐标，制作流动的大理石与能量纹路。",
     "intro": "域变形先计算一个向量场 w(p)，然后查询 pattern(p + strength·w(p))。与直接把噪声加到颜色相比，变形会推动已有纹路，形成流动和卷曲的视觉结构。",
     "detail": "先用两组正弦组成低频向量场，再尝试不同位置采样的噪声组成 xy 偏移。每加一层嵌套都要检查成本与边界连续性；变形后的场一般不再是严格 SDF。",
-    "formula": "let q = p + strength * vec2f(sin(p.y * 3.0), cos(p.x * 2.0));",
+    "formula": "let q = p + strength * (field - 0.5);\nlet bands = 0.5 + 0.5 * sin(q.x * 20.0);",
     "pitfall": "把任意变形场当成距离进行三维步进，可能穿过表面。",
     "exercise": "在纹路练习中把 strength 从 0 改到 0.4，做一张可平铺的流体纹理。",
     "references": [
@@ -1330,7 +1333,7 @@ export const TUTORIAL_CHAPTERS: TutorialChapter[] = [
       },
       {
         "title": "把位移放到输入端",
-        "body": "q=p+strength·field 后再计算条纹。把噪声加到最终颜色只会变亮变暗，不能把原来的线条推弯。"
+        "body": "先算 q = p + strength × (field − 0.5)，再用 q.x 计算条纹。把噪声加到最终颜色只会变亮变暗，不能把原来的线条推弯。"
       }
     ],
     "experiment": {
@@ -1382,11 +1385,11 @@ export const TUTORIAL_CHAPTERS: TutorialChapter[] = [
     "title": "3D 距离场：先观察空间切片",
     "stage": 4,
     "goal": "把二维距离场工具迁移到三维空间。",
-    "intro": "球的距离仍是 length(p)−r，只是 p 变成了 vec3f。盒子公式也沿用二维思路。圆环则先把 xz 平面到主圆的距离与 y 高度组成 vec2，再计算到小圆的距离。",
-    "detail": "二维轮廓沿一个轴拉伸，可以产生立体字、徽标或机械零件。场景函数 map(p) 应只回答距离；将材质编号或颜色作为额外结果返回，避免把它们混进距离本身。",
-    "formula": "torus(p) = length(vec2f(length(p.xz) − majorRadius, p.y)) − minorRadius",
-    "pitfall": "圆环的主半径与管半径不是同一尺寸；返回颜色长度不能替代距离。",
-    "exercise": "把球替换成圆环，再用盒子减去一部分，得到开口机械环。",
+    "intro": "给二维坐标增加一个固定的深度 z，就能用整张画布查看空间中同一平面上的距离。以球为例，经过球心时截面最大，向前或向后移动都会缩小。相反的两个深度给出相同的截面，因为公式中出现的是 z²。",
+    "detail": "当 z = 0.25 时，球面在平面上留下半径为 0.60 的圆。截面中心到这条圆周需要走 0.60，但沿深度方向到球面只要走 0.40。所以采样中心的场值是 −0.40。后面用射线步进时，依靠的正是这个空间距离。",
+    "formula": "d = length(vec3f(p, z)) − 0.65\nr² = 0.65² − z²   (|z| ≤ 0.65)",
+    "pitfall": "当 |z| 超过球半径，截面消失。直接对负数开平方会产生无效值。先检查是否相交，或直接用三维距离的符号判断。",
+    "exercise": "先预测 z = 0.60 时圆周半径是多少，再拖动切片核对。继续拖过 0.65，观察中心的距离怎样从负数变成正数。",
     "references": [
       "iq-3d"
     ],
@@ -2266,8 +2269,8 @@ export const TUTORIAL_CHAPTERS: TutorialChapter[] = [
     "stage": 6,
     "goal": "让画面拥有记忆。",
     "intro": "Buffer A 读取自己时拿到上一帧；Image 读取已经执行过的 Buffer A 时拿到当前帧。这种双缓冲避免同时读取和写入同一纹理，是拖尾与模拟的基础。",
-    "detail": "把旧颜色乘衰减再加入新信号，会形成残影。使用 exp(−rate·iTimeDelta) 可让衰减接近帧率无关。反馈采样发生位移时要考虑插值模糊；相机数据等精密信息应使用足够精度的格式。",
-    "formula": "newColor = oldColor × exp(−decayRate × deltaTime) + newSignal",
+    "detail": "先让旧颜色随时间衰减，再用 max 逐通道保留它和当前输入中更亮的值。若旧值衰减后为 0.6，新输入为 0.4，本帧保留 0.6。使用 exp(−rate·iTimeDelta) 可让衰减接近帧率无关。反馈采样发生位移时要考虑插值模糊；相机数据等精密信息应使用足够精度的格式。",
+    "formula": "newColor = max(oldColor × exp(−decayRate × deltaTime), newSignal)",
     "pitfall": "编译、重置或分辨率变化会清空历史；不要把未初始化历史当成有效状态。",
     "exercise": "打开反馈练习，比较每帧乘 0.98 与按秒指数衰减的差异。",
     "references": [],
@@ -2443,7 +2446,7 @@ export function searchTutorials(query: string) {
   if (!words.length) return TUTORIAL_CHAPTERS.slice();
   const documents = index ??= TUTORIAL_CHAPTERS.map(chapter => [
     chapter.id, chapter.title, chapter.goal, chapter.intro, chapter.detail, chapter.pitfall, chapter.exercise,
-    chapter.change, chapter.expected, chapter.formula, ...chapter.steps.flatMap(step => [step.title, step.body]),
+    chapter.change, chapter.expected, chapter.formula, ...chapter.steps.flatMap(step => [step.title, step.body, step.summary ?? '']),
     ...Object.values(chapter.experiment), TUTORIAL_STAGES[chapter.stage]!.title,
     ...chapter.references.map(id => TUTORIAL_REFERENCES[id]!.author), code[chapter.id],
     bufferSources[chapter.id] ?? '',

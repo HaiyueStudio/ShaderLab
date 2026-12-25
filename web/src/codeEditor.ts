@@ -5,7 +5,7 @@ import { invertedEffects } from '@codemirror/commands';
 import { EditorState, Prec, Compartment, StateField, StateEffect } from '@codemirror/state';
 import { Decoration, WidgetType, type DecorationSet, EditorView, keymap, placeholder } from '@codemirror/view';
 import { StreamLanguage, HighlightStyle, syntaxHighlighting, type StreamParser } from '@codemirror/language';
-import { tags } from '@lezer/highlight';
+import { highlightCode, tags } from '@lezer/highlight';
 import { setDiagnostics } from '@codemirror/lint';
 import { autocompletion } from '@codemirror/autocomplete';
 import { t, onLocaleChange } from '../../shared/dist/views/i18n.js';
@@ -36,12 +36,24 @@ export const wgslParser: StreamParser<{ depth: number }> = {
   },
   languageData: { commentTokens: { line: '//', block: { open: '/*', close: '*/' } }, closeBrackets: { brackets: ['(', '[', '{'] } },
 };
+const wgslLanguage = StreamLanguage.define(wgslParser);
 const colors = HighlightStyle.define([
   { tag: tags.keyword, color: '#c4a5fa' }, { tag: tags.typeName, color: '#8ad9cd' },
   { tag: tags.number, color: '#efbd85' }, { tag: tags.comment, color: '#697789', fontStyle: 'italic' },
   { tag: tags.special(tags.variableName), color: '#aee879' }, { tag: tags.function(tags.variableName), color: '#a6caff' },
   { tag: [tags.meta, tags.macroName], color: '#e6a0b5' }, { tag: tags.string, color: '#b5d68b' },
 ]);
+export function highlightWgsl(source: string) {
+  const fragment = document.createDocumentFragment();
+  highlightCode(source, wgslLanguage.parser.parse(source), colors, (text, classes) => {
+    if (!classes) return fragment.append(text);
+    const span = document.createElement('span');
+    span.className = classes;
+    span.textContent = text;
+    fragment.append(span);
+  }, () => fragment.append('\n'));
+  return fragment;
+}
 const editorTheme = EditorView.theme({ '&': { height: '100%', backgroundColor: '#13161d', color: '#d4dbe5', fontSize: '13px' }, '.cm-scroller': { fontFamily: '"Cascadia Code", "SFMono-Regular", Consolas, monospace', lineHeight: '1.85' }, '.cm-gutters': { backgroundColor: '#13161d', color: '#505d70', border: 'none' }, '.cm-activeLineGutter': { backgroundColor: '#202630', color: '#b5ef6b' }, '.cm-activeLine': { backgroundColor: '#1b202a80' }, '.cm-cursor': { borderLeftColor: '#b5ef6b' }, '.cm-selectionBackground, &.cm-focused .cm-selectionBackground': { backgroundColor: '#354251' }, '.cm-content': { padding: '16px 0' }, '.cm-line': { padding: '0 20px' }, '.cm-tooltip': { backgroundColor: '#202630', color: '#d4dbe5', borderColor: '#3a4552' } }, { dark: true });
 const languageEffect = StateEffect.define<ShaderLanguage>();
 class InlineError extends WidgetType{
@@ -68,7 +80,7 @@ const languageState = StateField.define<ShaderLanguage>({ create: () => 'wgsl', 
   return value;
 } });
 const languageExtensions = (language: ShaderLanguage) => [
-  language === 'typescript' ? StreamLanguage.define(typescriptParser) : language === 'hlsl'||language==='slang' ? StreamLanguage.define(hlslParser) : language === 'glsl' ? StreamLanguage.define(glslParser) : StreamLanguage.define(wgslParser),
+  language === 'typescript' ? StreamLanguage.define(typescriptParser) : language === 'hlsl'||language==='slang' ? StreamLanguage.define(hlslParser) : language === 'glsl' ? StreamLanguage.define(glslParser) : wgslLanguage,
   EditorView.contentAttributes.of({ 'aria-label': t('{language} 代码编辑器',{language:LANGUAGE_LABELS[language]}), spellcheck: 'false' }),
 ];
 export class CodeEditor {
@@ -154,7 +166,7 @@ export class WgslPreview {
   readonly view: EditorView;
   constructor(parent: HTMLElement, label = '转换后的 WGSL 代码', language: ShaderLanguage = 'wgsl') {
     this.view = new EditorView({ parent, root: parent.getRootNode() as Document | ShadowRoot,
-      state: EditorState.create({ extensions: [basicSetup, language === 'typescript' ? StreamLanguage.define(typescriptParser) : language === 'hlsl'||language==='slang' ? StreamLanguage.define(hlslParser) : language === 'glsl' ? StreamLanguage.define(glslParser) : StreamLanguage.define(wgslParser), syntaxHighlighting(colors), editorTheme,
+      state: EditorState.create({ extensions: [basicSetup, language === 'typescript' ? StreamLanguage.define(typescriptParser) : language === 'hlsl'||language==='slang' ? StreamLanguage.define(hlslParser) : language === 'glsl' ? StreamLanguage.define(glslParser) : wgslLanguage, syntaxHighlighting(colors), editorTheme,
         EditorState.readOnly.of(true), EditorView.editable.of(false),
         EditorView.contentAttributes.of({ 'aria-label': label, tabindex: '0' }),
       ] }),
