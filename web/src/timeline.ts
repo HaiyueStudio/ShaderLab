@@ -1,3 +1,4 @@
+import {curveBoard} from './curveBoard.js';
 import {trackEditor} from './tracks.js';
 import { action, input, select, productDialog, productElement as el, type ProductPorts } from './toolDialog.js';
 import { localizeText as L } from '../../shared/dist/views/i18n.js';
@@ -118,6 +119,7 @@ export function timeline(p: ProductPorts) {
     });
   const sync = () => {
     const t = r.status().time;
+    board.paint(t);
     for (const [field, n] of [
       [time.field, t.toFixed(3)],
       [frame.field, String(Math.round(t * 60))],
@@ -175,6 +177,11 @@ export function timeline(p: ProductPorts) {
       'muted',
     ),
   );
+  const board=curveBoard(view.body,()=>p.app.state.project.parameters??[],end.field,jump,async next=>{
+    if(!valid())return;
+    const t=r.status().time;
+    p.app.change(project=>{project.parameters=next;});p.changed();draw();await p.compile();await jump(t);
+  });
   const addTrack=trackEditor();
   const keys = el('div');
   view.body.append(keys);
@@ -212,12 +219,14 @@ export function timeline(p: ProductPorts) {
                   ? +field.field.value
                   : field.field.value;
           return write(
-            [...(param.keys ?? []).filter((k) => Math.abs(k.time - t) >= 0.001), { time: t, value }].sort(
+            [...(param.keys ?? []).filter((k) => Math.abs(k.time - t) >= 0.001), {...param.keys?.find(k=>Math.abs(k.time-t)<.001), time: t, value }].sort(
               (a, b) => a.time - b.time,
             ),
           );
         }),
       );
+      const addKey=card.querySelector('button')!;
+      field.field.onchange=()=>{if(board.auto.checked)addKey.click();};
       addTrack(card,param,time.field,end.field,write,jump);
       for (const k of param.keys ?? []) {
         const row = el('div', '', 'product-row');

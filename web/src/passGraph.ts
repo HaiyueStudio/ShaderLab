@@ -154,7 +154,13 @@ export function graphPanel(
           slot.dataset.channel = String(index);
           slot.dataset.frame = usesCurrentFrame(id, channel.pass) ? 'current' : 'previous';
         }
-        slot.ondragover = (e) => e.preventDefault();
+        slot.ondragover = (e) => {e.preventDefault();slot.classList.add('wire-target');};
+        slot.ondragleave=()=>slot.classList.remove('wire-target');
+        slot.ondblclick=()=>{
+          if(!active()||channel.kind!=='buffer')return;
+          p.app.dispatch({type:'channel.set',pass:id,index,channel:{kind:'none'}});
+          p.changed();draw();void p.compile().catch(err=>view.error.textContent=String(err));
+        };
         slot.ondrop = (e) => {
           e.preventDefault();
           const from = e.dataTransfer?.getData('application/x-shaderlab-buffer') as BufferId;

@@ -1,12 +1,13 @@
 import { action, input, productDialog, productElement as el } from './toolDialog.js';
 import { localizeText as L } from '../../shared/dist/views/i18n.js';
 import { languageOf, sourceOf } from './sourceLanguage.js';
+import { boundReferences } from './authoring.js';
 import { matches, isIdentifier } from './assist.js';
 import { LIMITS, PASS_LABELS, type CodeId } from './model.js';
 import type { ShaderApplication } from '../../shared/dist/application/application.js';
 import type { EditorView } from '@codemirror/view';
 
-export function findAcross(app: ShaderApplication, editor: EditorView, selectPass: (id: CodeId) => void, mode: string) {
+export function findAcross(app: ShaderApplication, editor: EditorView, selectPass: (id: CodeId) => void, mode: string,origin:CodeId=app.state.activePass,destination=editor) {
   const owner = app.state.session,
     selection = editor.state.selection.main,
     word = selection.empty ? editor.state.wordAt(selection.head) : selection;
@@ -14,12 +15,13 @@ export function findAcross(app: ShaderApplication, editor: EditorView, selectPas
   const jump = (id: CodeId, at: number, length: number) => {
     if (owner !== app.state.session) return;
     selectPass(id);
-    editor.dispatch({ selection: { anchor: at, head: at + length }, scrollIntoView: true });
-    editor.focus();
+    destination.dispatch({ selection: { anchor: at, head: at + length }, scrollIntoView: true });
+    destination.focus();
   };
+  const scoped=()=>boundReferences(app.state.project,origin,term,word?.from??0);
   if (mode === 'definition' && term) {
-    const defs = matches(app.state.project, term, true).filter((v) => v.definition);
-    const hit = defs.find((v) => v.pass === app.state.activePass) ?? defs.find((v) => v.pass === 'common') ?? defs[0];
+    const defs = scoped().filter((v) => v.definition);
+    const hit = defs.find((v) => v.pass === origin) ?? defs.find((v) => v.pass === 'common') ?? defs[0];
     if (hit) return jump(hit.pass, hit.at, term.length);
   }
   const view = productDialog(L('跨 Pass 查找与替换', 'Search & replace across passes'));
@@ -30,13 +32,14 @@ export function findAcross(app: ShaderApplication, editor: EditorView, selectPas
   ident.field.checked = mode !== 'find';
   const results = el('div', '', 'studio-results'),
     summary = el('p');
+  const lookup=()=>mode!=='find'&&query.field.value===term?scoped():matches(app.state.project,query.field.value,ident.field.checked);
   const draw = () => {
-    const hits = matches(app.state.project, query.field.value, ident.field.checked);
+    const hits = lookup();
     apply.disabled = !hits.length || (mode === 'rename' && !isIdentifier(replace.field.value));
     summary.textContent =
       hits.length +
       ' · ' +
-      L('按文本匹配，包含同名局部变量。最多显示前 300 项。', 'Text matches include shadowed names. Showing up to 300.');
+      (mode!=='find'&&query.field.value===term?L('当前符号的引用','Symbol references'):L('按文本匹配，包含同名局部变量。最多显示前 300 项。', 'Text matches include shadowed names. Showing up to 300.'));
     results.replaceChildren();
     for (const hit of hits.slice(0, 300)) {
       const text = sourceOf(app.state.project, hit.pass),
@@ -54,7 +57,7 @@ export function findAcross(app: ShaderApplication, editor: EditorView, selectPas
     if (mode === 'rename' && !isIdentifier(replace.field.value))
       throw Error(L('无效标识符', 'Invalid identifier'));
     const project = app.state.project,
-      hits = matches(project, query.field.value, ident.field.checked);
+      hits = lookup();
     if (!hits.length) return;
     const changes = [...new Set(hits.map((h) => h.pass))].map((id) => {
       const source = sourceOf(project, id),
@@ -78,7 +81,7 @@ export function findAcross(app: ShaderApplication, editor: EditorView, selectPas
   });
   view.body.append(query.row, replace.row, ident.row, summary, apply, results);
   if (mode === 'rename') {
-    ident.field.disabled = true;
+    query.field.disabled=ident.field.disabled = true;
     replace.field.oninput = draw;
   }
   query.field.oninput = ident.field.onchange = draw;

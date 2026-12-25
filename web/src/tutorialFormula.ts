@@ -78,7 +78,14 @@ export function formulaDiagram(id: string) {
   slider.min = String(example.min);
   slider.max = String(example.max);
   slider.step = String(example.step);
+  const key = 'shaderlab.tutorial.plot.v1.' + id;
   slider.value = String(example.start);
+  try {
+    const saved = localStorage.getItem(key);
+    if (saved !== null && Number.isFinite(Number(saved))) slider.value = saved;
+  } catch {
+    /* Reading remains available without storage. */
+  }
   figure.append(canvas, label, slider, caption);
   const draw = () => {
     const value = slider.valueAsNumber;
@@ -86,7 +93,14 @@ export function formulaDiagram(id: string) {
     caption.textContent = example.draw(plot, value);
     output.value = slider.value;
   };
-  slider.oninput = draw;
+  slider.oninput = () => {
+    draw();
+    try {
+      localStorage.setItem(key, slider.value);
+    } catch {
+      /* Standalone illustration. */
+    }
+  };
   draw();
   return figure;
 }

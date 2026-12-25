@@ -12,7 +12,7 @@ test('PWA isolates cache updates and downloads compilers only on demand', async 
   const existing = new Map([[foreign, new Map()], [prefix + 'old', new Map()], ['other-app-cache', new Map()]]);
   const fetches = [];
   const listeners = new Map();
-  runInNewContext(shaderLabWorkerSource(namespace,'current',['index.html','workbench.css','web/main.js',
+  runInNewContext(shaderLabWorkerSource(namespace,'current',['index.html','web/workbench.css','web/main.js',
     'web/chunks/chunk-ABCD.js','web/chunks/typescriptShader-EFGH.js','web/assets/slang.wasm']),{
     URL,Request,
     fetch: async request => {fetches.push(request.url);return new Response('compiler');},
@@ -34,7 +34,7 @@ test('PWA isolates cache updates and downloads compilers only on demand', async 
   await run('install');
   await run('activate');
   assert.deepEqual([...existing.keys()],[foreign,'other-app-cache',current]);
-  assert.deepEqual([...existing.get(current).keys()],[scope+'index.html',scope+'workbench.css',scope+'web/main.js',scope+'web/chunks/chunk-ABCD.js']);
+  assert.deepEqual([...existing.get(current).keys()],[scope+'index.html',scope+'web/workbench.css',scope+'web/main.js',scope+'web/chunks/chunk-ABCD.js']);
   assert.equal(await (await run('fetch',{request:{url:scope+'?ui=shared',mode:'navigate',method:'GET',headers:new Headers()}})).text(),'core');
   const compiler=new Request(scope+'web/assets/slang.wasm');
   await run('fetch',{request:compiler});

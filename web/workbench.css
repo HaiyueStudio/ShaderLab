@@ -465,3 +465,33 @@ body:has(#tutorial-drawer[open]) {overflow:hidden}
  .lesson-tools {gap:6px}
  .lesson-tools button {padding:6px 9px}
 }
+
+#command-palette{max-width:min(520px,94vw);margin:auto;height:fit-content;max-height:80vh}
+#command-palette input,.studio-input{padding:8px;border:1px solid var(--line);background:var(--bg);color:inherit;border-radius:6px}
+#command-palette input:first-child{width:100%}
+.command-list{display:grid;gap:4px;max-height:44vh;overflow:auto;margin-block:12px}
+.command-list button{text-align:left}
+.code-area.parallel-code{display:grid!important;grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+.parallel-code>#code-editor{position:relative;min-width:0}
+.side-code{min-width:0;min-height:0;display:grid;grid-template-rows:auto minmax(0,1fr);border-left:1px solid var(--line);overflow:hidden}
+.side-code header{display:flex;justify-content:space-between;align-items:center;padding-inline:8px}
+.side-code .cm-editor{height:100%;font-size:13px}
+@media(max-width:820px){.code-area.parallel-code{grid-template-columns:100%;grid-template-rows:1fr 1fr}}
+.studio-chart{display:block;width:100%;background:#08131d;border:1px solid #274454;border-radius:8px;margin:8px auto;max-height:330px}
+.studio-chart[hidden]{display:none}
+#timeline-dialog .parameter-card .studio-chart{max-width:320px}
+.pass-slot.wire-target{outline:2px solid #76efdb}
+#inspection-dialog pre{white-space:pre-wrap;overflow-wrap:anywhere}
+
+.history-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.history-pair canvas{width:100%}
+
+.lesson-notebook{margin:24px 0;padding:18px;border:1px solid #65ceea40;border-radius:14px;background:#12263055}
+.lesson-notebook pre{white-space:pre-wrap;overflow-wrap:anywhere;color:#83e2df}
+.lesson-notebook button,.lesson-notebook a{margin:5px 8px 5px 0}
+.lesson-notebook :is(input,textarea){max-width:100%;padding:9px;margin:8px 8px 8px 0;color:inherit;background:#10202c;border:1px solid #437282;border-radius:7px}
+.lesson-notebook textarea{display:block;width:100%;min-height:90px;resize:vertical}
+.lesson-notebook summary{cursor:pointer}
+.lesson-gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
+.lesson-gallery img{width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:8px}
+.lesson-gallery a{font-size:13px}

@@ -1,4 +1,4 @@
-// WebM with one VP8 video track. Clusters use millisecond timecodes, with no
+// WebM with VP8 and optional Opus tracks. Clusters use millisecond timecodes, with no
 // dependency on the wall clock or on the speed of individual GPU readbacks.
 const bytes = (n: number, count: number) =>
   Uint8Array.from({ length: count }, (_, i) => Math.floor(n / 256 ** (count - 1 - i)) & 255);
@@ -9,7 +9,7 @@ function element(id: number, ...parts: BlobPart[]) {
   return new Blob([uint(id), bytes(2 ** (7 * width) + data.size, width), data]);
 }
 const number = (id: number, n: number) => element(id, uint(n));
-export function webm(width: number, height: number, fps: number, frames: Blob[], count: number) {
+export function webm(width: number, height: number, fps: number, frames: Blob[], count: number, audio?: Blob) {
   const header = element(
     0x1a45dfa3,
     number(0x4286, 1),
@@ -40,14 +40,84 @@ export function webm(width: number, height: number, fps: number, frames: Blob[],
       number(0x23e383, Math.round(1e9 / fps)),
       element(0xe0, number(0xb0, width), number(0xba, height)),
     ),
+    ...(audio ? [audio] : []),
   );
   return new Blob([header, element(0x18538067, info, track, ...frames)], { type: 'video/webm' });
 }
-export async function movie(canvas: HTMLCanvasElement, fps: number) {
+type Packet = { ms: number; blob: Blob };
+async function encodeAudio(buffer: AudioBuffer, packets: Packet[], cancelled: () => boolean) {
+  const rate = 48000;
+  const config = { codec: 'opus', sampleRate: rate, numberOfChannels: 2, bitrate: 128000 };
+  if (typeof AudioEncoder === 'undefined' || !(await AudioEncoder.isConfigSupported(config)).supported)
+    throw Error('Opus encoding unavailable');
+  let failure: Error | undefined;
+  const left = buffer.getChannelData(0),
+    right = buffer.getChannelData(1);
+  const encoder = new AudioEncoder({
+    error: (e) => (failure = e),
+    output: (chunk) => {
+      const data = new Uint8Array(chunk.byteLength);
+      chunk.copyTo(data);
+      const ms = Math.round(chunk.timestamp / 1000) + 7;
+      packets.push({
+        ms,
+        blob: element(
+          0x1f43b675,
+          number(0xe7, Math.max(0, ms)),
+          element(0xa3, new Uint8Array([0x82, 0, 0, 128]), data),
+        ),
+      });
+    },
+  });
+  try {
+    encoder.configure(config);
+    for (let offset = 0; offset < buffer.length; offset += 960) {
+      if (failure) throw failure;
+      if (cancelled()) throw Error('Cancelled');
+      const n = Math.min(960, buffer.length - offset),
+        data = new Float32Array(n * 2);
+      data.set(left.subarray(offset, offset + n));
+      data.set(right.subarray(offset, offset + n), n);
+      const block = new AudioData({
+        format: 'f32-planar',
+        data,
+        numberOfFrames: n,
+        numberOfChannels: 2,
+        sampleRate: rate,
+        timestamp: Math.round((offset * 1e6) / rate),
+      });
+      try {
+        encoder.encode(block);
+      } finally {
+        block.close();
+      }
+      if (encoder.encodeQueueSize > 50) await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    await encoder.flush();
+    if (failure) throw failure;
+  } finally {
+    if (encoder.state !== 'closed') encoder.close();
+  }
+  const hz = new DataView(new ArrayBuffer(8));
+  hz.setFloat64(0, rate);
+  // Opus pre-skip is 312 samples at 48 kHz.
+  return element(
+    0xae,
+    number(0xd7, 2),
+    number(0x73c5, 2),
+    number(0x83, 2),
+    element(0x86, 'A_OPUS'),
+    element(0x63a2, 'OpusHead', new Uint8Array([1, 2, 56, 1, 128, 187, 0, 0, 0, 0, 0])),
+    number(0x56aa, 6500000),
+    number(0x56bb, 80000000),
+    element(0xe1, element(0xb5, hz), number(0x9f, 2)),
+  );
+}
+export async function movie(canvas: HTMLCanvasElement, fps: number, audio?: AudioBuffer, cancelled = () => false) {
   const { width, height } = canvas,
     config = { codec: 'vp8', width, height, framerate: fps, bitrate: Math.min(24000000, width * height * fps * 0.2) };
   if (typeof VideoEncoder === 'undefined' || !(await VideoEncoder.isConfigSupported(config)).supported) return;
-  const clusters: Blob[] = [];
+  const clusters: Packet[] = [];
   let failure: Error | undefined,
     bytesWritten = 0;
   const encoder = new VideoEncoder({
@@ -61,13 +131,14 @@ export async function movie(canvas: HTMLCanvasElement, fps: number) {
       }
       const data = new Uint8Array(chunk.byteLength);
       chunk.copyTo(data);
-      clusters.push(
-        element(
+      clusters.push({
+        ms: Math.round(chunk.timestamp / 1000),
+        blob: element(
           0x1f43b675,
           number(0xe7, Math.round(chunk.timestamp / 1000)),
           element(0xa3, new Uint8Array([0x81, 0, 0, chunk.type === 'key' ? 128 : 0]), data),
         ),
-      );
+      });
     },
   });
   encoder.configure(config);
@@ -89,7 +160,15 @@ export async function movie(canvas: HTMLCanvasElement, fps: number) {
       await encoder.flush();
       if (failure) throw failure;
       if (count !== clusters.length) throw Error('Incomplete video');
-      return webm(width, height, fps, clusters, count);
+      const track = audio ? await encodeAudio(audio, clusters, cancelled) : undefined;
+      return webm(
+        width,
+        height,
+        fps,
+        clusters.sort((a, b) => a.ms - b.ms).map((x) => x.blob),
+        count,
+        track,
+      );
     },
     dispose() {
       if (encoder.state !== 'closed') encoder.close();

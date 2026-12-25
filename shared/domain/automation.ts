@@ -100,6 +100,12 @@ export function parameterAnimation(parameters: readonly ShaderParameter[] = []) 
       else {
         const fraction = 'clamp((iTime - ' + floatLiteral(a) + ') / ' + floatLiteral(b - a) + ', 0.0, 1.0)';
         const curve = keys[i - 1]!.ease;
+        if(curve==='bezier'){
+          const [x,y,u,v]=(keys[i-1]!.curve??[.25,.1,.75,.9]).map(floatLiteral);
+          const cubic=(a:string,b:string)=>'(3.0f*(1.0f-hyT)*(1.0f-hyT)*hyT*'+a+'+3.0f*(1.0f-hyT)*hyT*hyT*'+b+'+hyT*hyT*hyT)';
+          statements.push('{ let hyX='+fraction+'; var hyLo=0.0f; var hyHi=1.0f; var hyT=hyX; if(hyX>0.0f && hyX<1.0f){for(var hyI=0;hyI<12;hyI++){hyT=(hyLo+hyHi)*0.5f;if('+cubic(x!,u!)+'<hyX){hyLo=hyT;}else{hyHi=hyT;}}} '+dest+' = mix('+dest+', '+assignment(i)+', '+cubic(y!,v!)+'); }');
+          continue;
+        }
         const f =
           curve === 'smooth'
             ? 'smoothstep(0.0f,1.0f,' + fraction + ')'

@@ -1,0 +1,156 @@
+import { TUTORIAL_CHAPTERS, type TutorialChapter } from './tutorialContent.js';
+import { element as el, type createTutorialLab } from './tutorialLab.js';
+import type { LessonState } from './tutorialSession.js';
+import { concepts, lessonChallenge } from './lessonChallenge.js';
+import { passOf } from './model.js';
+type Book = { note: string; star: boolean; checks?: boolean; snaps: { time: string; state: LessonState }[] };
+const key = (id: string) => 'shaderlab.tutorial.notes.' + id;
+function read(id: string): Book {
+  try {
+    const data = JSON.parse(localStorage.getItem(key(id)) ?? 'null');
+    if (
+      typeof data?.note === 'string' &&
+      Array.isArray(data.snaps) &&
+      data.snaps.every((s: any) => s?.state && typeof s.time === 'string')
+    )
+      return data;
+  } catch {}
+  return { note: '', star: false, snaps: [] };
+}
+export function notebook(
+  chapter: TutorialChapter,
+  lesson: ReturnType<typeof createTutorialLab>,
+  link: (id: string, title: string) => HTMLAnchorElement,
+  learned: Set<string>,
+) {
+  const root = el('section', 'lesson-notebook'),
+    book = read(chapter.id),
+    status = el('p', 'muted'),
+    error = el('small', 'recovery-error');
+  status.setAttribute('role', 'status');
+  const persist = () => {
+    try {
+      localStorage.setItem(key(chapter.id), JSON.stringify(book));
+      error.textContent = '';
+    } catch {
+      error.textContent = '存储空间不足或不可用，本次修改仅在当前页面有效。';
+    }
+  };
+  const btn = (text: string, fn: () => void) => {
+    const b = el('button', 'secondary', text);
+    b.onclick = fn;
+    return b;
+  };
+  const challenge = lessonChallenge(chapter.id),
+    blank = el('input');
+  blank.ariaLabel = '补全空缺代码';
+  blank.placeholder = '填入 ____ 的内容';
+  blank.autocomplete = 'off';
+  const check = () => {
+    const ok = challenge.verify(passOf(lesson.project(), challenge.pass).code);
+    status.textContent = ok
+      ? '目标代码已匹配。运行后观察画面是否符合预期。'
+      : '目标代码尚未匹配。请按上方建议调参或直接修改目标行。';
+    if (ok) {
+      book.checks = true;
+      persist();
+    }
+  };
+  if (book.checks) status.textContent = '本章已通过目标代码检查。';
+  root.append(
+    el('h3', '', '实验自测'),
+    el('p', '', '将「' + chapter.experiment.parameter + '」调整为 ' + chapter.experiment.after + '，或补全代码。'),
+    el('pre', '', challenge.prompt),
+    blank,
+    btn('检查填空', () => {
+      if (blank.value.trim() !== challenge.answer) {
+        status.textContent = '再试一次，注意分量名和小数写法。';
+        return;
+      }
+      status.textContent = lesson.useTarget() ? '正确，已应用到实验。' : '正确。保留当前编辑代码，请手动应用。';
+    }),
+    btn('检查当前代码', check),
+    status,
+  );
+  const links = el('nav', 'product-row');
+  const source = chapter.formula + ' ' + chapter.detail + ' ' + challenge.prompt;
+  for (const [name, id] of Object.entries(concepts))
+    if (id !== chapter.id && new RegExp('\\b' + name + '\\b').test(source)) links.append(link(id, name + '()'));
+  root.append(links);
+  const star = btn('', () => {
+      book.star = !book.star;
+      persist();
+      draw();
+    }),
+    note = el('textarea'),
+    snaps = el('div'),
+    gallery = el('details'),
+    grid = el('div', 'lesson-gallery');
+  note.placeholder = '记录本章思路、调参结果或疑问…';
+  note.ariaLabel = '本章笔记';
+  note.value = book.note;
+  note.maxLength = 8000;
+  note.oninput = () => {
+    book.note = note.value;
+    persist();
+  };
+  gallery.append(el('summary', '', '本阶段作品与跨章节收藏'), grid);
+  const draw = () => {
+    star.textContent = book.star ? '取消收藏' : '收藏本章';
+    star.setAttribute('aria-pressed', String(book.star));
+    snaps.replaceChildren();
+    book.snaps.forEach((snap, i) => {
+      const row = el('div', 'product-row');
+      row.append(
+        btn('恢复 · ' + snap.time, () => {
+          if (confirm('用快照替换当前实验？'))
+            try {
+              lesson.loadSnapshot(snap.state);
+            } catch {
+              error.textContent = '快照无法恢复';
+            }
+        }),
+        btn('删除', () => {
+          if (confirm('删除此快照？')) {
+            book.snaps.splice(i, 1);
+            persist();
+            draw();
+          }
+        }),
+      );
+      snaps.append(row);
+    });
+    grid.replaceChildren();
+    for (const item of TUTORIAL_CHAPTERS) {
+      const data = item === chapter ? book : read(item.id);
+      if (item.stage !== chapter.stage && !data.star) continue;
+      const a = link(item.id, ''),
+        img = el('img');
+      img.alt = '';
+      img.loading = 'lazy';
+      img.src = './assets/tutorial/' + item.id + '.webp';
+      a.append(img, el('span', '', (data.star ? '★ ' : '') + (learned.has(item.id) ? '✓ ' : '') + item.title));
+      grid.append(a);
+    }
+  };
+  root.append(
+    el('h3', '', '我的实验记录'),
+    star,
+    btn('保存实验快照', () => {
+      if (book.snaps.length >= 6) {
+        error.textContent = '本章最多保存 6 份快照，请先删除旧快照。';
+        return;
+      }
+      book.snaps.unshift({ state: lesson.snapshot(), time: new Date().toLocaleString() });
+      persist();
+      draw();
+    }),
+    error,
+    note,
+    snaps,
+    gallery,
+  );
+  root.addEventListener('progress',draw);
+  draw();
+  return root;
+}

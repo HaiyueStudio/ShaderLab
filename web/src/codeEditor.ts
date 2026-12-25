@@ -1,4 +1,5 @@
-import {suggestions,colorWidgets,helpTooltip} from './assist.js';
+import {completions,quickFixes} from './authoring.js';
+import {mask,colorWidgets,helpTooltip} from './assist.js';
 import {shaderCodeMenu} from './codeContextMenu.js';
 import { basicSetup } from 'codemirror';
 import { invertedEffects } from '@codemirror/commands';
@@ -6,7 +7,7 @@ import { EditorState, Prec, Compartment, StateField, StateEffect } from '@codemi
 import { Decoration, WidgetType, type DecorationSet, EditorView, keymap, placeholder } from '@codemirror/view';
 import { StreamLanguage, HighlightStyle, syntaxHighlighting, type StreamParser } from '@codemirror/language';
 import { highlightCode, tags } from '@lezer/highlight';
-import { setDiagnostics } from '@codemirror/lint';
+import { setDiagnostics,linter,type Diagnostic } from '@codemirror/lint';
 import { autocompletion } from '@codemirror/autocomplete';
 import { t, onLocaleChange } from '../../shared/dist/views/i18n.js';
 import type { CodeId, ShaderDiagnostic, ShaderLanguage } from './model.js';
@@ -115,7 +116,24 @@ export class CodeEditor {
         return detected && detected !== tr.startState.field(languageState) ? { effects: [languageEffect.of(detected), this.languageConfig.reconfigure(languageExtensions(detected))] } : null;
       }),
       colorWidgets,helpTooltip,
-      autocompletion({ override: [context => { const word = context.matchBefore(/(?:gpu\.|Math\.)?\w*/); return !word || word.from === word.to && !context.explicit ? null : { from: word.from, options: [...suggestions(context.state.doc.toString(),context.state.field(languageState),this.project?.(),this.pass),...[...BUILTINS, ...(['hlsl','slang'].includes(context.state.field(languageState)) ? ['float2', 'float3', 'float4', 'float', 'int', 'mul', 'lerp', 'saturate', 'frac', 'Texture2D', 'SampleLevel'] : context.state.field(languageState)==='typescript'?['vec2f','vec3f','vec4f','number','function','gpu.add','gpu.sub','gpu.mul','gpu.div','Math.sin','Math.cos']:context.state.field(languageState) === 'glsl' ? ['vec2', 'vec3', 'vec4', 'float', 'int', 'texture', 'void', 'mix'] : ['vec2f', 'vec3f', 'vec4f', 'textureSampleLevel', 'mix']), 'mainImage', 'mainSound', 'sin', 'cos', 'tanh', 'smoothstep', 'length', 'normalize', 'dot'].map(label => ({ label, type: label.startsWith('i') ? 'variable' : 'function' }))] }; }] }),
+      linter(view=>{
+        const doc=view.state.doc.toString(),src=mask(doc),stack:number[]=[];
+        const result:Diagnostic[]=quickFixes(doc,view.state.field(languageState)).map(f=>({
+          from:Math.max(0,f.from-1),to:f.to,severity:'warning',message:f.message,
+          actions:[{name:'应用修复',apply(v){if(v.state.doc.toString()===doc)v.dispatch({changes:{from:f.from,to:f.to,insert:f.insert},userEvent:'input.fix'});}}]
+        }));
+        for(const m of src.matchAll(/[(){}\[\]]/g)){
+          const at=m.index!,i='([{'.indexOf(m[0]);
+          if(i>=0)stack.push(at);
+          else if(stack.length&&'([{'.indexOf(src[stack.at(-1)!]!)===')]}'.indexOf(m[0]))stack.pop();
+          else result.push({from:at,to:at+1,severity:'error',message:'括号不匹配'});
+        }
+        for(const at of stack.slice(-10))result.push({from:at,to:at+1,severity:'error',message:'括号未闭合'});
+        return result.slice(0,60);
+      },{delay:380}),
+      autocompletion({ override: [context => { const member=context.matchBefore(/\w+\.\w*/);
+        if(member&&!/^(gpu|Math)\./.test(member.text))return {from:member.from+member.text.indexOf('.')+1,options:completions(context.state.doc.toString(),context.pos,context.state.field(languageState),this.project?.(),this.pass)};
+        const word = context.matchBefore(/(?:gpu\.|Math\.)?\w*/); return !word || word.from === word.to && !context.explicit ? null : { from: word.from, options: [...completions(context.state.doc.toString(),context.pos,context.state.field(languageState),this.project?.(),this.pass),...[...BUILTINS, ...(['hlsl','slang'].includes(context.state.field(languageState)) ? ['float2', 'float3', 'float4', 'float', 'int', 'mul', 'lerp', 'saturate', 'frac', 'Texture2D', 'SampleLevel'] : context.state.field(languageState)==='typescript'?['vec2f','vec3f','vec4f','number','function','gpu.add','gpu.sub','gpu.mul','gpu.div','Math.sin','Math.cos']:context.state.field(languageState) === 'glsl' ? ['vec2', 'vec3', 'vec4', 'float', 'int', 'texture', 'void', 'mix'] : ['vec2f', 'vec3f', 'vec4f', 'textureSampleLevel', 'mix']), 'mainImage', 'mainSound', 'sin', 'cos', 'tanh', 'smoothstep', 'length', 'normalize', 'dot'].map(label => ({ label, type: label.startsWith('i') ? 'variable' : 'function' }))] }; }] }),
       Prec.highest(keymap.of([...Object.entries({'Mod-Shift-f':'find',F12:'definition','Shift-F12':'refs',F2:'rename'}).map(([key,mode])=>({key,run:()=>{this.find?.(mode);return !!this.find;}})),{ key: 'Mod-Enter', run: () => { compile(); return true; } },{key:'Mod-z',run:()=>this.history?.undo()??false},{key:'Mod-Shift-z',run:()=>this.history?.redo()??false},{key:'Mod-y',run:()=>this.history?.redo()??false}])),
       EditorView.updateListener.of(update => { if (update.docChanged && !this.replacing) onChange(this.pass, update.state.doc.toString(), update.state.field(languageState),update.transactions.every(tr=>tr.isUserEvent('input.type')||tr.isUserEvent('delete'))); }),
       editorTheme] });

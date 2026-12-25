@@ -1,5 +1,88 @@
 # ShaderLab 技术债审计
 
+## 2026-12-25 · F039–F043 修复复测
+
+本轮五项均为 **RESOLVED**。下方 P0–P4 复审记录保留修复前的触发条件和计时，行号以当时的工作区为准。
+
+| 编号 | 修复内容 | 回归证据 |
+|---|---|---|
+| F039 RESOLVED | `web/src/storagePanel.ts:153–167` 单独读取场景和交互记录。读取失败时报告资源类型及作品 ID，继续生成主工程和其他附件。主归档错误仍向调用方抛出。 | `web/test/continuity-browser.mjs:193–209` 注入场景读取异常，核对遗漏提示、作品和输入录制，并解析 ZIP 校验 CRC。 |
+| F040 RESOLVED | `shared/application/project-archive.ts:275`、`web/src/storage.ts:19,102–155` 在永久删除事务内登记唯一清理标记。启动及进入存储面板时复核作品是否重建，再按作品串行清理。场景和录制在同一事务删除，成功后仅确认对应标记。 | `web/test/continuity-browser.mjs:233–265` 在删除第二个附件时抛错，检查回滚、关闭并重开存储后的自动重试、重复执行和同 ID 重建保护。 |
+| F041 RESOLVED | `web/src/runtime.ts:198–223,438–446,683–684` 设备恢复采用内存场景快照，用源数据重建模型和光照贴图，跳过打开项目时的本机设置加载。同步恢复 FOV、动画路径、UV、材质、主光和抗锯齿。 | `web/test/continuity-browser.mjs:90–135` 先保存默认设置，再切换模型、材质、HDR、FOV、灯光和棋盘格。主动销毁 WebGPU 设备，复核恢复结果。 |
+| F042 RESOLVED | `web/src/authoring.ts:41–96,127–140` 对声明位置和名称建立索引，顺序匹配作用域，最多缓存三份源码分析结果。光标、通道、参数与 Common 内容独立更新。 | `web/test/authoring.test.mjs:38–66` 验证光标切换、遮蔽、同长度编辑、通道与 Common 变化，以及连续查询 2,000 个声明。 |
+| F043 RESOLVED | `web/src/mediaExport.ts:95–101,137–159,178,252,349` 打开面板时固定工程、预设和录制，在准备、逐帧渲染和下载前检查会话及版本。变更时保留未完成项，用户可选择继续导出原版本。 | `web/test/advanced-browser.mjs:108–144` 在第二张 PNG 编码时通过文档 API 改源码，验证队列暂停、剩余数量、下载时机和继续后的实际像素。 |
+
+本轮通过 Web 构建及应用校验、工作区类型检查和依赖边界检查。单元测试 701 项通过，0 失败，1 项仅限 macOS 的测试在 Windows 跳过。Chrome 中 continuity、advanced、studio、recovery 四组回归均通过。当前产物 gzip 20,665,011 B。清理中断通过事务异常与重新连接模拟，未进行物理断电测试。
+
+补全性能按原有 34,889 字符样本测量。五轮分别改动首个变量名以强制重新分析，随后在同一文本末尾再次调用。每轮核对候选数量。修复前五次中位数 72 ms，本次新文本中位数 5.36 ms，缓存命中中位数 1.26 ms。该数据为本机 Node 测量，不含编辑器绘制和浏览器调度。
+
+---
+
+## 2026-12-25 · P0–P4 工作区复审（历史基线）
+
+基线为 `83b4bb4` 和当前未提交的改动。沿用文末历史报告的 F001–F038 RESOLVED 状态。当时发现的五项问题已在后续复测中关闭，另有九项在首次交付前修正。
+
+### 结论与架构
+
+优先保障工程备份和清理的完整性，其次处理设备重建与导出队列的状态一致性。编辑器在大型 Shader 上也有可测量的补全延迟。上述五项中，F042 有计时数据，其余为可由调用顺序推出的风险，尚未注入断电、配额和 IPC 并发故障。
+
+`shared/domain` 维护工程和动画规则，`shared/application` 管理编辑会话、草稿、历史和保存冲突。Web 与 NativeScript 共享领域约定并分别实现 GPU 与存储。Web 主编辑器和分屏共用一个工程，会话切换时销毁副编辑器。预览、历史对比与离线导出使用不同的 GPU 实例。现在存储跨越主归档、独立的场景和录制库以及教程的浏览器本地存储，单个归档事务无法覆盖它们。参见 `web/src/commandPanel.ts:30`、`web/src/historyComparison.ts:38`、`web/src/studioExtras.ts:4` 和 `web/src/storagePanel.ts:146`。
+
+查阅 README、工作区清单、G02 和 G07 的架构决策与历次报告。检查了最近 200 条范围内实际存在的 27 个提交、半年变更统计和源码行数前 20 与修改次数前 20 的交集。审计初始工作树统计约 5.4 万行，覆盖 505 个源文件和测试，排除 vendor、依赖和构建结果。`mobile/src/pages.ts`、`web/src/main.ts`、`web/src/runtime.ts` 半年分别修改 17、15、10 次。下表按实际触发条件排序，未按文件长度评级。
+
+### 修复前问题清单
+
+| ID | 类别 | 文件与行号 | 严重度 | 成本 | 触发与影响 | 建议 |
+|---|---|---|---|---|---|---|
+| F039 RESOLVED | 备份可靠性 | `web/src/storagePanel.ts:157–160,202–204`、`web/src/studioExtras.ts:4–15` | Medium | S | 主工程已读取后，任一个附加库读请求失败就进入外层 catch，清空全部下载链接。即使工程没有录制，仍依赖此库可读。 | 分别捕获附加项读错误，列出遗漏的作品和资源种类，主归档失败仍明确报错。 |
+| F040 RESOLVED | 跨库清理 | `web/src/storagePanel.ts:108–112`、`shared/application/project-archive.ts:270–275` | Medium | M | 先删除主记录再删除模型和录制。其间关闭页面或第二个库写失败，回收站没有可重试的入口，附件长期占用空间。 | 记录待清理 ID 和删除代次，启动后核验主记录仍不存在再重试。 |
+| F041 RESOLVED | WebGPU 恢复 | `web/src/runtime.ts:204–226,415–439,667`、`web/src/main.ts:290–310` | Medium | M | 设备丢失时只保留部分预览字段，调整过的 FOV、灯光、模型、材质与相机路径未完整捕获。恢复时 commit 又发起异步读取，旧设置可能覆盖刚恢复的相机。 | 设备恢复显式使用内存场景，跳过常规打开作品的本机加载，重新创建 GPU 资源。 |
+| F042 RESOLVED | 补全性能 | `web/src/codeEditor.ts:135–136`、`web/src/authoring.ts:41–58,72–99`、`web/src/assist.ts:96` | Medium | M | 每次补全重复扫描声明，再对每个候选逆序查找绑定。Node 中 2,000 个带类型声明的 34,889 字符输入单次补全耗时 64–82 ms，可能阻塞连续输入。 | 缓存文档版本对应的符号表，用名称索引和声明位置集合消除重复查找。 |
+| F043 RESOLVED | 导出版本一致性 | `web/src/mediaExport.ts:101,151–159,427–436,475–483` | Medium | S | 队列保存了表单值和音频引用，执行每项时重新取当前工程，预设却来自开窗时的工程。通过 API 或桌面 IPC 切换工程或改源码，可使同批文件采用两个版本。 | 队列启动时固定会话和 revision，变更后暂停并保留未完成项，或为整批任务固定一个只读快照。 |
+
+### 原修复建议
+
+1. F039 在读取 scene 和 input 的位置分别封装可选读取，向测试后端注入一次读取失败，验证正常工程 ZIP 和遗漏清单都可用。
+2. F040 在归档事务内写清理标记。在删除主记录和删除附件之间模拟重启，复核重试幂等和同 ID 作品重建。
+3. F041 抽出场景快照的采集与应用逻辑。先保存视角 A，再调至 B，销毁设备并比较重建后的视角与材质。
+4. F043 在每个任务准备、下载前各校验一次会话。通过 API 在两项之间打开另一作品，验证队列不会继续串用素材。
+5. F042 分离符号提取与光标查询。基准文本为按行拼接的 `let n0:f32=1.;` 至 `let n1999:f32=1.;`，用同一文档末尾位置调用五次 completions。此次 500、1,000、2,000 声明的中位数分别为 7、19、72 ms，属于合成输入的本机耗时。
+
+**低成本优先项**
+
+- [x] F039 隔离可选附加库的读取失败。
+- [x] F043 为每次运行绑定原始会话及版本。
+
+### 本轮已修复
+
+| ID | 已修内容 | 对应实现或回归 |
+|---|---|---|
+| F044 RESOLVED | PNG 提前返回导致队列只处理首项，改为传递明确的完成状态。 | `web/src/mediaExport.ts:355,482`、`web/test/advanced-browser.mjs:103–114` |
+| F045 RESOLVED | for 初始化变量会被识别到循环外，F2 可能误改同名外部变量。 | `web/src/authoring.ts:23–31`、`web/test/authoring.test.mjs:26` |
+| F046 RESOLVED | 格式化选区会删除首尾空白并拼接标识符。 | `web/src/authoring.ts:155`、`web/src/commandPanel.ts:78` |
+| F047 RESOLVED | 分屏缺少项目查找、定义和重命名回调，已传入来源 Pass 和跳转目标。 | `web/src/commandPanel.ts:63`、`web/src/find.ts:10–24` |
+| F048 RESOLVED | 更新同一时间的键会清掉控制点和缓动。 | `web/src/timeline.ts:222` |
+| F049 RESOLVED | 场景录制持续累积且异常未释放流，增加 256 MiB 限制和停止清理。 | `web/src/materialPanel.ts:241–285` |
+| F050 RESOLVED | 学习进度更新后阶段画廊持有旧集合。 | `web/src/tutorialPage.ts:266–267`、`web/src/lessonNotebook.ts:153` |
+| F051 RESOLVED | 缺失资产表的快照可阻断其他正常工程备份。 | `shared/application/project-archive.ts:301–312`、`test/shared-application/project-archive.test.mjs:171` |
+| F052 RESOLVED | 冲突另存后，排队中的旧会话草稿有机会继承其他窗口的新版本号。现在保留离场基线，未知旧会话使用空基线触发冲突检查。 | `web/src/main.ts:116–126,497`、`web/test/continuity-browser.mjs:134` |
+
+### 看似有问题但应保留
+
+- `web/src/historyComparison.ts:38–52` 依次在同一独立渲染器提交两个版本，避免给正在编辑的作品切换 Pass 或清空反馈。
+- `web/src/hyaPreview.ts:84–93` 按显示帧间隔报告本机预览速度，用低分辨率首尾样本提示接缝。它不能预测另一台设备的 GPU 用时。
+- `web/src/lessonChallenge.ts:14–25` 对目标语句做文本匹配，适用于课内定向练习。编译成功和语义等价需另行验证，界面明确标为目标代码检查。
+- `mobile/test/canvas-image-data.test.mjs:17` 的原生图像释放测试仅在 macOS 启用，Windows 跳过有平台依据。
+
+### 上轮验证与限制
+
+- 通过工作区类型检查、依赖边界检查、Web 构建和应用产物验证。当前产物 41,261,834 B，gzip 20,663,847 B。为容纳新增功能，`web/app/descriptor.json:119` 的 gzip 预算从 20,650,000 B 调至 20,710,000 B。
+- 分组运行单元测试，共 699 通过、0 失败、1 跳过。共享应用 108、共享 UI 17、Web 481、移动端 93。Chrome 运行了 studio、advanced、continuity、recovery、tutorial-interactive、tutorial-plots，覆盖 WebGPU 重建、两张 PNG、离线音视频、视频纹理帧序列、历史双画面和学习记录。测试分阶段运行，未逐项手测全部 UI。
+- 仅执行 `npm audit --offline`，本机结果为 0，无法据此判定最新在线漏洞情况。未安装 knip、madge、depcheck，未取得覆盖率或移动端真机数据。静态边界、依赖配置与安全卫生检查未发现其他有充分证据的高危项。
+- 尚待确认是否需要为备份中的 studio 附件提供专门的恢复入口，以及外部音轨是否需要允许用户额外指定裁切起点。当前外部音轨从文件开头开始，Sound 从选定工程时间开始，见 `web/src/mediaExport.ts:268–279`。
+
+---
+
 ## 2026-12-25 修复与复测
 
 本次复审的 **11 项均已修复**。下表对应修复后的代码。后文保留 `f74f93a` 的问题描述、原行号与复现方法。

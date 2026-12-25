@@ -54,8 +54,8 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
     productElement(
       'p',
       L(
-        '导出指定时间段的 Image 画面，不含音轨；相机和视频作品请使用系统录屏。',
-        'Export selected Image range without audio. Use screen recording for live camera/video projects.',
+        '按时间轴逐帧导出 Image。相机输入请使用系统录屏。',
+        'Frame-accurate Image export. Use screen recording for live camera inputs.',
       ),
       'muted',
     ),
@@ -91,13 +91,70 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
       ),
     );
   }
+  // Settings, presets, input and shader code must come from a single revision, even
+  // if an IPC client switches the active project while a GPU readback is pending.
+  const { session, revision } = p.app.state;
+  const { snapshot: source } = p.app.renderingSnapshot();
+  const track = p.runtime()?.input.track.slice() ?? [];
+  const bufferFormat = p.runtime()?.status().bufferFormat ?? 'rgba32float';
   const recorded = input(L('使用录制的交互输入', 'Use input recording'), '', 'checkbox');
-  if (p.runtime()?.input.track.length) view.body.append(recorded.row);
+  if (track.length) view.body.append(recorded.row);
+  const sound = select(L('视频音轨', 'Video soundtrack'), ['None', 'Sound', 'File'], 'None');
+  const file = input(L('音频文件', 'Audio file'), '', 'file');
+  file.field.accept = 'audio/*';
+  file.row.hidden = true;
+  sound.field.onchange = () => (file.row.hidden = sound.field.value !== 'File');
+  const presets = source.parameterPresets ?? [];
+  const preset = select(L('参数预设', 'Parameters'), ['Current', ...presets.map((x) => x.name)], 'Current');
+  if (presets.length) view.body.append(preset.row);
+  if (target !== 'png') view.body.append(sound.row, file.row);
+  const controls = [
+    shape.field,
+    seconds.field,
+    fps.field,
+    quality.field,
+    start.field,
+    preset.field,
+    sound.field,
+    w.field,
+    h.field,
+  ];
+  const jobs: { values: string[]; replay: boolean; file?: File | undefined; kind: 'png' | 'frames' | 'video' }[] = [];
+  let running = false,
+    jobFile: File | undefined,
+    serial = 0;
   let cached:
-    | { canvas: HTMLCanvasElement; runtime: ShaderRuntime; revision: number; session: typeof p.app.state.session }
+    | {
+        canvas: HTMLCanvasElement;
+        runtime: ShaderRuntime;
+        variant: string;
+        revision: number;
+        session: typeof p.app.state.session;
+      }
     | undefined;
   let cancelled = false,
     busy = false;
+  let keepOriginal = false;
+  const resume = action(L('继续导出原版本', 'Continue original revision'), async () => {
+    if (running || busy || !jobs.length) return;
+    keepOriginal = true;
+    resume.hidden = true;
+    await runQueue();
+  });
+  resume.hidden = true;
+  function requireSource() {
+    if ((running && keepOriginal) || (session === p.app.state.session && revision === p.app.state.revision)) return;
+    resume.hidden = !jobs.length;
+    progress.textContent = '';
+    throw Error(
+      jobs.length
+        ? L(
+            '作品版本已变化，队列已暂停。可继续导出原版本，或重新打开面板使用新版本。',
+            'Project changed. Queue paused. Continue the original revision or reopen to use the latest.',
+          )
+        : L('作品版本已变化，请重新打开导出面板。', 'Project changed. Reopen export.'),
+    );
+  }
   const cancel = action(L('取消导出', 'Cancel export'), () => {
     cancelled = true;
   });
@@ -118,9 +175,21 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
   const exportMedia = async (kind: 'frames' | 'video' | 'png') => {
     if (busy) return;
     p.flush();
-    const { snapshot } = p.app.renderingSnapshot();
-    if (snapshot.passes.some((v) => v.enabled && v.channels.some((c) => c.kind === 'camera' || c.kind === 'video')))
-      throw Error(L('实时相机与视频输入请使用系统录屏。', 'Use screen recording for live camera and video inputs.'));
+    requireSource();
+    const snapshot = structuredClone(source);
+    const selected = presets[preset.field.selectedIndex - 1];
+    if (selected)
+      for (const param of snapshot.parameters ?? []) {
+        const value = selected.values[param.slot];
+        if (value !== undefined) param.value = structuredClone(value);
+      }
+    const audio = kind === 'video' ? sound.field.value : 'None',
+      variant = JSON.stringify([audio, preset.field.selectedIndex]);
+    const sourceFile = running ? jobFile : file.field.files?.[0];
+    if (audio === 'Sound' && !snapshot.sound.enabled) throw Error(L('请先启用 Sound', 'Enable Sound first'));
+    if (audio === 'File' && !sourceFile) throw Error(L('请选择音频文件', 'Choose an audio file'));
+    if (snapshot.passes.some((v) => v.enabled && v.channels.some((c) => c.kind === 'camera')))
+      throw Error(L('实时相机输入请使用系统录屏。', 'Use screen recording for live camera inputs.'));
     const rate = kind === 'png' ? 60 : Number(fps.field.value),
       duration = Number(seconds.field.value),
       begin = Number(start.field.value);
@@ -153,25 +222,21 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
       spec.width * spec.height > 8388608
     )
       throw Error('1–4096 px · ≤ 8 MP');
-    const { timing, targetMiB, replay, warn } = exportPlan(
-      snapshot.passes,
-      spec,
-      begin,
-      p.runtime()?.status().bufferFormat ?? 'rgba32float',
-    );
+    const { timing, targetMiB, replay, warn } = exportPlan(snapshot.passes, spec, begin, bufferFormat);
     estimate.textContent = L(
       `${spec.frames} 帧 · 实际起点 ${timing.start.toFixed(4)} 秒（第 ${timing.startFrame} 帧） · 渲染目标约 ${targetMiB} MiB · 首帧需渲染 ${replay} 帧`,
       `${spec.frames} frames · Start ${timing.start.toFixed(4)} s (frame ${timing.startFrame}) · Targets ≈ ${targetMiB} MiB · ${replay} frames to first image`,
     );
     view.error.textContent = progress.textContent = '';
-    if (warn && !confirm(estimate.textContent + '\n' + L('资源消耗较高，继续导出？', 'Expensive export. Continue?')))
+    if (warn && !confirm(estimate.textContent + '\n' + L('资源消耗较高，继续导出？', 'Expensive export. Continue?'))) {
+      cancelled = true;
       return;
+    }
     cancelled = false;
     cancel.hidden = false;
     busy = true;
     const previous = cached;
     cached = undefined;
-    const { revision, session } = p.app.state;
     const canvas = previous?.canvas ?? productElement('canvas', '', 'export-surface'),
       output = productElement('canvas');
     // The GPU renders into explicit offscreen targets. Keep the unused surface small.
@@ -183,7 +248,10 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
     let success = false;
     const download: ProductPorts['download'] = (...args) => {
       runtime.assertReady();
-      if (!cancelled) p.download(...args);
+      if (!cancelled) {
+        requireSource();
+        p.download(...args);
+      }
     };
     let offline: Awaited<ReturnType<typeof import('./movie.js').movie>>,
       recorder: MediaRecorder | undefined,
@@ -192,14 +260,14 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
       if (!previous) await runtime.initialize();
       runtime.setVisible(false);
       runtime.setExportSize(spec);
-      runtime.input.track = recorded.field.checked ? (p.runtime()?.input.track.slice() ?? []) : [];
+      runtime.input.track = recorded.field.checked ? track : [];
       runtime.input.replay = runtime.input.track.length > 0;
       snapshot.preview.scale = 1;
       snapshot.preview.mode = 'canvas';
-      snapshot.sound.enabled = false;
+      snapshot.sound.enabled = audio === 'Sound';
       if (cancelled) return;
       const first = await checkedFrame(runtime, async () => {
-        if (!previous || previous.revision !== revision || previous.session !== session)
+        if (!previous || previous.variant !== variant || previous.revision !== revision || previous.session !== session)
           runtime.commit(await runtime.prepare(snapshot));
         const complete = await runtime.seek(
           timing.start,
@@ -216,7 +284,30 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
       const archive = new FrameArchive(),
         chunks: BlobPart[] = [];
       let stopped: Promise<void> | undefined;
-      if (kind === 'video') offline = await (await import('./movie.js')).movie(output, spec.fps);
+      if (kind === 'video') {
+        let buffer: AudioBuffer | undefined;
+        if (audio !== 'None') {
+          const duration = spec.frames / rate;
+          const ctx = new OfflineAudioContext(2, Math.round(48000 * duration), 48000);
+          const source = ctx.createBufferSource();
+          if (audio === 'Sound') {
+            const clip = await runtime.soundClip(timing.start, duration, () => cancelled);
+            const data = ctx.createBuffer(2, clip.left.length, clip.sampleRate);
+            data.getChannelData(0).set(clip.left);
+            data.getChannelData(1).set(clip.right);
+            source.buffer = data;
+          } else {
+            if (sourceFile!.size > 64 * 1024 ** 2) throw Error('Audio ≤ 64 MiB');
+            source.buffer = await ctx.decodeAudioData(await sourceFile!.arrayBuffer());
+          }
+          source.connect(ctx.destination);
+          source.start(0);
+          buffer = await ctx.startRendering();
+        }
+        if (cancelled) return;
+        offline = await (await import('./movie.js')).movie(output, spec.fps, buffer, () => cancelled);
+        if (buffer && !offline) throw Error(L('含音轨的视频需要 WebCodecs', 'Audio requires WebCodecs'));
+      }
       if (kind === 'video' && !offline) {
         progress.textContent = L(
           '使用实时录制，导出时长受渲染速度影响。',
@@ -232,7 +323,15 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
 
         output
           .getContext('2d')!
-          .putImageData(new ImageData(new Uint8ClampedArray(first.pixels.buffer, first.pixels.byteOffset, first.pixels.byteLength), first.width, first.height), 0, 0);
+          .putImageData(
+            new ImageData(
+              new Uint8ClampedArray(first.pixels.buffer, first.pixels.byteOffset, first.pixels.byteLength),
+              first.width,
+              first.height,
+            ),
+            0,
+            0,
+          );
         stream = output.captureStream(spec.fps);
         recorder = new MediaRecorder(stream, { mimeType: mime });
         recorder.ondataavailable = (e) => {
@@ -247,27 +346,41 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
       }
       for (let i = 0; i < spec.frames; i++) {
         if (cancelled) return;
+        requireSource();
         const pixels =
           i === 0
             ? first
             : await checkedFrame(runtime, async () => {
-                runtime.renderExportFrame(i, spec.fps);
+                await runtime.renderMediaFrame(timing.startFrame + i, spec.fps, () => cancelled);
                 return runtime.readImage();
               });
         if (cancelled) return;
         runtime.assertReady();
         output
           .getContext('2d')!
-          .putImageData(new ImageData(new Uint8ClampedArray(pixels.pixels.buffer, pixels.pixels.byteOffset, pixels.pixels.byteLength), pixels.width, pixels.height), 0, 0);
+          .putImageData(
+            new ImageData(
+              new Uint8ClampedArray(pixels.pixels.buffer, pixels.pixels.byteOffset, pixels.pixels.byteLength),
+              pixels.width,
+              pixels.height,
+            ),
+            0,
+            0,
+          );
         if (kind !== 'video') {
           const blob = await new Promise<Blob>((resolve, reject) =>
             output.toBlob((b) => (b ? resolve(b) : reject(Error('PNG encoding failed'))), 'image/png'),
           );
           if (cancelled) return;
           if (kind === 'png') {
-            download(blob, snapshot.name + '.png', 'image/png');
+            download(
+              blob,
+              (running ? serial + '-' + spec.width + 'x' + spec.height + '-' : '') + snapshot.name + '.png',
+              'image/png',
+            );
+            success = true;
             view.error.textContent = L('导出完成', 'Export complete');
-            return;
+            return true;
           }
           archive.add(`frame-${String(i).padStart(4, '0')}.png`, new Uint8Array(await blob.arrayBuffer()));
         } else if (offline) await offline.add(i);
@@ -275,7 +388,9 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
         progress.textContent = `${i + 1} / ${spec.frames}`;
       }
       if (cancelled) return;
-      const safe = snapshot.name.replace(/[^\w\u4e00-\u9fff-]/g, '_');
+      const safe =
+        (running ? serial + '-' + spec.width + 'x' + spec.height + '-' : '') +
+        snapshot.name.replace(/[^\w\u4e00-\u9fff-]/g, '_');
       if (offline) {
         const video = await offline.finish(spec.frames);
         if (cancelled) return;
@@ -300,6 +415,7 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
       }
       success = true;
       progress.textContent = L('导出完成', 'Export complete');
+      return true;
     } catch (error) {
       if (!cancelled) throw error;
     } finally {
@@ -310,7 +426,7 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
         stream?.getTracks().forEach((v) => v.stop());
       } finally {
         try {
-          if (success && !cancelled && view.root.open) cached = { runtime, canvas, revision, session };
+          if (success && !cancelled && view.root.open) cached = { runtime, canvas, revision, session, variant };
           else await runtime.dispose();
         } finally {
           if (!cached) canvas.remove();
@@ -332,4 +448,86 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
       progress,
     );
   view.body.append(estimate, cancel);
+  const list = productElement('ol'),
+    batch = productElement('p', '', 'muted');
+  const enqueue = (kind: 'png' | 'frames' | 'video') => {
+    if (running || busy) return;
+    requireSource();
+    if (jobs.length >= 20) throw Error('≤ 20 jobs');
+    jobs.push({
+      kind,
+      values: controls.map((x) => x.value),
+      replay: recorded.field.checked,
+      file: file.field.files?.[0],
+    });
+    list.append(
+      productElement(
+        'li',
+        [
+          kind,
+          ...(kind === 'png'
+            ? [w.field.value + '×' + h.field.value]
+            : [
+                quality.field.value,
+                shape.field.value,
+                seconds.field.value + 's',
+                fps.field.value + 'fps',
+                sound.field.value,
+              ]),
+          '@' + start.field.value,
+          preset.field.value,
+        ].join(' · '),
+      ),
+    );
+  };
+  if (target === 'png') view.body.append(action('+ PNG', () => enqueue('png')));
+  else
+    view.body.append(
+      action('+ WebM', () => enqueue('video')),
+      action('+ PNG ZIP', () => enqueue('frames')),
+    );
+  async function runQueue() {
+    if (busy || running || !jobs.length) return;
+    running = true;
+    cancelled = false;
+    serial = 0;
+    const total = jobs.length,
+      original = controls.map((x) => x.value),
+      replay = recorded.field.checked;
+    const assign = (values: string[]) => controls.forEach((x, i) => (x.value = values[i]!));
+    try {
+      while (jobs.length && view.root.open && !cancelled) {
+        const job = jobs[0]!;
+        batch.textContent = ++serial + ' / ' + total;
+        assign(job.values);
+        recorded.field.checked = job.replay;
+        jobFile = job.file;
+        const complete = await exportMedia(job.kind);
+        if (cancelled || !complete) break;
+        jobs.shift();
+        list.firstElementChild?.remove();
+      }
+    } finally {
+      assign(original);
+      recorded.field.checked = replay;
+      running = false;
+      jobFile = undefined;
+      if (!jobs.length) keepOriginal = false;
+    }
+  }
+  view.body.append(
+    list,
+    batch,
+    action(L('依次导出队列', 'Run queue'), runQueue),
+    resume,
+    action(L('清空队列', 'Clear queue'), () => {
+      if (!running) {
+        jobs.length = 0;
+        keepOriginal = false;
+        resume.hidden = true;
+        list.replaceChildren();
+        batch.textContent = '';
+      }
+    }),
+  );
 }

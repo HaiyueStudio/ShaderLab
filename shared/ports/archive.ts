@@ -7,6 +7,8 @@ export interface ArchiveTransaction {
   keys():Promise<string[]>;
 }
 export interface ArchiveBackend {
+  /** Enqueue platform-owned asset cleanup in the same transaction as permanent removal. */
+  onPurge?(transaction:ArchiveTransaction,projectId:string):Promise<void>;
   run<T>(operation:(transaction:ArchiveTransaction)=>Promise<T>):Promise<T>;
   read?<T>(operation:(transaction:Pick<ArchiveTransaction,'get'|'keys'>)=>Promise<T>):Promise<T>;
 }

@@ -1,8 +1,8 @@
 /** Eight stable vec4 slots are shared by WGSL, GLSL and HLSL as iParams[0…7]. */
 export type ParameterValue = number | boolean | string;
 export type ControlKind='vec2'|'vec3'|'vec4'|'angle'|'direction'|'enum'|'gradient';
-export type Ease='linear'|'smooth'|'in'|'out'|'hold';
-export interface ShaderParameter { control?:{type:ControlKind;slots:number[];labels?:string[]}; slot:number; name:string; kind:'float'|'color'|'bool'; value:ParameterValue; initial:ParameterValue; min?:number; max?:number; step?:number; group?:string; keys?:{time:number;value:ParameterValue;ease?:Ease}[] }
+export type Ease='linear'|'smooth'|'in'|'out'|'hold'|'bezier';
+export interface ShaderParameter { control?:{type:ControlKind;slots:number[];labels?:string[]}; slot:number; name:string; kind:'float'|'color'|'bool'; value:ParameterValue; initial:ParameterValue; min?:number; max?:number; step?:number; group?:string; keys?:{time:number;value:ParameterValue;ease?:Ease;curve?:[number,number,number,number]}[] }
 export interface ParameterPreset { name:string; values:Record<string,ParameterValue> }
 export const PARAMETER_SLOTS=8, FRAME_FLOATS=68, FRAME_BYTES=FRAME_FLOATS*4;
 export function validateParameters(parameters:unknown,presets:unknown){
@@ -15,7 +15,7 @@ export function validateParameters(parameters:unknown,presets:unknown){
   assert(['float','color','bool'].includes(p.kind),'参数类型无效。');
   if(p.kind==='float')assert([p.min,p.max,p.step].every(v=>typeof v==='number'&&Number.isFinite(v))&&p.min!<p.max!&&p.step!>0,'参数范围无效。');
   assert(p.group===undefined||typeof p.group==='string'&&p.group.length<=60,'参数分组无效');
-  assert(p.keys===undefined||Array.isArray(p.keys)&&p.keys.length<=64&&p.keys.every((k,i,all)=>k&&(k.ease===undefined||['linear','smooth','in','out','hold'].includes(k.ease))&&Number.isFinite(k.time)&&k.time>=0&&k.time<=3600&&(!i||k.time-all[i-1]!.time>=0.001)&&validValue(p,k.value)&&Number.isFinite(Math.fround(Number(k.value)||0))),'关键帧无效或超出参数范围');
+  assert(p.keys===undefined||Array.isArray(p.keys)&&p.keys.length<=64&&p.keys.every((k,i,all)=>k&&(k.ease===undefined||['linear','smooth','in','out','hold','bezier'].includes(k.ease))&&(k.curve===undefined||(Array.isArray(k.curve)&&k.curve.length===4&&k.curve.every(v=>Number.isFinite(v)&&v>=0&&v<=1)))&&Number.isFinite(k.time)&&k.time>=0&&k.time<=3600&&(!i||k.time-all[i-1]!.time>=0.001)&&validValue(p,k.value)&&Number.isFinite(Math.fround(Number(k.value)||0))),'关键帧无效或超出参数范围');
   for(const v of [p.value,p.initial])assert(validValue(p,v),'参数数值无效。');
  }
  for(const p of (parameters??[]) as ShaderParameter[]){

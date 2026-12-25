@@ -1,3 +1,4 @@
+import {notebook} from './lessonNotebook.js';
 import { icon, withIcon } from './icons.js';
 import { practiceForChapter, parseLearning, LEARNING_STORAGE } from '../../shared/dist/domain/learning.js';
 import { getLocale } from '../../shared/dist/views/i18n.js';
@@ -206,6 +207,7 @@ export class TutorialPage {
     );
     const lesson = (this.lab = createTutorialLab(chapter, () => tutorialProject(lab.id), this.open));
     this.article.append(lesson.root);
+    lesson.mounted();
     window.addEventListener('scroll', this.scroll, { passive: true });
     this.scroll();
     const prerequisite = lab.baseId
@@ -248,7 +250,7 @@ export class TutorialPage {
     experiment.append(dl);
     const task = element('section', 'tutorial-exercise');
     task.append(element('h3', '', '继续挑战'), element('p', '', chapter.exercise));
-    this.article.append(experiment, task);
+    this.article.append(experiment, notebook(chapter,lesson,(id,title)=>this.link(id,title),this.learned),task);
     const learning = element('div', 'product-row'),
       mark = element('button', 'secondary');
     const refreshMark = () => {
@@ -261,7 +263,8 @@ export class TutorialPage {
         ids = new Set(progress.chapters);
       if (complete) ids.add(chapter.id);
       else ids.delete(chapter.id);
-      this.learned = ids;
+      if(complete)this.learned.add(chapter.id);else this.learned.delete(chapter.id);
+      this.article.querySelector('.lesson-notebook')?.dispatchEvent(new Event('progress'));
       progress.chapters = Array.from(ids);
       try {
         localStorage.setItem(LEARNING_STORAGE, JSON.stringify(progress));

@@ -9,7 +9,14 @@ export type VersionReason='saved'|'before-conversion'|'before-restore'|'draft-ch
 interface Snapshot {project:Omit<ShaderProject,'assets'>;assets:string[]}
 export interface VersionEntry {id:string;createdAt:string;reason:VersionReason;pass:CodeId;name:string}
 interface Version extends VersionEntry {snapshot:Snapshot}
-interface RecordEntry {format:1;id:string;name:string;modifiedAt:string;thumbnail:string;saved?:Snapshot;draft?:{snapshot:Snapshot;pass:CodeId;at:string;owner?:string};versions:Version[];deletedAt?:string;assetRefs:Record<string,string>;blobs:string[]}
+interface RecordEntry {format:1;id:string;name:string;modifiedAt:string;thumbnail:string;saved?:Snapshot;saveToken?:string;draft?:{base?:string|null;snapshot:Snapshot;pass:CodeId;at:string;owner?:string};versions:Version[];deletedAt?:string;assetRefs:Record<string,string>;blobs:string[]}
+export type SaveBase = string | null;
+function token(record:RecordEntry):SaveBase {
+  return record.saved ? record.saveToken ?? 'legacy:'+record.saved.project.updatedAt : null;
+}
+export class SaveConflict extends Error {
+  constructor(){super('此作品已在另一个窗口保存，请先比较版本。');}
+}
 export interface DraftEntry {id:string;name:string;modifiedAt:string;pass:CodeId;saved:boolean}
 export interface TrashEntry {id:string;name:string;deletedAt:string}
 export interface ArchivedWork {project:ShaderProject;thumbnail:string;savedAt:string}
@@ -62,12 +69,13 @@ export class ProjectArchive {
     const assets:TextureAsset[]=[];for(const blob of snapshot.assets){const asset=await tx.get(blob);if(!asset)throw Error('历史版本的素材缺失，未覆盖当前作品。');assets.push(asset as TextureAsset);}
     return validateProject({...snapshot.project,assets});
   }
-  private async edit(project:ShaderProject,change:(tx:ArchiveTransaction,r:RecordEntry,s:Snapshot)=>Promise<void>):Promise<void>{
+  private async edit(project:ShaderProject,change:(tx:ArchiveTransaction,r:RecordEntry,s:Snapshot)=>Promise<void>,expected?:SaveBase):Promise<void>{
     const value=validateProject(project);
     await this.backend.run(async tx=>{
       const r=this.record(await tx.get(key(value.id)))??{format:1,id:value.id,name:value.name,modifiedAt:this.environment.clock.nowISO(),thumbnail:'',versions:[],assetRefs:{},blobs:[]};
       // Deleting a work wins over a late autosave/checkpoint from its old editor.
       if(r.deletedAt)throw Error('作品已移到回收站，请先恢复后再编辑。');
+      if(expected!==undefined && token(r)!==expected) throw new SaveConflict();
       const s=await this.snapshot(tx,r,value);await change(tx,r,s);r.name=value.name;r.modifiedAt=this.environment.clock.nowISO();
       r.versions=r.versions.slice(-this.versionLimit);
       await this.writeAndPrune(tx,r);
@@ -80,7 +88,26 @@ export class ProjectArchive {
     await tx.set(key(r.id),r);for(const blob of unused){await tx.remove(blob);this.assets.delete(blob);}
   }
   async save(project:ShaderProject,thumbnail?:string){
-    await this.edit(project,async(_tx,r,s)=>{if(r.draft&&(same(r.draft.snapshot,s)||Date.parse(r.draft.snapshot.project.updatedAt)<Date.parse(s.project.updatedAt))){if(!same(r.draft.snapshot,s))this.version(r,r.draft.snapshot,'draft-checkpoint',r.draft.pass);delete r.draft;}if(!r.saved||!same(r.saved,s))this.version(r,s,'saved','image');r.saved=s;if(cameraFacing(project))r.thumbnail='';else if(thumbnail!==undefined)r.thumbnail=thumbnail;});
+    await this.saveChecked(project,undefined,thumbnail);
+  }
+  /** Compare and publish in one transaction, even when timestamps coincide. */
+  async saveChecked(project:ShaderProject,expected:SaveBase|undefined,thumbnail?:string,owner?:string){
+    let version='';
+    await this.edit(project,async(_tx,r,s)=>{
+      if (r.draft && (same(r.draft.snapshot,s) ||
+          ((!owner || !r.draft.owner || owner===r.draft.owner) &&
+           Date.parse(r.draft.snapshot.project.updatedAt)<Date.parse(s.project.updatedAt)))) {
+        if(!same(r.draft.snapshot,s)) this.version(r,r.draft.snapshot,'draft-checkpoint',r.draft.pass);
+        delete r.draft;
+      }
+      const changed=!r.saved||!same(r.saved,s);
+      if(changed) this.version(r,s,'saved','image');
+      version=r.saveToken=changed ? this.environment.ids.next() : token(r)!;
+      r.saved=s;
+      if(cameraFacing(project)) r.thumbnail='';
+      else if(thumbnail!==undefined) r.thumbnail=thumbnail;
+    },expected);
+    return version;
   }
   /** Attaching a rendered preview never creates history or overwrites a newer save. */
   async updateThumbnail(project:ShaderProject,thumbnail:string):Promise<boolean>{
@@ -96,11 +123,11 @@ export class ProjectArchive {
     r.versions.push({id:this.environment.ids.next(),createdAt:this.environment.clock.nowISO(),reason,pass,name:snapshot.project.name,snapshot});
   }
   async checkpoint(project:ShaderProject,reason:VersionReason,pass:CodeId='image'){await this.edit(project,async(_tx,r,s)=>{this.version(r,s,reason,pass);});}
-  async draft(project:ShaderProject,pass:CodeId='image',owner?:string){await this.edit(project,async(_tx,r,s)=>{
+  async draft(project:ShaderProject,pass:CodeId='image',owner?:string,base?:SaveBase){await this.edit(project,async(_tx,r,s)=>{
     if(r.draft&&Date.parse(r.draft.snapshot.project.updatedAt)>Date.parse(s.project.updatedAt)){if(!same(r.draft.snapshot,s))this.version(r,s,'draft-checkpoint',pass);return;}
     if(r.saved&&same(r.saved,s)){if(!owner||!r.draft?.owner||r.draft.owner===owner)delete r.draft;return;}
     if(r.draft&&owner&&owner!==r.draft.owner&&!same(r.draft.snapshot,s))this.version(r,r.draft.snapshot,'draft-checkpoint',r.draft.pass);
-    r.draft={snapshot:s,pass,at:this.environment.clock.nowISO(),...(owner?{owner}:{})};
+    r.draft={base:base===undefined?token(r):base,snapshot:s,pass,at:this.environment.clock.nowISO(),...(owner?{owner}:{})};
   });}
   private async records(tx:ArchiveTransaction){const values:RecordEntry[]=[];for(const name of await tx.keys())if(name.startsWith('record:')){const r=this.record(await tx.get(name));if(r)values.push(r);}return values;}
   // A broken record must not hide unrelated projects. Storage/transaction errors
@@ -159,7 +186,7 @@ export class ProjectArchive {
   }
 
   private async updateLibrary(id: string, patch: Partial<LibraryMetadata>) {
-    await this.backend.run(async tx => {
+    return this.backend.run(async tx => {
       const record = this.record(await tx.get(key(id)));
       if (!record?.saved || record.deletedAt || record.id !== id || record.saved.project.id !== id)
         throw Error('作品不存在。');
@@ -169,18 +196,22 @@ export class ProjectArchive {
         validateLibrary(library);
         return {...s, project: {...s.project, library}};
       };
+      const before = token(record);
       record.saved = update(record.saved);
+      record.saveToken = this.environment.ids.next();
+      if(record.draft && record.draft.base===before) record.draft.base=record.saveToken;
       if (record.draft) record.draft.snapshot = update(record.draft.snapshot);
       await tx.set(key(id), record);
+      return {before,after:record.saveToken};
     });
   }
-  async loadWork(id: string): Promise<ArchivedWork | null> {
+  async loadWork(id: string): Promise<(ArchivedWork & {base:SaveBase}) | null> {
     const read = this.backend.read?.bind(this.backend) ?? this.backend.run.bind(this.backend);
     return read(async tx => {
       const item = this.record(await tx.get(key(id)));
       if (!item?.saved || item.deletedAt) return null;
       const project = await this.materialize(tx,item.saved);
-      return {project,thumbnail:cameraFacing(project)?'':item.thumbnail,savedAt:project.updatedAt};
+      return {project,base:token(item),thumbnail:cameraFacing(project)?'':item.thumbnail,savedAt:project.updatedAt};
     });
   }
   async list():Promise<ArchivedWork[]>{return this.backend.run(async tx=>{const result:ArchivedWork[]=[];for(const r of await this.records(tx))if(!r.deletedAt&&r.saved)result.push({project:await this.materialize(tx,r.saved),thumbnail:r.thumbnail,savedAt:r.saved.project.updatedAt});return result.sort((a,b)=>b.savedAt.localeCompare(a.savedAt));});}
@@ -198,7 +229,7 @@ export class ProjectArchive {
     return result;
   }
   async drafts() { return (await this.listDrafts()).items; }
-  async restoreDraft(id?:string):Promise<{project:ShaderProject;pass:CodeId}|null>{
+  async restoreDraft(id?:string):Promise<{project:ShaderProject;pass:CodeId;base:SaveBase}|null>{
     const target = id ?? (await this.drafts())[0]?.id;
     if (!target) return null;
     return this.backend.run(async tx=>{
@@ -206,7 +237,7 @@ export class ProjectArchive {
       if(!r || r.deletedAt || !r.draft) return null;
       if(r.id !== target || r.draft.snapshot.project.id !== target) throw Error('草稿记录损坏。');
       const project=await this.materialize(tx,r.draft.snapshot);
-      return {project,pass:codeTabs(project).includes(r.draft.pass)?r.draft.pass:'image'};
+      return {project,base:r.draft.base===undefined?token(r):r.draft.base,pass:codeTabs(project).includes(r.draft.pass)?r.draft.pass:'image'};
     });
   }
   async discardDraft(id:string,owner?:string){await this.backend.run(async tx=>{const r=this.record(await tx.get(key(id)));if(r&&!r.deletedAt&&r.draft&&(!owner||!r.draft.owner||r.draft.owner===owner)){delete r.draft;await this.writeAndPrune(tx,r);}});}
@@ -222,6 +253,69 @@ export class ProjectArchive {
     });
     result.items.sort((a,b) => b.deletedAt.localeCompare(a.deletedAt));
     return result;
+  }
+  /** List only keys and version IDs. Never load media to display the storage panel. */
+  async maintenance() {
+    return this.scan(r=>({
+      id:r.id, name:r.name, saved:!!r.saved, draft:!!r.draft, deletedAt:r.deletedAt,
+      history:r.versions.map(entry=>entry.id)
+    }));
+  }
+  async cleanup(selection: readonly {id:string;deletedAt?:string|undefined;history:readonly string[]}[],kind:'trash'|'history') {
+    return this.backend.run(async tx=>{
+      let removed=0;
+      for(const item of selection){
+        const r=this.record(await tx.get(key(item.id)));
+        if(!r || r.id!==item.id)continue;
+        if(kind==='trash'){
+          if(!item.deletedAt || item.deletedAt!==r.deletedAt)continue;
+          if(r.blobs.some(blob=>typeof blob!=='string'||!blob.startsWith('blob:'+r.id+':')))throw Error('素材索引无效');
+          for(const blob of r.blobs)await tx.remove(blob);
+          await tx.remove(key(r.id));
+          await this.backend.onPurge?.(tx,r.id);
+          removed++;
+        }else if(!r.deletedAt && !item.deletedAt){
+          const ids=new Set(item.history);
+          const kept=r.versions.filter(entry=>!ids.has(entry.id));
+          if(kept.length===r.versions.length)continue;
+          removed+=r.versions.length-kept.length;
+          r.versions=kept;
+          await this.writeAndPrune(tx,r);
+        }
+      }
+      return removed;
+    });
+  }
+  async backup(emit:(group:string,project:ShaderProject)=>void,includeHistory=false) {
+    const read=this.backend.read?.bind(this.backend)??this.backend.run.bind(this.backend);
+    return read(async tx=>{
+      const skipped:string[]=[];
+      for(const name of await tx.keys()){
+        if(!name.startsWith('record:'))continue;
+        const raw=await tx.get(name);
+        let r: RecordEntry|undefined;
+        try { r=this.record(raw); } catch { skipped.push(name); continue; }
+        if(!r)continue;
+        const prefix=r.deletedAt?'trash/':'';
+        const add=async(group:string,s?:Snapshot)=>{
+          if(!s)return;
+          if(!Array.isArray(s.assets)||s.assets.some(key=>typeof key!=='string')||s.project?.id!==r.id){
+            skipped.push(prefix+group+'/'+r.id);return;
+          }
+          let project:ShaderProject;
+          try{project=await this.materialize(tx,s);}
+          catch(error){if(error instanceof Error && error.name!=='Error')throw error; skipped.push(prefix+group+'/'+r.id);return;}
+          emit(prefix+group,project);
+        };
+        await add('projects',r.saved);
+        await add('drafts',r.draft?.snapshot);
+        if(includeHistory)for(const v of r.versions){
+          if(!v?.snapshot){skipped.push(prefix+'history/'+r.id);continue;}
+          await add('history',v.snapshot);
+        }
+      }
+      return skipped;
+    });
   }
   async trash() { return (await this.listTrash()).items; }
   async recover(id:string){await this.backend.run(async tx=>{const r=this.record(await tx.get(key(id)));if(!r?.deletedAt)throw Error('回收站中没有此作品。');delete r.deletedAt;await tx.set(key(id),r);});}

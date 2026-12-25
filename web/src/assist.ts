@@ -26,11 +26,11 @@ export const signatures: Record<string, string> = {
   reflect: 'reflect(I, N) · I − 2 × dot(N,I) × N',
   textureSampleLevel: 'textureSampleLevel(texture, sampler, uv, lod)',
   iTime: 'iTime · seconds',
-  iAudioBands:'iAudioBands.xyz · bass, mid, treble [0,1]',
-  audioFFT:'audioFFT(x) · spectrum amplitude · x = 0…1',
-  audioWave:'audioWave(x) · waveform [-1,1] · x = 0…1',
-  iAccelerometer:'iAccelerometer.xyz · linear acceleration (m/s²)',
-  iOrientation:'iOrientation.xyz · beta, gamma, alpha (rad)',
+  iAudioBands: 'iAudioBands.xyz · bass, mid, treble [0,1]',
+  audioFFT: 'audioFFT(x) · spectrum amplitude · x = 0…1',
+  audioWave: 'audioWave(x) · waveform [-1,1] · x = 0…1',
+  iAccelerometer: 'iAccelerometer.xyz · linear acceleration (m/s²)',
+  iOrientation: 'iOrientation.xyz · beta, gamma, alpha (rad)',
   iGyro: 'iGyro.xyz · angular velocity (rad/s) · zero if unavailable',
   iMouse: 'iMouse.xy · cursor | zw · press origin',
   iResolution: 'iResolution.xy · width, height (px)',
@@ -41,7 +41,7 @@ export function mask(code: string) {
   const delimiter = /\/\*|\*\//g;
   const parts: string[] = [];
   let start = 0;
-  for (let hit; (hit = token.exec(code)); ) {
+  for (let hit; (hit = token.exec(code));) {
     if (hit[0] === '/*') {
       delimiter.lastIndex = token.lastIndex;
       let depth = 1;
@@ -92,11 +92,13 @@ export function suggestions(
   language: ShaderLanguage,
   project?: Readonly<ShaderProject>,
   id: CodeId = 'image',
+  declarations: Completion[] = symbols(doc),
+  common?: Completion[],
 ): Completion[] {
-  const result: Completion[] = symbols(doc);
+  const result: Completion[] = declarations;
   if (project) {
     if (id !== 'common') {
-      result.push(...symbols(sourceOf(project, 'common')));
+      result.push(...(common ?? symbols(sourceOf(project, 'common'))));
       const pass = id === 'sound' ? project.sound : project.passes.find((p) => p.id === id);
       pass?.channels.forEach((c, i) =>
         result.push({

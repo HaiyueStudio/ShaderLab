@@ -4,7 +4,7 @@ import { dirname, resolve } from 'node:path';
 import { gzipSync } from 'node:zlib';
 
 const corePaths = new Set([
-  'index.html', 'styles.css', 'workbench.css', 'manifest.webmanifest', 'pwa/register.js', 'web/main.js',
+  'index.html', 'web/styles.css', 'web/workbench.css', 'manifest.webmanifest', 'pwa/register.js', 'web/main.js',
   'assets/favicon.png', 'assets/icon-192.png', 'assets/icon-512.png',
 ]);
 

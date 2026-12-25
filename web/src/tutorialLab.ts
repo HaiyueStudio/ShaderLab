@@ -8,6 +8,7 @@ import { CompileError } from './runtime.js';
 import { PASS_LABELS, passOf, type ShaderProject, type PassId } from './model.js';
 import { lessonExperiment } from './tutorialExperiments.js';
 import { lessonStep, stepSource } from './tutorialSteps.js';
+import { lessonSession, type LessonState } from './tutorialSession.js';
 import { TutorialPlayer } from './tutorialPlayer.js';
 import type { TutorialChapter } from './tutorialContent.js';
 
@@ -76,6 +77,12 @@ function experimentControl(title: string, rule: ReturnType<typeof lessonExperime
       params,
       label,
       controls: radios,
+      set(value: number) {
+        if (radios[value])
+          radios.forEach((radio, i) => {
+            radio.checked = i === value;
+          });
+      },
       value: () => radios.findIndex((radio) => radio.checked),
       reset: () => {
         radios[rule.start]!.checked = true;
@@ -105,7 +112,7 @@ function experimentControl(title: string, rule: ReturnType<typeof lessonExperime
     change();
   });
   target.id = 'lesson-target';
-  return { params, label, controls: [slider, target], target, value: () => Number(slider.value), reset };
+  return { params, label, controls: [slider, target], target, set, value: () => Number(slider.value), reset };
 }
 
 export function createTutorialLab(
@@ -124,6 +131,9 @@ export function createTutorialLab(
   const message = element('div', 'lesson-status');
   message.setAttribute('role', 'status');
   let editor: CodeEditor | undefined, draft: ShaderProject | undefined;
+  const session = lessonSession(chapter.id);
+  let activePass: PassId | undefined,
+    saveTimer = 0;
   let initialSources: string[] = [];
   let lastRunModified = false;
   const changed = () => draft?.passes.some((pass, i) => pass.code !== initialSources[i]) ?? false;
@@ -211,7 +221,7 @@ export function createTutorialLab(
   const editing = element('section', 'lesson-editing');
   editing.id = 'lesson-editing';
   edit.control.setAttribute('aria-controls', editing.id);
-  const draftHint = element('small', '', '临时代码已保留。展开代码可继续编辑，点击还原可恢复调参。');
+  const draftHint = element('small', '', '本章代码已保留。展开可继续编辑，还原可恢复调参。');
   stage.append(draftHint);
   root.append(grid, message, editing);
   setEditorVisible(false);
@@ -270,6 +280,7 @@ export function createTutorialLab(
     if (
       e.pointerType !== 'mouse' ||
       started ||
+      pinned ||
       !matchMedia('(hover: hover) and (prefers-reduced-motion: no-preference)').matches
     )
       return;
@@ -295,6 +306,7 @@ export function createTutorialLab(
     [complete, ...tabs].forEach((tab, i) => tab.setAttribute('aria-pressed', String(i === selected + 1)));
   }
   function adjust() {
+    scheduleSave();
     selected = -1;
     update();
     if (!rule.uniform && !rule.choices) {
@@ -302,8 +314,9 @@ export function createTutorialLab(
       delay = window.setTimeout(() => start(true), 85);
     } else start(true);
   }
-  function selectStep(index: number) {
+  function selectStep(index: number, restoring = false) {
     if (draft) return;
+    if (!restoring) scheduleSave();
     selected = index;
     update();
     const step = chapter.steps[index]!,
@@ -314,7 +327,7 @@ export function createTutorialLab(
       stepKey,
       element('small', '', step.summary ?? step.body),
     );
-    start(true);
+    if (!restoring) start(true);
   }
   function project() {
     if (draft) return structuredClone(draft);
@@ -342,7 +355,8 @@ export function createTutorialLab(
     label.classList.remove('linked');
     setEditorVisible(false);
   }
-  function openEditor(locate = false) {
+  function openEditor(locate = false, recovered?: LessonState) {
+    if (!recovered) scheduleSave();
     if (editor) {
       setEditorVisible(true);
       editor.view.requestMeasure();
@@ -352,6 +366,11 @@ export function createTutorialLab(
     }
     draft = project();
     initialSources = draft.passes.map((pass) => pass.code);
+    if (recovered)
+      for (const pass of draft.passes) {
+        const source = recovered.sources[pass.id];
+        if (typeof source === 'string') pass.code = source;
+      }
     setEditorVisible(true);
     const actions = element('div', 'lesson-tools');
     const code = element('div', 'tutorial-code');
@@ -359,12 +378,15 @@ export function createTutorialLab(
     const controls = element('div', 'lesson-tools lesson-actions');
     previewAction(controls, 'lesson-run', 'play', '运行', () => start(true));
     previewAction(controls, 'lesson-draft', 'file-text', '转入新草稿', () => open(project()));
-    controls.append(element('small', '', 'Ctrl / ⌘ + Enter · 仅本章临时修改，切换章节前请转入新草稿'));
+    controls.append(element('small', '', 'Ctrl / ⌘ + Enter · 本章自动保存在此浏览器，转入新草稿可继续创作'));
     editing.append(actions, code, controls);
     editor = new CodeEditor(
       code,
       (pass, source) => {
-        if (draft && pass !== 'common' && pass !== 'sound') passOf(draft, pass as PassId).code = source;
+        if (draft && pass !== 'common' && pass !== 'sound') {
+          passOf(draft, pass as PassId).code = source;
+          scheduleSave();
+        }
       },
       () => start(true),
     );
@@ -373,6 +395,7 @@ export function createTutorialLab(
       .filter((p) => p.enabled)
       .map((p) => {
         const tab = button(PASS_LABELS[p.id], () => {
+          activePass = p.id;
           editor!.show(p.id, p.code);
           passTabs.forEach((b) => b.setAttribute('aria-pressed', String(tab === b)));
         });
@@ -380,8 +403,15 @@ export function createTutorialLab(
         return tab;
       });
     const step = selected >= 0 ? stepSource(chapter.id, selected) : undefined;
-    const active = step?.focusPass ?? experiment.pass;
+    const active =
+      recovered?.pass && draft.passes.some((p) => p.enabled && p.id === recovered.pass)
+        ? recovered.pass
+        : (step?.focusPass ?? experiment.pass);
     passTabs[draft.passes.filter((p) => p.enabled).findIndex((p) => p.id === active)]!.click();
+    if (recovered) {
+      setEditorVisible(!!recovered.expanded);
+      return;
+    }
     const needle = step?.line ?? keyCode.textContent!;
     const source = editor.view.state.doc.toString(),
       pos = source.indexOf(needle);
@@ -397,7 +427,12 @@ export function createTutorialLab(
     root.scrollIntoView({ block: 'start' });
   }
   function restore() {
+    window.clearTimeout(saveTimer);
+    saveTimer = 0;
+    session.save();
+    savedStatus.textContent = '';
     closeEditor(true);
+    split.value = '50';
     control.reset();
     selected = -1;
     divider.hidden = before.hidden = true;
@@ -405,9 +440,104 @@ export function createTutorialLab(
     update();
     start(true);
   }
+  const savedStatus = element('small', 'lesson-save-state');
+  savedStatus.setAttribute('role', 'status');
+  root.append(savedStatus);
+  function scheduleSave() {
+    window.clearTimeout(saveTimer);
+    saveTimer = window.setTimeout(persist, 250);
+  }
+  function persist() {
+    if (!saveTimer) return;
+    window.clearTimeout(saveTimer);
+    saveTimer = 0;
+    const state = snapshot();
+    const empty = !draft && state.value === rule.start && selected < 0 && !state.compare;
+    const ok = session.save(empty ? undefined : state);
+    savedStatus.textContent = ok
+      ? changed()
+        ? '本章代码已自动保存'
+        : ''
+      : '浏览器存储不可用，刷新前请转入新草稿或复制代码。';
+  }
+  function snapshot(): LessonState {
+    const sources: LessonState['sources'] = {};
+    draft?.passes.forEach((p, i) => {
+      if (p.code !== initialSources[i]) sources[p.id] = p.code;
+    });
+    const state = {
+      value: control.value(),
+      step: selected,
+      compare: !before.hidden,
+      split: Number(split.value),
+      playing: playing && pinned,
+      expanded: !editing.hidden,
+      pass: activePass,
+      sources,
+    };
+    return state;
+  }
+  function applyState(previous: LessonState) {
+    control.set(previous.value);
+    if (previous.step >= 0 && previous.step < chapter.steps.length) selectStep(previous.step, true);
+    split.value = String(previous.split);
+    before.hidden = divider.hidden = !previous.compare;
+    compare.setAttribute('aria-pressed', String(!before.hidden));
+    split.dispatchEvent(new Event('input'));
+  }
+  const previous = session.load();
+  if (previous) applyState(previous);
   update();
+  // CodeMirror needs a connected document or shadow root for its selection observer.
+  function mounted() {
+    if (!previous) return;
+    if (previous.expanded || Object.keys(previous.sources).length) openEditor(false, previous);
+    pinned = started = true;
+    setPlaying(false);
+    // Never execute a previously unsubmitted shader just by navigating to its chapter.
+    if (changed()) {
+      savedStatus.textContent = '已恢复本章代码，点击运行查看效果。';
+      started = false;
+    } else {
+      render();
+      if (previous.playing) setPlaying(true);
+    }
+  }
+  root.addEventListener('click', scheduleSave, true);
+  root.addEventListener('input', scheduleSave, true);
+  root.addEventListener('checked-change', scheduleSave, true);
+  document.addEventListener('visibilitychange', persist);
   return {
     root,
+    mounted,
+    snapshot,
+    loadSnapshot(state: LessonState) {
+      if (
+        !Number.isFinite(state.value) ||
+        !Number.isInteger(state.step) ||
+        !state.sources ||
+        Object.values(state.sources).some((x) => typeof x !== 'string' || x.length > 100000)
+      )
+        throw Error('快照数据无效');
+      closeEditor(true);
+      selected = -1;
+      clearTimeout(delay);
+      applyState(state);
+      update();
+      if (state.expanded || Object.keys(state.sources).length) openEditor(false, state);
+      setPlaying(false);
+      started = false;
+      if (changed()) savedStatus.textContent = '已恢复快照，点击运行查看效果。';
+      else start(true);
+      scheduleSave();
+      root.scrollIntoView({ block: 'start' });
+    },
+    useTarget() {
+      if (draft) return false;
+      control.set(rule.target);
+      adjust();
+      return true;
+    },
     project,
     openEditor,
     stepLink(index: number) {
@@ -427,6 +557,8 @@ export function createTutorialLab(
       return link;
     },
     dispose() {
+      document.removeEventListener('visibilitychange', persist);
+      persist();
       clearTimeout(hover);
       clearTimeout(delay);
       editor?.destroy();

@@ -3,7 +3,9 @@ import { WebGyroscope } from './gyroscope.js';
 import { usesGyro, writeGyro } from '../../shared/dist/domain/gyroscope.js';
 import { renderPlan } from './renderPlan.js';
 import { hasFeedback } from './exportPlan.js';
-import {extraMesh,transformed,defaults,uvGrid,type Transform} from './meshTools.js';
+import {studioExtra} from './studioExtras.js';
+import {environmentMap} from './environment.js';
+import {comparison,readMesh,extraMesh,transformed,defaults,uvGrid,type Transform} from './meshTools.js';
 import {mipGenerator,sampledCode} from './sampling.js';
 import {decodeReadback} from '../../shared/dist/domain/inspection.js';
 import {PassProfiler} from './gpuProfiler.js';
@@ -31,7 +33,7 @@ import { orientPreviewSphere } from '../../shared/dist/domain/previewGeometry.js
 
 type Texture = { revision?: number; texture: GPUTexture; view: GPUTextureView; width: number; height: number };
 type CompiledPass = { bindings: (undefined | {inputs:Texture[];group:GPUBindGroup})[];  samplers:GPUBindGroupEntry[]; channelDimensions: ('2d' | 'cube')[]; channelLayout: GPUBindGroupLayout; pass: ShaderPass; pipeline: GPURenderPipeline; uniform: GPUBuffer; group: GPUBindGroup };
-export type PreparedShader = { gyro: boolean; audio?: StereoSound; soundRenderer?: SoundRenderer; project: ShaderProject; passes: CompiledPass[]; images: Map<string, Texture>; videos: Map<string, VideoSource>; diagnostics: ShaderDiagnostic[]; generation: number };
+export type PreparedShader = { authored: ShaderProject; gyro: boolean; audio?: StereoSound; soundRenderer?: SoundRenderer; project: ShaderProject; passes: CompiledPass[]; images: Map<string, Texture>; videos: Map<string, VideoSource>; diagnostics: ShaderDiagnostic[]; generation: number };
 export class CompileError extends Error { constructor(readonly diagnostics: ShaderDiagnostic[]) { super(diagnostics.map(d => `${d.pass}:${d.line} ${d.message}`).join('\n')); } }
 
 /** All GPU work shares Haiyue's device, surface, lifecycle and scene renderer. */
@@ -53,6 +55,11 @@ export class ShaderRuntime {
     if (!Number.isFinite(duration) || duration < 1 || duration > 120) throw new Error('WAV 导出时长需为 1–120 秒。');
     const audio = await active.soundRenderer.render(0, Math.ceil(duration * SOUND_RATE), () => !this.dead && this.active === active);
     return encodeWave(audio);
+  }
+  async soundClip(start:number,duration:number,cancel:()=>boolean){
+    const active=this.active;
+    if(!active?.soundRenderer)throw Error('Sound pass unavailable');
+    return active.soundRenderer.render(Math.round(start*SOUND_RATE),Math.ceil(duration*SOUND_RATE),()=>!cancel()&&!this.dead&&active===this.active);
   }
   private syncSound() {
     if (this.speed===1 && this.playing && this.visible && !document.hidden && !this.failed && !this.dead) this.sound.play(this.time);
@@ -76,6 +83,12 @@ export class ShaderRuntime {
     this.render(1 / fps, true);
     this.assertReady();
     if (this.frame !== before + 1) throw Error('GPU 未生成新帧。');
+  }
+  async renderMediaFrame(index:number,fps:number,cancel:()=>boolean){
+    const active=this.active;
+    if(active?.videos.size)await Promise.all([...active.videos.values()].map(source=>source.seekFrame(index/fps,cancel)));
+    if(cancel()||this.active!==active)throw Error('Cancelled');
+    this.renderExportFrame(index,fps);
   }
   renderExportFrame(index: number, fps: number) {
     this.assertReady();
@@ -154,7 +167,24 @@ export class ShaderRuntime {
   private panorama: GPUTexture|undefined;
   lightColor='#ffffff';
   maps={base:'image',normal:'none',roughness:'none',emissive:'none'};
+  sky:string|ArrayBuffer|undefined;
+  modelData:ArrayBuffer|undefined;
+  private sceneRevision=0;
+  compareModels(){this.chooseMesh('compare',comparison([this.geometries.box,this.geometries.sphere,this.geometries.torus]));}
+  path:{start:number[];end:number[];duration:number}|undefined;
+  viewpoint(){return [this.camera.radius,this.camera.theta,this.camera.phi,this.fov];}
+  get fov(){return this.lens.fov*180/Math.PI;}
+  setView(radius:number,theta:number,phi:number,fov:number){
+    if(![radius,theta,phi,fov].every(Number.isFinite))return;
+    this.camera.set(Math.max(1.8,Math.min(12,radius)),theta,Math.max(.01,Math.min(Math.PI-.01,phi)));
+    this.lens.fov=Math.max(15,Math.min(110,fov))*Math.PI/180;
+  }
+  applySky(source?:ArrayBuffer|string){
+    this.setEnvironment(source?environmentMap(this.engine.device,typeof source==='string'?source:new Uint8Array(source)):undefined);
+    this.sky=source;
+  }
   setEnvironment(texture?:GPUTexture){
+    this.sceneRevision++;
     const previous=this.panorama;this.panorama=texture;
     this.environment.diffuseTexture=this.environment.specularTexture=texture??null;
     this.environment.intensity=texture?1:0;
@@ -165,20 +195,52 @@ export class ShaderRuntime {
     this.lightColor=color;this.keyLight.color=[parseInt(color.slice(1,3),16)/255,parseInt(color.slice(3,5),16)/255,parseInt(color.slice(5),16)/255];
     this.keyLight.direction=direction;this.keyLight.intensity=Math.max(0,Math.min(100,intensity));
   }
-  saveScene(id:string){
+  private sceneSnapshot(){
     const {radius,theta,phi}=this.camera;
-    localStorage.setItem('shaderlab.scene.'+id,JSON.stringify({radius,theta,phi,maps:this.maps,shape:this.shape,output:this.output,uv:this.uv,spin:this.spin,color:this.lightColor,direction:this.keyLight.direction,intensity:this.keyLight.intensity}));
+    const saved=structuredClone({
+      radius,theta,phi,fov:this.fov,path:this.path,maps:this.maps,shape:this.shape,output:this.output,
+      uv:this.uv,spin:this.spin,color:this.lightColor,direction:[...this.keyLight.direction] as [number,number,number],
+      intensity:this.keyLight.intensity,env:this.environment.intensity,checker:this.checker,
+    });
+    // Source buffers are immutable. Keep them, never GPU textures, across device loss.
+    return {saved,sky:this.sky,model:this.shape==='GLB'?this.modelData:undefined};
   }
-  private loadScene(id:string){
-    this.setEnvironment();this.resetCamera();this.setLight('#ffffff',[-.6,-1,-1],3);this.maps={base:'image',normal:'none',roughness:'none',emissive:'none'};
+  private applyScene({saved,sky,model}:ReturnType<ShaderRuntime['sceneSnapshot']>){
+    if(!saved||![saved.radius,saved.theta,saved.phi,saved.spin,saved.uv.x,saved.uv.y,saved.uv.u,saved.uv.v,saved.uv.angle].every(Number.isFinite))return;
+    this.setLight(saved.color,saved.direction,saved.intensity);
+    this.setView(saved.radius,saved.theta,saved.phi,saved.fov??45);
+    this.spin=saved.spin;
+    this.checker=saved.checker===true;
+    const path=saved.path;
+    this.path=path&&Number.isFinite(path.duration)&&path.duration>0&&[path.start,path.end].every(v=>Array.isArray(v)&&v.length===4&&v.every(Number.isFinite))?structuredClone(path):undefined;
+    this.applySky(sky);
+    if(sky)this.environment.intensity=saved.env??1;
+    if(saved.shape==='compare')this.compareModels();
+    else if(saved.shape==='GLB'&&model){this.chooseMesh('GLB',readMesh(model));this.modelData=model;}
+    else if(['plane','cylinder','capsule'].includes(saved.shape))this.chooseMesh(saved.shape,extraMesh(saved.shape));
+    else if(saved.shape==='sphere'||saved.shape==='box'||saved.shape==='torus')this.setMesh(saved.shape);
+    this.transform(saved.uv);this.maps={...saved.maps};this.chooseOutput(saved.output);
+  }
+  async saveScene(id:string){
+    await studioExtra('scene:'+id,this.sceneSnapshot());
+    localStorage.removeItem('shaderlab.scene.'+id);
+  }
+  private async loadScene(id:string){
+    this.modelData=undefined;this.checker=false;this.applySky();this.resetCamera();this.setLight('#ffffff',[-.6,-1,-1],3);this.maps={base:'image',normal:'none',roughness:'none',emissive:'none'};
+    if(this.canvas.id!=='shader-canvas')return;
+    const input=this.input,track=input.track;
+    void studioExtra<StudioInput['track']>('input:'+id).then(saved=>{
+      if(saved&&input===this.input&&input.track===track&&!track.length&&!input.recording)input.track=saved;
+    }).catch(()=>{});
+    const revision=this.sceneRevision;
     try{
-      const saved=JSON.parse(localStorage.getItem('shaderlab.scene.'+id)??'null');
-      if(!saved||![saved.radius,saved.theta,saved.phi,saved.spin,saved.uv.x,saved.uv.y,saved.uv.u,saved.uv.v,saved.uv.angle].every(Number.isFinite))return;
-      this.setLight(saved.color,saved.direction,saved.intensity);
-      this.camera.set(saved.radius,saved.theta,saved.phi);this.spin=saved.spin;
-      if(['plane','cylinder','capsule'].includes(saved.shape))this.chooseMesh(saved.shape,extraMesh(saved.shape));
-      else if(['sphere','box','torus'].includes(saved.shape))this.setMesh(saved.shape);
-      this.transform(saved.uv);this.maps=saved.maps;this.chooseOutput(saved.output);
+      const data=await studioExtra<ReturnType<ShaderRuntime['sceneSnapshot']>>('scene:'+id).catch(()=>undefined);
+      if(this.dead||this.active?.project.id!==id||revision!==this.sceneRevision)return;
+      if(data)this.applyScene(data);
+      else{
+        const saved=JSON.parse(localStorage.getItem('shaderlab.scene.'+id)??'null');
+        if(saved)this.applyScene({saved,sky:undefined,model:undefined});
+      }
     }catch{ /* Optional local scene settings are disposable. */ }
   }
   private pbr=new PbrMaterial({metallic:0,roughness:.6});
@@ -222,7 +284,7 @@ export class ShaderRuntime {
     this.pbr.baseColorTexture=this.pbr.normalTexture=this.pbr.metallicRoughnessTexture=this.pbr.emissiveTexture=null;
     this.material.texture=null;
   }
-  chooseMesh(name:string,g:Geometry3D){
+  chooseMesh(name:string,g:Geometry3D){this.sceneRevision++;
     this.cancelPointer();this.shape=name;this.base=g;this.transform(this.uv);
   }
   transform(options:Transform){
@@ -307,6 +369,9 @@ export class ShaderRuntime {
     return textures.reduce((sum,{texture:t})=>sum+t.width*t.height*t.depthOrArrayLayers*(t.format==='rgba32float'?16:t.format==='rgba16float'?8:4)*(t.mipLevelCount>1?4/3:1),0);
   }
   input=new StudioInput();
+  async saveInput(){
+    if(this.active&&this.canvas.id==='shader-canvas')await studioExtra('input:'+this.active.project.id,this.input.track.length?this.input.track:null);
+  }
   readonly audio=new Spectrum();
   private signals!:Texture;
   private signalsDirty=true;
@@ -361,6 +426,36 @@ export class ShaderRuntime {
   private errorListener: ((event: GPUUncapturedErrorEvent) => void) | undefined;
   onFrame: ((state: ReturnType<ShaderRuntime['status']>) => void) | undefined;
   onError: ((message: string) => void) | undefined;
+  onDeviceLost: (()=>void) | undefined;
+
+  recoveryState() {
+    if(!this.active)return;
+    // Use the last accepted source, even when the editor contains a compile error.
+    const project=structuredClone(this.active.authored);
+    if(this.active.project.parameters)project.parameters=structuredClone(this.active.project.parameters);
+    project.preview.mode=this.mode;
+    return {project, playing:this.playing||this.rewinding, time:this.time, speed:this.speed,
+      loop:this.loop, scene:this.sceneSnapshot(), msaa:this.engine.msaaSamples===4, input:this.input, adaptive:this.adaptive};
+  }
+
+  async restorePreview(state: NonNullable<ReturnType<ShaderRuntime['recoveryState']>>, cancelled:()=>boolean) {
+    this.setVisible(false);
+    const prepared=await this.prepare(state.project);
+    if(cancelled()){this.releasePrepared(prepared);return;}
+    this.commit(prepared,state.scene);
+    this.setMSAA(state.msaa);
+    this.input=state.input;
+    this.input.recording=false;
+    this.speed=state.speed;
+    this.loop=state.loop;
+    this.adaptive=state.adaptive;
+    // Limit feedback reconstruction so recovery cannot trigger hours of replay.
+    const feedback=hasFeedback(prepared.passes.map(p=>p.pass));
+    const restart=state.time>3600 || (feedback && state.time>(prepared.videos.size?2:10));
+    await this.seek(restart?0:state.time,60,cancelled);
+    if(!cancelled())this.setPlaying(state.playing);
+    return restart;
+  }
 
   constructor(readonly canvas: HTMLCanvasElement, private readonly sizing: 'auto' | 'manual' = 'auto') {
     this.engine = new HaiyueEngine({ ...(navigator.gpu ? { gpu: shaderGpuProvider(navigator.gpu) } : {}), canvas, msaaSamples: 1, devicePixelRatio: 1, recoverDeviceLost: false,
@@ -397,12 +492,24 @@ export class ShaderRuntime {
     this.bindPointer();
     this.errorListener = event => this.fail(event.error.message);
     device.addEventListener('uncapturederror', this.errorListener);
-    this.engine.on('device-lost', () => this.fail('GPU 设备已断开。代码和工程仍保留，请重新加载页面以恢复预览。'));
+    let notified=false;
+    const lost=()=>{
+      if(this.dead||notified)return;
+      notified=true;
+      this.fail('GPU 设备已断开，代码和工程仍保留。');
+      this.onDeviceLost?.();
+    };
+    this.engine.on('device-lost',lost);
+    void device.lost.then(lost);
     this.engine.on('update', ({ detail }) => {
       if (this.dead || this.failed || !this.visible || document.hidden) return;
       try {
         if(this.seeking)return;
-        if(this.mode==='scene'&&this.spin)this.camera.theta+=detail.delta*this.spin*Math.PI/180000;
+        if(this.mode==='scene'&&this.path){
+          const {start,end,duration}=this.path,f=.5-.5*Math.cos(this.time*2*Math.PI/duration);
+          const [radius,theta,phi,fov]=start.map((a,i)=>a+(end[i]!-a)*f);
+          this.setView(radius!,theta!,phi!,fov!);
+        }else if(this.mode==='scene'&&this.spin)this.camera.theta+=detail.delta*this.spin*Math.PI/180000;
         if(this.playing&&this.loop&&(this.time>=this.loop.end||this.time<this.loop.start-1/60)){
           void this.seek(this.loop.start, 60, undefined, undefined, true).catch(e => this.fail(String(e)));
           return;
@@ -424,7 +531,7 @@ export class ShaderRuntime {
       if(this.dead||generation!==this.generation)throw Error('编译已被较新的操作替代。');
     };
     checkCurrent();
-    const result: PreparedShader = { gyro, project: snapshot, passes: [], images: new Map(), videos: new Map(), diagnostics: [], generation };
+    const result: PreparedShader = { authored, gyro, project: snapshot, passes: [], images: new Map(), videos: new Map(), diagnostics: [], generation };
     const device = this.engine.device;
     try {
       for (const pass of snapshot.passes.filter(p => p.enabled)) {
@@ -546,7 +653,7 @@ export class ShaderRuntime {
       return result;
     } catch (error) { this.releasePrepared(result); throw error; }
   }
-  commit(prepared: PreparedShader) {
+  commit(prepared: PreparedShader, recoveredScene?:ReturnType<ShaderRuntime['sceneSnapshot']>) {
     if (this.failure) throw this.failure;
     if (this.dead || prepared.generation !== this.generation) throw new Error('编译结果已过期。');
     const previous = this.active;
@@ -554,7 +661,7 @@ export class ShaderRuntime {
       if (this.cameraTexture) this.retire([this.cameraTexture.texture]);
       this.cameraTexture = undefined; this.cameraTime = 0;
     }
-    if(previous?.project.id!==prepared.project.id){if(previous){this.audio.stop();this.audio.files.clear();this.input=new StudioInput();}this.speed=1;this.loop=undefined;this.muted.clear();this.adaptive=false;this.quality=1;this.uv={...defaults};this.spin=0;this.chooseOutput('Basic');}
+    if(previous?.project.id!==prepared.project.id){if(previous){if(this.input.recording)void this.saveInput().catch(()=>{});this.audio.stop();this.audio.files.clear();this.input=new StudioInput();}this.speed=1;this.loop=undefined;this.muted.clear();this.adaptive=false;this.quality=1;this.uv={...defaults};this.spin=0;this.chooseOutput('Basic');}
     const graph=prepared.passes.map(p=>p.pass);
     const plan=renderPlan(graph,prepared.project.common,prepared.project.parameters?.some(p=>p.keys?.length)??false);
     // Keep compatible targets across edits. Reset clears their contents before reuse.
@@ -573,7 +680,8 @@ export class ShaderRuntime {
     this.reset();
     this.setMode(prepared.project.preview.mode);
     if(previous?.project.id!==prepared.project.id||previous.project.preview.mesh!==prepared.project.preview.mesh)this.setMesh(prepared.project.preview.mesh);
-    if(previous?.project.id!==prepared.project.id&&!this.exportSize)this.loadScene(prepared.project.id);
+    if(recoveredScene)this.applyScene(recoveredScene);
+    else if(previous?.project.id!==prepared.project.id&&!this.exportSize)void this.loadScene(prepared.project.id);
   }
   releasePrepared(prepared: PreparedShader) {
     prepared.soundRenderer?.dispose();
@@ -602,7 +710,7 @@ export class ShaderRuntime {
     // do not update the view used to record its actual render passes.
     this.scene.renderView.sampleCount=samples;
   }
-  resetCamera() { this.camera.set(3.6, 0.45, 1.25).setTarget(0, 0, 0); }
+  resetCamera() { this.path=undefined;this.lens.fov=Math.PI/4;this.camera.set(3.6, 0.45, 1.25).setTarget(0, 0, 0); }
   private syncVideos() {
     const enabled = this.playing && this.visible && !document.hidden && !this.failed && !this.dead;
     this.gyro.configure(enabled && !!this.active?.gyro && !this.exportSize);
@@ -710,7 +818,9 @@ export class ShaderRuntime {
       if (this.frame > 0) this.time = this.sound.position ?? this.time + this.delta;
       const device = this.engine.device,
         encoder = device.createCommandEncoder({ label: 'ShaderEditor.frame' });
+      const recording=this.input.recording;
       const sample = this.input.read(this.time, this.mouse, this.gyro, this.keyboard);
+      if(recording&&!this.input.recording)void this.saveInput().catch(e=>this.onError?.(String(e)));
       if (this.active.gyro || this.audio.running || this.signalsDirty || this.input.replay) {
         this.signalsDirty = this.audio.running || this.active.gyro || this.input.replay;
         const signals = this.audio.update(sample);
@@ -1069,7 +1179,7 @@ export class ShaderRuntime {
     document.addEventListener('visibilitychange', () => { this.presented=undefined;this.frameRate.reset();if (document.hidden) {this.audio.stop(); releaseKeys();} this.syncSound(); this.syncVideos(); if (document.hidden) this.engine.stop(); else if (this.visible && !this.failed) this.engine.run(); }, options);
   }
   async dispose() {
-    if (this.dead) return; this.dead = true; this.audio.stop();this.panorama?.destroy();this.signals?.texture.destroy();this.pipelineCache.clear(); this.gyro.configure(false); this.cameraInput.dispose(); if (this.cameraTexture) this.retire([this.cameraTexture.texture]); await this.sound.dispose(); this.invalidate(); this.engine.stop(); this.lifecycle.abort(); this.orbit?.dispose();
+    if (this.dead) return; this.dead = true; this.lifecycle.abort(); this.onDeviceLost=undefined; this.audio.stop();this.panorama?.destroy();this.signals?.texture.destroy();this.pipelineCache.clear(); this.gyro.configure(false); this.cameraInput.dispose(); if (this.cameraTexture) this.retire([this.cameraTexture.texture]); await this.sound.dispose(); this.invalidate(); this.engine.stop(); this.orbit?.dispose();
     if (this.errorListener) this.gpu?.removeEventListener('uncapturederror', this.errorListener);
     this.graph?.dispose();this.profiler?.dispose();this.bufferPreviews?.dispose(); this.scene?.destroy(); this.releaseTargets(); if (this.active) this.releasePrepared(this.active);
     await this.gpu?.queue.onSubmittedWorkDone().catch(() => {});

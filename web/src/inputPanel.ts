@@ -120,10 +120,11 @@ export function inputPanel(p: ProductPorts) {
   };
   v.body.append(
     action(L('从零录制输入', 'Record from start'), () => play(false, true)),
-    action(L('结束录制 / 回放', 'Stop recording / replay'), () => {
+    action(L('结束录制 / 回放', 'Stop recording / replay'), async () => {
       s.recording = s.replay = false;
-      refresh();
+      refresh();await r.saveInput();
     }),
+    action(L('清除录制','Clear capture'),async()=>{s.recording=s.replay=false;s.track=[];refresh();await r.saveInput()}),
     action(L('回放录制', 'Play capture'), () => play(true, false)),
     el(
       'p',

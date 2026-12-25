@@ -22,8 +22,26 @@ export async function inspection(p: ProductPorts) {
     graph = productElement('pre');
   image.className = 'inspection-image';
   image.width = image.height = 0;
-  const channels = select(L('颜色通道', 'Channels'), ['RGBA', 'R', 'G', 'B', 'A', 'NaN / Inf', '< 0', '> 1'], 'RGBA');
-  let serial = 0;
+  const channels = select(
+    L('颜色通道', 'Channels'),
+    ['RGBA', 'R', 'G', 'B', 'A', 'NaN / Inf', '< 0', '> 1', 'UV', 'Normal', 'Depth · R', 'SDF · R'],
+    'RGBA',
+  );
+  const points: number[][] = [],
+    probes = productElement('pre'),
+    plot = productElement('canvas'),
+    trend: number[] = [];
+  plot.width = 500;
+  plot.height = 72;
+  plot.className = 'studio-chart';
+  let serial = 0,
+    reading = false;
+  const samples = () =>
+    JSON.stringify(
+      { time: r.status().time, frame: r.status().frame, resolution: [image.width, image.height], ...r.input.last },
+      (k, v) => (k === 'keyboard' ? undefined : v),
+    );
+
   const update = async () => {
     if (owner !== session()) return;
     const token = ++serial,
@@ -33,7 +51,19 @@ export async function inspection(p: ProductPorts) {
       channel = channels.field.selectedIndex;
     if (channel)
       for (let i = 0; i < display.length; i += 4) {
-        if (channel >= 5) {
+        if (channel >= 8) {
+          const val = (j: number) => pixels.raw?.[i + j] ?? display[i + j]! / 255,
+            x = val(0);
+          const values =
+            channel === 8
+              ? [((i / 4) % pixels.width) / pixels.width, 1 - Math.floor(i / 4 / pixels.width) / pixels.height, 0]
+              : channel === 9
+                ? [0, 1, 2].map((j) => val(j) * 0.5 + 0.5)
+                : channel === 10
+                  ? [x, x, x]
+                  : [Math.max(0, x) * 5, Math.exp(-Math.abs(x) * 200), Math.max(0, -x) * 5];
+          display.set([...values.map((v) => v * 255), 255], i);
+        } else if (channel >= 5) {
           if (
             pixels.raw &&
             [0, 1, 2, 3].some((k) => {
@@ -59,13 +89,27 @@ export async function inspection(p: ProductPorts) {
     image.dataset.ready = 'true';
     image.getContext('2d')!.putImageData(new ImageData(display, pixels.width, pixels.height), 0, 0);
     image.dispatchEvent(new Event('pixels-updated'));
+    const refresh = () => {
+      probes.textContent = points
+        .map(([x, y], i) => '#' + (i + 1) + ' ' + JSON.stringify(inspectPixel(pixels, x!, y!)))
+        .join('\n');
+    };
+    refresh();
     image.onclick = (event) => {
       const rect = image.getBoundingClientRect();
-      info.textContent = JSON.stringify(
-        inspectPixel(pixels, (event.clientX - rect.left) / rect.width, (event.clientY - rect.top) / rect.height),
-        null,
-        2,
-      );
+      const x = (event.clientX - rect.left) / rect.width,
+        y = (event.clientY - rect.top) / rect.height;
+      if (points.length === 6) points.shift();
+      points.push([x, y]);
+      refresh();
+      info.textContent =
+        samples() +
+        '\n' +
+        JSON.stringify(
+          inspectPixel(pixels, (event.clientX - rect.left) / rect.width, (event.clientY - rect.top) / rect.height),
+          null,
+          2,
+        );
     };
   };
   channels.field.onchange = pass.field.onchange = () => {
@@ -87,6 +131,25 @@ export async function inspection(p: ProductPorts) {
     )
     .join('\n\n');
   const tick = () => {
+    if (!view.root.open || owner !== session() || r !== p.runtime() || document.hidden) return;
+    if (points.length && !reading && r.status().playing) {
+      reading = true;
+      void update()
+        .catch((e) => (view.error.textContent = String(e)))
+        .finally(() => (reading = false));
+    }
+    const g = plot.getContext('2d')!,
+      total = r.profiler.timings.reduce((n, t) => n + t.milliseconds, 0);
+    trend.push(total);
+    if (trend.length > 100) trend.shift();
+    const max = Math.max(16.67, ...trend);
+    g.clearRect(0, 0, 500, 72);
+    g.strokeStyle = '#6ee7d3';
+    g.beginPath();
+    trend.forEach((v, i) => g.lineTo(i * 5, 70 - (v / max) * 55));
+    g.stroke();
+    g.fillStyle = '#bbe1f0';
+    g.fillText('Σ ' + total.toFixed(2) + ' ms  ·  peak ' + Math.max(...trend).toFixed(2) + ' ms', 8, 13);
     timing.textContent =
       (r.profiler.timings.length
         ? r.profiler.timings
@@ -132,12 +195,18 @@ export async function inspection(p: ProductPorts) {
     ),
     image,
     info,
+    probes,
+    action('清空采样点', () => {
+      points.length = 0;
+      probes.textContent = info.textContent = '';
+    }),
+    plot,
     productElement('h3', L('Pass 耗时', 'Pass timings')),
     timing,
     productElement('h3', L('通道依赖', 'Channel dependencies')),
     graph,
   );
-  pixelLab(p, r, pass.field, image, view.body);
+  await pixelLab(p, r, pass.field, image, view.body);
   graphPanel(p, r, view, pass.field);
   tick();
   await update();

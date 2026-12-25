@@ -80,6 +80,7 @@ export interface ProductPorts {
   flush(): void;
   download(bytes: BlobPart, name: string, type: string): void;
   open(project: ShaderProject): Promise<void>;
+  selectedCode?():{text:string;line:number;at:number};
   find?(): void;
   selectPass?(id: PassId): void;
   creations?(): unknown;

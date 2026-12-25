@@ -15,6 +15,7 @@ export async function previewHya(
   readGyro: () => readonly [number, number, number],
   cover: HTMLCanvasElement,
   difference: (percent: number) => void,
+  cadence?:(fps:number)=>void,
 ) {
   const doc = parseAnimation(bytes.slice().buffer, createAnimationShaderParseOptions());
   const effect = new AnimationShaderEffect(
@@ -76,7 +77,13 @@ export async function previewHya(
     const groups = new WeakMap<GPUTexture, GPUBindGroup>();
     let first: Uint8ClampedArray | undefined,
       previousTime = 0, checked = false;
+    let sampleTime=performance.now(),samples=0
     const tick = () => {
+      const now=performance.now()
+      if(++samples&&now-sampleTime>=800){
+        cadence?.(samples*1000/(now-sampleTime))
+        sampleTime=now;samples=0
+      }
       if (signal.aborted) return;
       const t = first ? (performance.now() - start) / 1000 : 0;
       const checkEnd = !checked && doc.endBehavior === 'loop' && t >= doc.duration;

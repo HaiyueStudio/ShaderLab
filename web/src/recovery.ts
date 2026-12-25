@@ -7,9 +7,9 @@ import {sourceOf,languageOf} from './sourceLanguage.js';
 import {sourceDiff} from '../../shared/dist/domain/source-diff.js';
 import {WgslPreview} from './codeEditor.js';
 import {localizeText as L,t} from '../../shared/dist/views/i18n.js';
-interface Ports {store:GalleryStore;app:ShaderApplication;flush():void;open(project:ShaderProject,pass:CodeId):Promise<void>;openSaved(project:ShaderProject):Promise<void>;refresh():Promise<void>;changed():void}
-function button(text:string,run:()=>unknown){const b=document.createElement('button');b.type='button';b.textContent=t(text);b.onclick=()=>{if(b.disabled)return;b.disabled=true;void Promise.resolve().then(run).catch(error=>{const message=String(error instanceof Error?error.message:error),target=b.closest('dialog')?.querySelector<HTMLElement>('.recovery-error');if(target)target.textContent=message;else window.dispatchEvent(new CustomEvent('shaderlab-recovery-error',{detail:message}));}).finally(()=>{b.disabled=false;});};return b;}
-function dialog(title:string){
+interface Ports {comparison?:()=>Promise<typeof import('./historyComparison.js')>;store:GalleryStore;app:ShaderApplication;flush():void;open(project:ShaderProject,pass:CodeId,base:string|null):Promise<void>;openSaved(project:ShaderProject,base:string|null):Promise<void>;refresh():Promise<void>;changed():void}
+export function button(text:string,run:()=>unknown){const b=document.createElement('button');b.type='button';b.textContent=t(text);b.onclick=()=>{if(b.disabled)return;b.disabled=true;void Promise.resolve().then(run).catch(error=>{const message=String(error instanceof Error?error.message:error),target=b.closest('dialog')?.querySelector<HTMLElement>('.recovery-error');if(target)target.textContent=message;else window.dispatchEvent(new CustomEvent('shaderlab-recovery-error',{detail:message}));}).finally(()=>{b.disabled=false;});};return b;}
+export function dialog(title:string){
   const root=document.createElement('dialog');root.className='recovery-dialog';root.setAttribute('aria-label',t(title));const header=document.createElement('header'),name=document.createElement('h2');name.textContent=t(title);const close=button('关闭',()=>root.close());header.append(name,close);
   const body=document.createElement('div');body.className='recovery-body';const error=document.createElement('p');error.className='recovery-error';error.setAttribute('role','alert');root.append(header,body,error);document.body.append(root);root.addEventListener('click',event=>{if(event.target===root){const r=root.getBoundingClientRect();if(event.clientX<r.left||event.clientX>r.right||event.clientY<r.top||event.clientY>r.bottom)root.close();}});root.addEventListener('close',()=>root.remove(),{once:true});root.showModal();return{root,body,error};
 }
@@ -43,7 +43,7 @@ export function createRecoveryUI(ports:Ports){
         const draft = await store.archive.restoreDraft(item.id);
         if (!draft) throw Error(t('草稿不存在。'));
         view.root.close();
-        await ports.open(draft.project, draft.pass);
+        await ports.open(draft.project, draft.pass, draft.base);
       }));
       view.body.append(row);
     }
@@ -64,14 +64,13 @@ export function createRecoveryUI(ports:Ports){
       view.body.append(row);
     }
   }
-  async function history(){ports.flush();const owner={id:app.state.project.id,session:app.state.session};await store.ready();const view=dialog('版本历史');view.root.id='history-dialog';const note=document.createElement('p');note.textContent=t('保留最近 30 个保存或检查点版本；恢复后需手动保存。');view.body.append(note);const entries=await store.archive.history(owner.id),list=document.createElement('div'),preview=document.createElement('div');view.body.append(list,preview);if(!entries.length)list.textContent=t('保存作品或应用语言转换后，这里会出现版本。');let destroy=()=>{};view.root.addEventListener('close',()=>destroy(),{once:true});
-    let selection=0;
-    for(const entry of entries){const labels={saved:'手动保存','before-conversion':'转换前检查点','before-restore':'恢复前检查点','draft-checkpoint':'草稿接续检查点'};const choice=button(new Date(entry.createdAt).toLocaleString()+' · '+t(labels[entry.reason]),async()=>{
-      const selected=++selection,project=await store.archive.loadVersion(owner.id,entry.id);if(!view.root.isConnected||selected!==selection)return;destroy();preview.replaceChildren();const current=app.state.project;
+  function compareProject(preview:HTMLElement,current:Readonly<ShaderProject>,project:ShaderProject,conflict=false){
+    let destroy=()=>{},first:CodeId|undefined;
       const list=document.createElement('select'),host=document.createElement('div'),details=document.createElement('p');
       list.ariaLabel=L('比较页签','Compare pass');
       for(const id of new Set([...codeTabs(current),...codeTabs(project)])){
         const changed=sourceOf(current,id)!==sourceOf(project,id)||languageOf(current,id)!==languageOf(project,id);
+        if(changed)first??=id;
         list.add(new Option((changed?'● ':'')+PASS_LABELS[id],id));
       }
       const diff:string[]=[];
@@ -80,11 +79,24 @@ export function createRecoveryUI(ports:Ports){
         const before=[...project.passes,project.sound].find(v=>v.id===pass.id)!;
         if(pass.enabled!==before.enabled||JSON.stringify(pass.channels)!==JSON.stringify(before.channels))diff.push(PASS_LABELS[pass.id]+' · '+L('通道 / 启用','Channels / enabled'));
       }
-      details.textContent=L('整版恢复会覆盖工程，也可单独恢复。● 标记代码变更。','Restore replaces the whole project. ● marks changed code. ')+diff.join(', ');
+      details.textContent=(conflict?L('左侧为当前编辑，右侧为最新保存。关闭会保留编辑。','Current edits on the left, latest save on the right. Close to keep editing. '):L('整版恢复会覆盖工程，也可单独恢复。● 标记代码变更。','Restore replaces the whole project. ● marks changed code. '))+diff.join(', ');
       preview.append(details,list,host);
-      list.value=app.state.activePass;
+      list.value=conflict&&first?first:app.state.activePass;
       const render=()=>{destroy();host.replaceChildren();const pass=list.value as CodeId;destroy=comparison(host,sourceOf(current,pass),sourceOf(project,pass),languageOf(current,pass),languageOf(project,pass));};
       list.onchange=render;render();
+    return {list,dispose:()=>destroy()};
+  }
+  async function history(){ports.flush();const owner={id:app.state.project.id,session:app.state.session};await store.ready();const view=dialog('版本历史');view.root.id='history-dialog';const note=document.createElement('p');note.textContent=t('保留最近 30 个保存或检查点版本；恢复后需手动保存。');view.body.append(note);const entries=await store.archive.history(owner.id),list=document.createElement('div'),preview=document.createElement('div');view.body.append(list,preview);if(!entries.length)list.textContent=t('保存作品或应用语言转换后，这里会出现版本。');let destroy=()=>{};view.root.addEventListener('close',()=>destroy(),{once:true});
+    let selection=0;
+    if(entries.length>=2&&ports.comparison){
+      const {historyComparison}=await ports.comparison();
+      if(!view.root.open)return;
+      view.body.append(historyComparison(entries,id=>store.archive.loadVersion(owner.id,id),view.root));
+    }
+    for(const entry of entries){const labels={saved:'手动保存','before-conversion':'转换前检查点','before-restore':'恢复前检查点','draft-checkpoint':'草稿接续检查点'};const choice=button(new Date(entry.createdAt).toLocaleString()+' · '+t(labels[entry.reason]),async()=>{
+      const selected=++selection,project=await store.archive.loadVersion(owner.id,entry.id);if(!view.root.isConnected||selected!==selection)return;destroy();preview.replaceChildren();const current=app.state.project;
+      const {list,dispose}=compareProject(preview,current,project);
+      destroy=dispose;
       for(const [scope,title] of [['pass',L('仅恢复此页','Restore pass')],['parameters',L('仅恢复参数与预设','Restore parameters')],['channels',L('仅恢复此页通道','Restore channels')]] as const){
         preview.append(button(title,async()=>{
           ports.flush();
@@ -105,11 +117,31 @@ export function createRecoveryUI(ports:Ports){
     return new Promise(resolve=>{let accepted=false;const apply=button('应用转换',async()=>{apply.disabled=true;try{accepted=await app.applyLanguageConversion(plan);if(accepted){ports.changed();view.root.close();}else view.error.textContent=t('转换预览已失效，请重新转换。');}finally{apply.disabled=false;}});apply.id='conversion-apply';view.body.append(apply,button('取消',()=>view.root.close()));view.root.addEventListener('close',()=>{destroy();if(!accepted)app.cancelLanguageConversion(plan);resolve(accepted);},{once:true});});
   }
   async function openWork(id:string){if(opening)return;opening=true;try{
-    const openSaved=async()=>{const saved=await store.loadWork(id);if(!saved)throw Error(t('作品不存在。'));await ports.openSaved(saved.project);};
+    const openSaved=async()=>{const saved=await store.loadWork(id);if(!saved)throw Error(t('作品不存在。'));await ports.openSaved(saved.project,saved.base);};
     const draft=await store.archive.restoreDraft(id);
     if(!draft){await openSaved();return;}
     const view=dialog('此作品有未保存草稿');view.body.textContent=t('恢复草稿不会覆盖已保存版本。');
-    view.body.append(button('恢复草稿',async()=>{view.root.close();await ports.open(draft.project,draft.pass);}),button('打开已保存版本',async()=>{view.root.close();await openSaved();}));
+    view.body.append(button('恢复草稿',async()=>{view.root.close();await ports.open(draft.project,draft.pass,draft.base);}),button('打开已保存版本',async()=>{view.root.close();await openSaved();}));
   }finally{opening=false;}}
-  return {drafts,trash,history,review,openWork};
+  function conflict(current:ShaderProject,latest:ShaderProject,signal:import('../../shared/dist/ports/services.js').ShaderCancelSignal) {
+    const view=dialog(L('作品已在其他窗口更新','Project changed in another window'));
+    view.root.id='save-conflict';
+    const {dispose}=compareProject(view.body,current,latest,true);
+    const copy=button(L('另存副本','Save a copy'),()=>view.root.close('copy'));
+    copy.id='conflict-copy';
+    const overwrite=button(L('覆盖已保存版本','Overwrite saved version'),()=>view.root.close('overwrite'));
+    overwrite.id='conflict-overwrite';
+    view.body.append(copy,overwrite);
+    return new Promise<string>(resolve=>{
+      const cancel=()=>view.root.close();
+      const unsubscribe=signal.onAbort(cancel);
+      view.root.addEventListener('close',()=>{
+        unsubscribe();
+        dispose();
+        resolve(view.root.returnValue);
+      },{once:true});
+      if(signal.aborted)cancel();
+    });
+  }
+  return {drafts,trash,history,review,openWork,conflict};
 }

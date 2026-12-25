@@ -75,6 +75,9 @@ scenario:async({evaluate,click:rawClick,waitFor,cdp,nextPaint,assertNoBrowserErr
  await waitFor(async()=> !(await drafts()).some(d=>d.id===saved.id),'undo to saved clears stale draft');
  // Restore the first version, while preserving a durable checkpoint of the current work.
  await click('document.getElementById("project-history")');await waitFor(()=>evaluate('document.querySelectorAll("#history-dialog [data-version]").length>0'),'history');
+ await click('document.querySelector("#history-dialog details summary")');
+ await click('document.querySelector("#history-dialog details button")');
+ await waitFor(()=>evaluate('document.querySelectorAll("#history-dialog .history-pair canvas").length===2'),'two rendered history frames');
  versions=await history(saved.id);const first=versions.filter(v=>v.reason==='saved').at(-1);
  await click(`document.querySelector('#history-dialog [data-version="${first.id}"]')`);
  await waitFor(()=>evaluate('Array.from(document.querySelectorAll("#history-dialog button")).some(b=>b.textContent==="恢复此版本")'),'history comparison');

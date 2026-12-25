@@ -93,6 +93,16 @@ export function installCreationTools(p:CreationPorts){
   }catch{}
   preset.ariaLabel=L('尺寸预设','Size preset');
   for(const size of [L('自定义','Custom'),'512×512','1024×1024','2048×2048','1920×1080','1080×1920'])preset.add(new Option(size,size));
+  const device=el('select')
+  device.ariaLabel=L('设备画幅','Preview device')
+  device.add(new Option(L('选择设备画幅','Device aspect'),''))
+  for(const [label,value] of [['Phone 9:20','864×1920'],['Tablet 4:3','1360×1020'],['Desktop 16:9','1920×1080']] as const)device.add(new Option(label,value))
+  device.onchange=()=>{if(!device.value)return
+   const [w,h]=device.value.split('×')
+   inputs[0]!.value=w!;inputs[1]!.value=h!;ratio=Number(w)/Number(h);preset.selectedIndex=0
+   estimate();device.selectedIndex=0;preview.click()
+  }
+  const cadence=el('p','','muted')
   let ratio=+inputs[0]!.value/+inputs[1]!.value;
   lock.onchange=()=>{ratio=+inputs[0]!.value/+inputs[1]!.value||1;};
   preset.onchange=()=>{if(preset.selectedIndex){const [w,h]=preset.value.split('×');inputs[0]!.value=w!;inputs[1]!.value=h!;ratio=Number(w)/Number(h);}};
@@ -104,7 +114,7 @@ export function installCreationTools(p:CreationPorts){
   saveCover.disabled=true;
   saveCover.onclick=()=>cover.toBlob(blob=>{if(blob&&view.root.isConnected)p.download(blob,'HYA-cover.png','image/png');});
   batch.onclick=()=>generate(false,true);
-  const stop=()=>{player?.abort();canvas.hidden=true;saveCover.disabled=true;comparison.textContent='';};
+  const stop=()=>{player?.abort();cadence.textContent="";canvas.hidden=true;saveCover.disabled=true;comparison.textContent='';};
   const project=p.app.state.project;
   const sourceBytes=project.passes.filter(v=>v.enabled).reduce((n,v)=>n+v.code.length+project.common.length,0);
   const used=new Set(project.passes.filter(v=>v.enabled).flatMap(v=>v.channels.map(c=>'assetId' in c?c.assetId:'')));
@@ -215,7 +225,8 @@ export function installCreationTools(p:CreationPorts){
       comparison.textContent=options?.loop?L('首轮播放结束后计算首尾帧差异…','Checking loop at end of first playback…'):'';
       const runtime=p.runtime()!;
       await previewHya(canvas,runtime.engine.device,asset.bytes,signal,()=>runtime.input.motion(runtime.gyro),cover,
-        value=>comparison.textContent=L('首尾帧平均 RGBA 差异 ','Mean RGBA loop difference ')+value.toFixed(2)+'% (64×64)');
+        value=>comparison.textContent=L('首尾帧平均 RGBA 差异 ','Mean RGBA loop difference ')+value.toFixed(2)+'% (64×64)'+(value>4?L(' · 尝试将时长设为周期的整数倍，或平滑混合首尾。',' · Match the motion period or blend the ends.'):''),
+        fps=>cadence.textContent=fps.toFixed(1)+' FPS · '+(1000/fps).toFixed(1)+' ms / frame'+(fps<30?L(' · 可尝试降低输出分辨率',' · Try reducing resolution'):''));
       if(!signal.aborted)saveCover.disabled=false;view.error.textContent='';return;}
      if (!matches()) throw Error(t('作品已修改，已取消导出'));
      p.download(asset.bytes, asset.filename, asset.mimeType);
@@ -241,7 +252,7 @@ export function installCreationTools(p:CreationPorts){
   const field = el('label', t('目标引擎'));
   field.htmlFor = select.id;
   field.hidden = select.hidden = hya;
-  if(hya)view.body.append(description,settings,preview,canvas,button,comparison,saveCover,sizes.row,batch);
+  if(hya)view.body.append(description,settings,device,preview,canvas,cadence,button,comparison,saveCover,sizes.row,batch);
   else view.body.append(field,select,description,button);
   update();
   syncPlayback();

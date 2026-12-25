@@ -42,8 +42,28 @@ function half(x: number) {
   const e = Math.floor(Math.log2(x));
   return (e + 15) * 1024 + Math.round((x / 2 ** e - 1) * 1024);
 }
-export function environmentMap(device: GPUDevice, bytes: Uint8Array) {
-  const { w, h, pixels } = decodeHDR(bytes),
+// Synthetic linear light probes encoded in RGBE, using the same path as imported HDRs.
+function probe(name: string) {
+  const w = 512,
+    h = 256,
+    pixels = new Uint8Array(w * h * 4);
+  const tint = name === 'Dusk' ? [1, 0.46, 0.21] : name === 'Ice' ? [0.35, 0.72, 1] : [1, 0.97, 0.91];
+  for (let i = 0; i < w * h; i++) {
+    const u = (i % w) / w,
+      v = Math.floor(i / w) / h,
+      d = Math.hypot(u - 0.35, v - 0.3);
+    const energy =
+      0.12 +
+      0.8 * (1 - v) +
+      (name === 'Studio' ? (Math.abs(u - 0.3) < 0.065 && v < 0.44 ? 6 : 0) : 20 * Math.exp(-800 * d * d));
+    const exponent = Math.ceil(Math.log2(energy));
+    tint.forEach((t, k) => (pixels[i * 4 + k] = Math.round((255 * t * energy) / 2 ** exponent)));
+    pixels[4 * i + 3] = 128 + exponent;
+  }
+  return { w, h, pixels };
+}
+export function environmentMap(device: GPUDevice, bytes: Uint8Array | string) {
+  const { w, h, pixels } = typeof bytes === 'string' ? probe(bytes) : decodeHDR(bytes),
     size = 256;
   const texture = device.createTexture({
     size: [size, size, 6],

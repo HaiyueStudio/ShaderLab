@@ -1,4 +1,3 @@
-import { environmentMap } from './environment.js';
 import { action, input, productDialog, select, type ProductPorts } from './toolDialog.js';
 import { localizeText as L } from '../../shared/dist/views/i18n.js';
 import { extraMesh, readMesh, defaults, type Transform } from './meshTools.js';
@@ -16,7 +15,11 @@ export function materialPanel(p: ProductPorts) {
   const checker = input(L('透明棋盘格', 'Alpha checkerboard'), '', 'checkbox');
   checker.field.checked = r.checker;
   checker.field.onchange = () => (r.checker = checker.field.checked);
-  const shape = select(L('模型', 'Model'), ['sphere', 'box', 'torus', 'plane', 'cylinder', 'capsule', 'GLB'], r.shape);
+  const shape = select(
+    L('模型', 'Model'),
+    ['sphere', 'box', 'torus', 'plane', 'cylinder', 'capsule', 'GLB', 'compare'],
+    r.shape,
+  );
   const kind = select(
     L('材质通道', 'Material output'),
     ['Basic', 'UV Grid', 'PBR Base', 'PBR Normal', 'PBR Roughness', 'PBR Emissive', 'PBR Multi'],
@@ -35,10 +38,12 @@ export function materialPanel(p: ProductPorts) {
     if (!file) return;
     try {
       if (file.size > 32 * 1024 ** 2) throw Error('GLB ≤ 32 MiB');
-      const mesh = readMesh(await file.arrayBuffer());
+      const bytes = await file.arrayBuffer(),
+        mesh = readMesh(bytes);
       if (!view.root.open) return;
       show();
       r.chooseMesh('GLB', mesh);
+      r.modelData = bytes;
     } catch (e) {
       view.error.textContent = String(e);
     }
@@ -48,6 +53,7 @@ export function materialPanel(p: ProductPorts) {
     upload.row.hidden = name !== 'GLB';
     if (name === 'GLB') return;
     show();
+    if (name === 'compare') return r.compareModels();
     if (name === 'sphere' || name === 'box' || name === 'torus') {
       p.app.dispatch({ type: 'preview.mode', mode: 'scene', mesh: name });
       r.setMesh(name);
@@ -96,7 +102,8 @@ export function materialPanel(p: ProductPorts) {
       const buffer = await f.arrayBuffer();
       if (!view.root.open) return;
       show();
-      r.setEnvironment(environmentMap(r.engine.device, new Uint8Array(buffer)));
+      r.applySky(buffer);
+      sky.field.value = 'HDR';
       env.field.value = '1';
       if (!kind.field.value.startsWith('PBR')) {
         kind.field.value = 'PBR Base';
@@ -104,6 +111,25 @@ export function materialPanel(p: ProductPorts) {
       }
     } catch (e) {
       view.error.textContent = String(e);
+    }
+  };
+  const sky = select(
+    L('环境贴图', 'Environment map'),
+    ['None', 'Studio', 'Ice', 'Dusk', 'HDR'],
+    typeof r.sky === 'string' ? r.sky : r.sky ? 'HDR' : 'None',
+  );
+  sky.field.onchange = () => {
+    const preset = sky.field.value;
+    if (preset === 'HDR') {
+      hdr.field.click();
+      return;
+    }
+    show();
+    r.applySky(preset === 'None' ? undefined : preset);
+    env.field.value = String(r.environment.intensity);
+    if (r.sky && !kind.field.value.startsWith('PBR')) {
+      kind.field.value = 'PBR Base';
+      r.chooseOutput('PBR Base');
     }
   };
   view.body.append(maps);
@@ -156,18 +182,111 @@ export function materialPanel(p: ProductPorts) {
       r.transform(defaults);
       view.root.close();
     }),
+    sky.row,
     hdr.row,
     env.row,
     action(L('移除 HDR', 'Remove HDR'), () => {
-      r.setEnvironment();
+      r.applySky();
+      sky.field.value = 'None';
       env.field.value = '0';
     }),
-    action(L('在本机记住相机与材质', 'Remember camera and material locally'), () => {
-      r.saveScene(p.app.state.project.id);
-      view.error.textContent = L(
-        '已保存设置。GLB、HDR 文件仅当前会话有效。',
-        'Saved locally. GLB and HDR files last for this session.',
-      );
+    action(L('在本机记住相机与材质', 'Remember camera and material locally'), async () => {
+      await r.saveScene(p.app.state.project.id);
+      view.error.textContent = L('已在本机保存设置与场景文件。', 'Scene settings and files saved locally.');
     }),
   );
+  const { radius, theta, phi } = r.status().camera;
+  const axes = ['Radius', 'Azimuth °', 'Polar °', 'FOV °'].map((name, i) => {
+    const field = input(
+      name,
+      String(+[radius, (theta * 180) / Math.PI, (phi * 180) / Math.PI, r.fov][i]!.toFixed(3)),
+      'number',
+    );
+    field.field.step = 'any';
+    field.field.onchange = () => {
+      show();
+      const [d, a, b, f] = axes.map((x) => x.field.valueAsNumber);
+      r.setView(d!, (a! * Math.PI) / 180, (b! * Math.PI) / 180, f!);
+    };
+    view.body.append(field.row);
+    return field;
+  });
+  const duration = input(L('相机往返周期（秒）', 'Camera loop (s)'), String(r.path?.duration ?? 6), 'number');
+  let start = r.path?.start ?? r.viewpoint();
+  view.body.append(
+    duration.row,
+    action(L('记录相机起点', 'Mark camera start'), () => {
+      start = r.viewpoint();
+      r.path = undefined;
+    }),
+    action(L('以当前视角为终点并播放', 'Animate to this view'), () => {
+      const period = duration.field.valueAsNumber;
+      if (!Number.isFinite(period) || period < 0.1 || period > 3600) throw Error('0.1–3600 s');
+      show();
+      r.path = { start, end: r.viewpoint(), duration: period };
+      p.app.dispatch({ type: 'preview.play', value: true });
+    }),
+    action(L('停止相机动画', 'Stop camera animation'), () => {
+      r.path = undefined;
+    }),
+  );
+  const shot = action(L('场景截图', 'Scene PNG'), async () => {
+    show();
+    await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    r.canvas.toBlob((blob) => {
+      if (blob) p.download(blob, 'scene.png', blob.type);
+    }, 'image/png');
+  });
+  let recorder: MediaRecorder | undefined;
+  function stop() {
+    if (recorder?.state === 'recording') recorder.stop();
+    recorder?.stream.getTracks().forEach((t) => t.stop());
+    recorder = undefined;
+  }
+  const title = L('录制场景', 'Record scene');
+  const record = action(title, () => {
+    if (recorder) {
+      stop();
+      record.textContent = title;
+      return;
+    }
+    show();
+    const stream = r.canvas.captureStream(30),
+      chunks: Blob[] = [];
+    try {
+      const session = (recorder = new MediaRecorder(stream));
+      let total = 0,
+        failed = false;
+      session.ondataavailable = (e) => {
+        total += e.data.size;
+        if (total <= 256 * 1024 ** 2) chunks.push(e.data);
+        else {
+          failed = true;
+          if (recorder === session) stop();
+          view.error.textContent = L('录制超过 256 MiB，请缩短时长。', 'Recording exceeds 256 MiB.');
+        }
+      };
+      session.onerror = () => {
+        failed = true;
+        if (recorder === session) stop();
+        view.error.textContent = L('录制失败。', 'Recording failed.');
+      };
+      session.onstop = () => {
+        stream.getTracks().forEach((t) => t.stop());
+        if (recorder === session) recorder = undefined;
+        if (!recorder) record.textContent = title;
+        if (failed) return;
+        const type = session.mimeType || 'video/webm';
+        p.download(new Blob(chunks, { type }), type.includes('mp4') ? 'scene.mp4' : 'scene.webm', type);
+      };
+      session.start(1000);
+      record.textContent = L('停止并下载', 'Stop & download');
+    } catch (e) {
+      stream.getTracks().forEach((t) => t.stop());
+      recorder = undefined;
+      throw e;
+    }
+  });
+  view.root.addEventListener('close', stop, { once: true });
+  view.body.append(shot, record);
 }

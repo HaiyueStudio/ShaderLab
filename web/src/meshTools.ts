@@ -1,4 +1,4 @@
-import {mergeScene} from './sceneGeometry.js';
+import { mergeScene } from './sceneGeometry.js';
 import { Geometry3D, createSphere3D, createPlane3D } from '@haiyue/engine';
 import { createCylinder3D } from '@haiyue/engine/geometry';
 import { orientPreviewSphere } from '../../shared/dist/domain/previewGeometry.js';
@@ -75,7 +75,7 @@ export function readMesh(buffer: ArrayBuffer) {
   )
     throw Error('Missing GLB BIN chunk');
   const doc = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 20, len)));
-  if(doc.buffers?.[0]?.uri)throw Error('External GLB buffers unsupported');
+  if (doc.buffers?.[0]?.uri) throw Error('External GLB buffers unsupported');
   function values(id: number, size: number) {
     const a = doc.accessors[id],
       b = doc.bufferViews[a.bufferView];
@@ -90,7 +90,13 @@ export function readMesh(buffer: ArrayBuffer) {
     )
       throw Error('Unsupported GLB accessor');
     const bytes =
-      a.componentType === 5121 ? 1 : a.componentType === 5123 ? 2 : a.componentType === (size === 1 ? 5125 : 5126) ? 4 : 0;
+      a.componentType === 5121
+        ? 1
+        : a.componentType === 5123
+          ? 2
+          : a.componentType === (size === 1 ? 5125 : 5126)
+            ? 4
+            : 0;
     const offset = b.byteOffset ?? 0,
       local = a.byteOffset ?? 0,
       stride = b.byteStride ?? bytes * size;
@@ -116,7 +122,7 @@ export function readMesh(buffer: ArrayBuffer) {
       return a.normalized && bytes < 4 ? v / (2 ** (8 * bytes) - 1) : v;
     });
   }
-  const {positions,indices,normals,uv}=mergeScene(doc,values);
+  const { positions, indices, normals, uv } = mergeScene(doc, values);
   let span = 0;
   for (let axis = 0; axis < 3; axis++) {
     let min = Infinity,
@@ -135,5 +141,25 @@ export function readMesh(buffer: ArrayBuffer) {
     indices,
     ...(normals ? { normals } : {}),
     textureCoordinates: [{ set: 0, data: uv }],
+  });
+}
+
+export function comparison(models: Geometry3D[]) {
+  const positions: number[] = [],
+    normals: number[] = [],
+    indices: number[] = [],
+    uv: number[] = [];
+  models.forEach((g, i) => {
+    const offset = positions.length / 3;
+    g.indices!.forEach((v) => indices.push(v + offset));
+    g.positions.forEach((v, k) => positions.push(0.46 * v + (k % 3 === 0 ? (i - 1) * 1.12 : 0)));
+    g.normals!.forEach((v) => normals.push(v));
+    g.textureCoordinates.get(g.textureCoordinateLayout[0] ?? 0)!.forEach((v) => uv.push(v));
+  });
+  return new Geometry3D({
+    positions: new Float32Array(positions),
+    normals: new Float32Array(normals),
+    indices: new Uint32Array(indices),
+    textureCoordinates: [{ set: 0, data: new Float32Array(uv) }],
   });
 }

@@ -1,3 +1,4 @@
+import {diagnosticLesson} from './lessonChallenge.js';
 import {configureLinker} from './sourceLinker.js';
 import { icon } from './icons.js';
 import {SHADER_LANGUAGES,LANGUAGE_LABELS,type ShaderLanguage as SupportedShaderLanguage} from './model.js';
@@ -8,6 +9,8 @@ import {installProductTools,installLibraryFilters,libraryCardActions,showExample
 import {installCreationTools} from './creationTools.js';
 import {decodeShare} from '../../shared/dist/domain/sharing.js';
 import {PracticePage} from './practicePage.js';
+import {installCommands,compileDelay} from './commandPanel.js';
+import {storagePanel} from './storagePanel.js';
 import {createRecoveryUI} from './recovery.js';
 import { mountWebSharedEditor } from './platform/shared-editor.js';
 import {installWorkbench} from './workbench.js';
@@ -15,7 +18,7 @@ import { preferences } from './preferences.js';
 import { initializeSettings } from './settings.js';
 import {loadWebExamples} from './exampleCatalog.js';
 import {exampleUpdatedAt,type CatalogExample} from '../../shared/dist/domain/exampleCatalog.js';
-import { t, onLocaleChange, getLocale } from '../../shared/dist/views/i18n.js';
+import {localizeText as L, t, onLocaleChange, getLocale } from '../../shared/dist/views/i18n.js';
 import { preferredProject, preferredSource } from '../../shared/dist/domain/preferences.js';
 import { shaderPreviewModes } from '../../shared/dist/views/presentation.js';
 import { saveIndicator, saveMessage } from '../../shared/dist/views/editor-controller.js';
@@ -28,7 +31,7 @@ import { ShaderRuntime } from './runtime.js';
 import type { BufferPreview } from './bufferPreviews.js';
 import { CodeEditor, GlslEditor, WgslPreview } from './codeEditor.js';
 import { GalleryStore } from './storage.js';
-import { summarizeWork, type ArchivedWorkSummary } from '../../shared/dist/application/project-archive.js';
+import { SaveConflict, summarizeWork, type ArchivedWorkSummary } from '../../shared/dist/application/project-archive.js';
 import { captureThumbnail } from '../../shared/dist/application/project-thumbnail.js';
 import { examples } from './examples.js';
 import { createGalleryPreview, previewProject } from './examplePreview.js';
@@ -109,7 +112,19 @@ const editor = new CodeEditor($('code-editor'), (pass, code, language,group) => 
 editor.project=()=>app.state.project;
 editor.find=mode=>{sharedUI?.controller.flushEdits();void import('./find.js').then(m=>m.findAcross(app,editor.view,selectPass,mode));};
 let draftTimer:ReturnType<typeof setTimeout>|undefined;let draftSession='';
-const recovery=createRecoveryUI({store,app,flush:()=>{if(opened)sharedUI?.controller.flushEdits();},open:async(project,pass)=>{await open(project);app.markModified();selectPass(pass);},openSaved:project=>open(project),refresh:refreshSavedWorks,changed:()=>{controlSignature='';sync();queueDraft();}});
+// The base belongs to the editor session, not to the gallery cache or the latest thumbnail.
+let saveBase:string|null=null;
+// A queued draft can outlive its session, including while a save conflict is open.
+// Older sessions fall back to null (require conflict review), never the current database version.
+let baseOwner=app.state.session;
+let previousBase:{session:string;base:string|null}|undefined;
+app.subscribe(()=>{
+  if(baseOwner===app.state.session)return;
+  previousBase={session:baseOwner,base:saveBase};
+  baseOwner=app.state.session;
+  saveBase=null;
+});
+const recovery=createRecoveryUI({store,app,comparison:()=>import('./historyComparison.js'),flush:()=>{if(opened)sharedUI?.controller.flushEdits();},open:async(project,pass,base)=>{await open(project,false,base);app.markModified();selectPass(pass);},openSaved:(project,base)=>open(project,false,base),refresh:refreshSavedWorks,changed:()=>{controlSignature='';sync();queueDraft();}});
 async function refreshSavedWorks() {
   const result = await store.listSummaries();
   saved = result.works;
@@ -171,7 +186,7 @@ function clearReadOnly(){document.getElementById('viewer-motion')?.remove();read
 function playerLayout(){for(const id of ['workspace-split','preview-split']){const split=$(id);viewerSplits.set(split,Object.fromEntries(['ratio','min-second','bar-size'].map(key=>[key,split.getAttribute(key)])));split.setAttribute('min-second','0');split.setAttribute('bar-size','0');split.setAttribute('ratio','1');}const field=document.querySelector('[data-hy-key="/shader-project/name/field"]') as HTMLElement&{readOnly:boolean};if(field)field.readOnly=true;}
 const library=installLibraryFilters(()=>{savedGalleryState=undefined;renderGallery();});
 const creationTools=installCreationTools({app,library:store.creations,selection:()=>{const r=editor.view.state.selection.main;return editor.view.state.sliceDoc(r.from,r.to);},runtime:()=>workspace.runtime,compile,flush:()=>sharedUI?.controller.flushEdits(),changed:()=>{queueDraft();sync();},download,open:project=>open(project)});
-const productTools=installProductTools({app,runtime:()=>workspace.runtime,compile,flush:()=>sharedUI?.controller.flushEdits(),changed:()=>{queueDraft();sync();},download,open:project=>open(project),find:()=>editor.find?.('find'),selectPass,creations:()=>creationTools.show(),engineExport:()=>creationTools.engineExport()});
+const productTools=installProductTools({app,selectedCode:()=>{const s=editor.view.state,r=s.selection.main;return {text:s.sliceDoc(r.from,r.to),line:s.doc.lineAt(r.from).number,at:r.from};},runtime:()=>workspace.runtime,compile,flush:()=>sharedUI?.controller.flushEdits(),changed:()=>{queueDraft();sync();},download,open:project=>open(project),find:()=>editor.find?.('find'),selectPass,creations:()=>creationTools.show(),engineExport:()=>creationTools.engineExport()});
 async function showReadOnly(payload:string){const project=decodeShare(payload);clearReadOnly();await open(project);readOnlyPayload=payload;document.body.classList.add('readonly-player');playerLayout();setRoute('editor');history.replaceState(null,'','#view/'+payload);const previous=document.getElementById('viewer-copy');previous?.remove();const copy=button('复制并创作',async()=>{clearReadOnly();await open(project,true);app.markModified();});copy.id='viewer-copy';document.querySelector('.project-bar')!.append(copy);
  const gyro=workspace.runtime?.gyro;
  if(gyro?.needsPermission&&workspace.runtime?.usesMotion){
@@ -216,12 +231,35 @@ function setRoute(next: string) {
   window.scrollTo(0, route==='tutorial' ? tutorial.scrollPosition : 0);
   if (next === 'gallery') { renderGallery(); void generateExampleThumbnails(); if (!publishedExamplesStarted) void refreshPublishedExamples(); }
 }
-async function ensureRuntime() {
-  if (!runtimePromise) runtimePromise = (async () => {
+let lastDeviceRecovery = -Infinity;
+let recovering:Promise<ShaderRuntime>|undefined;
+let pendingPreview:{session:string;state:ReturnType<ShaderRuntime['recoveryState']>}|undefined;
+
+function gpuError(message:string) {
+  $('fps-label').textContent='0 FPS';
+  $('gpu-message').textContent=message;
+  $('gpu-overlay').hidden=false;
+  $('gpu-overlay').classList.add('failed');
+  $('gpu-retry').hidden=false;
+}
+function ensureRuntime():Promise<ShaderRuntime> {
+  return recovering ?? (runtimePromise ??= initializeRuntime());
+}
+async function initializeRuntime() {
     const runtime = new ShaderRuntime($<HTMLCanvasElement>('shader-canvas'));
-    runtime.onError = message => { $('fps-label').textContent='0 FPS';$('gpu-message').textContent = message; $('gpu-overlay').hidden = false; $('gpu-overlay').classList.add('failed'); $('gpu-retry').hidden = false; };
+    runtime.onError = gpuError;
+    runtime.onDeviceLost=()=>{
+      if(disposed||workspace.runtime!==runtime||recovering)return;
+      if(performance.now()-lastDeviceRecovery<15000) {
+        gpuError('GPU 连接反复中断，请稍后点击重新加载预览。');
+        return;
+      }
+      lastDeviceRecovery=performance.now();
+      void recoverPreview().catch(()=>{});
+    };
     try { await runtime.initialize();runtime.setMSAA(preferences().msaa); }
-    catch (error) { runtime.onError?.(`无法启动 WebGPU：${error instanceof Error ? error.message : String(error)}。仍可编辑、导入和保存代码。请使用支持 WebGPU 的浏览器或检查硬件加速。`); throw error; }
+    catch (error) { await runtime.dispose().catch(()=>{}); runtime.onError?.(`无法启动 WebGPU：${error instanceof Error ? error.message : String(error)}。仍可编辑、导入和保存代码。请使用支持 WebGPU 的浏览器或检查硬件加速。`); throw error; }
+    if(disposed){await runtime.dispose();throw Error('Editor disposed');}
     workspace.runtime = runtime; runtime.onSoundError = message => notice(message, true); runtime.onCameraError = message => notice(message, true); runtime.onSoundProgress = fraction => { $('compile-state').textContent = t('正在合成音频… {percent}%',{percent:Math.round(fraction*100)}); }; updateBufferPreviews();
     let nextTimeUpdate = 0;
     const label = (id:string, text:string) => {
@@ -243,9 +281,49 @@ async function ensureRuntime() {
       const pressed=String(state.sound.audible);
       if ($('sound-toggle').getAttribute('aria-pressed')!==pressed) $('sound-toggle').setAttribute('aria-pressed',pressed);
     };
-    runtime.setVisible(route === 'editor'); return runtime;
-  })();
-  return runtimePromise;
+    runtime.setVisible(route === 'editor' && !recovering); return runtime;
+}
+function recoverPreview():Promise<ShaderRuntime> {
+  if(recovering)return recovering;
+  const session=app.state.session;
+  const old=workspace.runtime;
+  if(old && !pendingPreview)pendingPreview={session,state:old.recoveryState()};
+  const state=pendingPreview?.session===session?pendingPreview.state:undefined;
+  const stale=()=>disposed||session!==app.state.session;
+  workspace.runtime=undefined;
+  runtimePromise=undefined;
+  $('gpu-message').textContent='正在重建 GPU 预览…';
+  $('gpu-overlay').hidden=false;
+  $('gpu-overlay').classList.remove('failed');
+  $('gpu-retry').hidden=true;
+  recovering=(async()=>{
+    if(old) {
+      old.onError=old.onFrame=old.onDeviceLost=undefined;
+      old.invalidate();
+      await old.dispose().catch(()=>{});
+    }
+    if(disposed)throw Error('Editor disposed');
+    const runtime=await initializeRuntime();
+    runtimePromise=Promise.resolve(runtime);
+    if(!stale()){
+      if(state&&state.project.id===app.state.project.id){
+        const restarted=await runtime.restorePreview(state,stale);
+        if(!stale()&&restarted)notice('GPU 预览已恢复，长时间反馈从首帧重新播放。');
+      }else{
+        await workspace.compile();
+        if(!stale())runtime.setPlaying(app.state.playing);
+      }
+    }
+    pendingPreview=undefined;
+    runtime.setVisible(route==='editor');
+    if(runtime.status().ready)$('gpu-overlay').hidden=true;
+    else if(!stale())gpuError('GPU 已重新连接，请修正代码后运行。');
+    return runtime;
+  })().catch(error=>{
+    if(!disposed)gpuError('预览恢复失败，可重试或继续编辑、保存。'+String(error));
+    throw error;
+  }).finally(()=>{recovering=undefined;});
+  return recovering;
 }
 async function compile() {
   if (sharedUI) { await sharedUI.controller.compile(); return; }
@@ -280,6 +358,8 @@ function renderDiagnostics() {
   $('diagnostics-count').textContent = t('{errors} 个错误 · {warnings} 个警告',{errors:diagnostics.filter(d=>d.severity==='error').length,warnings:diagnostics.filter(d=>d.severity==='warning').length});
   if (!diagnostics.length) { const p = document.createElement('p'); p.className = 'diagnostics-empty'; p.textContent = t(workspace.compiledRevision ? '编译成功 · Haiyue WebGPU' : '点击运行，查看你的 Shader。'); if (workspace.compiledRevision) p.prepend(icon('check', 14)); list.append(p); }
   for (const diagnostic of diagnostics) list.append(button(`${PASS_LABELS[diagnostic.pass]}:${diagnostic.line}:${diagnostic.column} · ${(diagnostic.language ?? 'wgsl').toUpperCase()}  ${diagnostic.message}`, () => { if (languageOf(workspace.document.state, diagnostic.pass) !== 'wgsl' && diagnostic.language !== languageOf(workspace.document.state, diagnostic.pass)) showGenerated(diagnostic.pass, diagnostic.line); else { selectPass(diagnostic.pass); editor.focusLine(diagnostic.line); } }, `diagnostic ${diagnostic.severity}`));
+  const firstError=diagnostics.find(x=>x.severity==='error');
+  if(firstError)list.append(button(L('查看相关教程','Related lesson'),()=>{sharedUI?.controller.flushEdits();setRoute('tutorial/'+diagnosticLesson(firstError.message))},'secondary'));
   editor.diagnostics(diagnostics);
   if (diagnostics.some(d => d.severity === 'error')) compileStatus('error', '编译失败 · 保留上次预览');
   else if (workspace.compiledRevision === workspace.document.revision) compileStatus('success', '已编译');
@@ -401,7 +481,7 @@ function changed() {
   queueDraft();
   if (workspace.configuringSound) return;
   if (autoTimer) clearTimeout(autoTimer);
-  if (opened && $<HYCheckbox>('auto-run').checked) autoTimer = setTimeout(() => { void run(compile); }, 650);
+  if (opened && $<HYCheckbox>('auto-run').checked) autoTimer = setTimeout(() => { void run(compile); }, compileDelay());
 }
 // Browser-specific persistence and thumbnail capture; sequencing/dirty state live in app.
 app.connect({ projects: {
@@ -414,13 +494,41 @@ app.connect({ projects: {
     return receiveProject(incoming,existing?[existing.project]:[],crypto.randomUUID(),new Date().toISOString());
   },
   onDraftError: error => notice(t('草稿保存失败：{error}', {error:String(error)}), true),
-  saveDraft: async (snapshot,context) => {if(context.signal.aborted)return;if(context.session===app.state.session&&context.revision<=app.state.savedRevision){if(context.revision===app.state.revision){await store.ready();await store.archive.discardDraft(snapshot.id,context.session);}return;}if(opened||context.session!==app.state.session)await store.draft(snapshot as ShaderProject,context.activePass,context.session);},
+  saveDraft: async (snapshot,context) => {if(context.signal.aborted)return;if(context.session===app.state.session&&context.revision<=app.state.savedRevision){if(context.revision===app.state.revision){await store.ready();await store.archive.discardDraft(snapshot.id,context.session);}return;}if(opened||context.session!==app.state.session)await store.draft(snapshot as ShaderProject,context.activePass,context.session,context.session===app.state.session?saveBase:previousBase?.session===context.session?previousBase.base:null);},
   checkpoint:async(snapshot,context)=>{if(!context.signal.aborted)await store.checkpoint(snapshot as ShaderProject,'before-conversion',context.activePass);},
   async save(project, context) {
     if (context.signal.aborted) return 'cancelled';
     const work = project as ShaderProject;
     const summary = summarizeWork(work,saved.find(item => item.project.id === project.id)?.thumbnail ?? '');
-    await store.save(work);
+    await store.ready();
+    let expected=saveBase;
+    while(!context.signal.aborted){
+      try {
+        const version=await store.archive.saveChecked(work,expected,undefined,context.session);
+        if (!context.signal.aborted) saveBase=version;
+        break;
+      } catch(error) {
+        if(!(error instanceof SaveConflict))throw error;
+        const latest=await store.loadWork(work.id);
+        if(!latest)throw Error('已保存的版本不存在，请导出工程以保留修改。');
+        const choice=await recovery.conflict(work,latest.project,context.signal);
+        if(context.signal.aborted||context.revision!==app.state.revision)return 'cancelled';
+        if(choice==='copy'){
+          const copy={...work,id:crypto.randomUUID(),name:(work.name.slice(0,111)+' · Copy'),updatedAt:new Date().toISOString()};
+          const base=await store.archive.saveChecked(copy,null);
+          if(!context.signal.aborted&&context.revision===app.state.revision){
+            workspace.open(copy);
+            saveBase=base;
+          }
+          await refreshSavedWorks();
+          showSaveSuccess('副本已保存');
+          return 'cancelled';
+        }
+        if(choice!=='overwrite')return 'cancelled';
+        expected=latest.base;
+      }
+    }
+    if(context.signal.aborted)return 'cancelled';
     if (!disposed) {
       if (summary.usesCamera) summary.thumbnail = '';
       saved = [summary, ...saved.filter(item => item.project.id !== project.id)];
@@ -455,7 +563,12 @@ async function save() {
   }
   catch (error) { throw new Error(`本地保存失败：${String(error)}。请导出工程以保留作品。`); }
 }
-async function open(project: ShaderProject, fork = false) {if(opened&&workspace.document.dirty)await app.saveDraft();workspace.open(project, fork); await openPromise; }
+async function open(project: ShaderProject, fork = false, base:string|null=null) {
+  if(opened&&workspace.document.dirty)await app.saveDraft();
+  workspace.open(project, fork);
+  saveBase=base;
+  await openPromise;
+}
 function savedCard(item: ArchivedWorkSummary) {
   const {project, thumbnail, imageLanguage} = item;
   const category = project.library?.tags[0] || project.library?.folder || LANGUAGE_LABELS[imageLanguage];
@@ -474,7 +587,8 @@ function savedCard(item: ArchivedWorkSummary) {
     onOpen: galleryPreview.suspend,
     favorite: async value => {
       await app.whenWritesSettled();
-      await store.archive.setFavorite(project.id, value);
+      const {before,after}=await store.archive.setFavorite(project.id, value);
+      if(project.id===app.state.project.id && saveBase===before) saveBase=after;
       app.syncFavorite(project.id, value);
       await refreshSavedWorks();
     },
@@ -646,6 +760,7 @@ async function start() {
   workspace.platform.rpc.connect(window.haiyueEditorIPC);
   workspace.onCompiled = renderDiagnostics;
   workspace.onOpen = () => {
+    saveBase=null;
     channelPicker.close();uploadTarget=undefined;
     editorReturnRoute = route === 'tutorial' ? 'tutorial/' + tutorial.currentId : route === 'practice' ? 'practice/'+practice.currentId : 'gallery';
     opened = true; openedRevision = workspace.document.revision; ++openSequence;
@@ -658,6 +773,7 @@ async function start() {
     open: (project: ShaderProject) => open(project), create: () => open(createPreferred()), compile,
     translateGlsl, translateHlsl, translateWgsl, exportShadertoy: () => exportShadertoy(workspace.document.serialize()), getProject: () => workspace.document.serialize(), getStatus: () => workspace.runtime?.status() ?? null, getSharedUI: () => sharedUI?.diagnostics() ?? null, getApplicationState: () => app.state, save,
   }), configurable: true });
+  const disposeCommands=installCommands(app,editor,selectPass,compile,save,exportProject,()=>creationTools.engineExport(true));
   bind('dismiss-notice', () => { $('notice').hidden = true; });
   bind('new-project', () => open(createPreferred())); bind('empty-new', () => open(createPreferred()));
   const featured = samples.find(sample => sample.id === 'aurora') ?? samples[0]!;
@@ -711,7 +827,7 @@ async function start() {
   const search = $<HYInput>('gallery-search');
   search.addEventListener('input', renderGallery);
   search.addEventListener('search', () => { search.focus(); renderGallery(); });
-  const recoveryActions=document.createElement('div');recoveryActions.className='recovery-actions';for(const[label,action]of [['恢复草稿',recovery.drafts],['回收站',recovery.trash]] as const){const control=button(label,action);control.dataset.recoveryLabel=label;recoveryActions.append(control);}document.querySelector('.my-work .section-heading')!.append(recoveryActions);
+  const recoveryActions=document.createElement('div');recoveryActions.className='recovery-actions';for(const[label,action]of [['恢复草稿',recovery.drafts],['回收站',recovery.trash],['本地存储',()=>storagePanel(store,refreshSavedWorks)]] as const){const control=button(label,action);control.dataset.recoveryLabel=label;recoveryActions.append(control);}document.querySelector('.my-work .section-heading')!.append(recoveryActions);
   const history=button('版本历史',recovery.history,'quiet');history.id='project-history';history.dataset.recoveryLabel='版本历史';document.querySelector('.project-bar')!.append(history);
   for (const [name, label, action] of [['undo','撤销',()=>app.undoSource()],['redo','重做',()=>app.redoSource()]] as const) {
     const control = button('', action, 'quiet'); control.id = name + '-source';
@@ -804,7 +920,7 @@ async function start() {
   bind('help-button', () => $<HTMLDialogElement>('help-dialog').showModal());
   bind('translate-glsl', translateSource);
   bind('apply-glsl', async () => { if (!translation) return; workspace.applyGlsl(app.state.activePass, glslEditor.value); editor.show(app.state.activePass, sourceOf(workspace.document.state, app.state.activePass), languageOf(workspace.document.state, app.state.activePass)); $<HTMLDialogElement>('glsl-dialog').close(); await compile(); });
-  bind('gpu-retry', () => location.reload());
+  bind('gpu-retry', () => recoverPreview());
   const timeControl=$('time-label');timeControl.role='button';timeControl.tabIndex=0;timeControl.style.cursor='pointer';timeControl.title='Timeline · 60 FPS';
   timeControl.onclick=()=>void run(productTools.timeline);
   timeControl.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();timeControl.click();}};
@@ -820,7 +936,7 @@ async function start() {
   });
   window.addEventListener('keydown', event => { if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') { if(route!=='editor')return;event.preventDefault();void run(save); } });
   window.addEventListener('beforeunload', event => { if(opened&&workspace.document.dirty)void app.saveDraft().catch(()=>{});if (hasUnsavedChanges()) { event.preventDefault(); event.returnValue = ''; } });
-  window.addEventListener('pagehide', () => { const closing=opened&&workspace.document.dirty?app.saveDraft():app.whenWritesSettled().then(()=>false);disposed = true;if(draftTimer)clearTimeout(draftTimer); if (autoTimer) clearTimeout(autoTimer); document.removeEventListener('visibilitychange', resumeThumbnails);saveIndicatorOff();localeOff();workbench.dispose();productTools.dispose();library.dispose();disposeSettings();uploadCube.dispose(); channelPicker.dispose();sharedUI?.dispose(); notifications.remove();toasts.remove(); disposeUI(); tutorial.dispose(); practice.dispose(); wgslPreview.destroy(); generatedPreview.destroy(); shadertoyPreview.destroy(); glslEditor.destroy(); editor.destroy();void closing.catch(()=>{}).finally(async()=>{await workspace.dispose();await store.close();}); }, { once: true });
+  window.addEventListener('pagehide', () => { const closing=opened&&workspace.document.dirty?app.saveDraft():app.whenWritesSettled().then(()=>false);disposed = true;if(draftTimer)clearTimeout(draftTimer); if (autoTimer) clearTimeout(autoTimer); document.removeEventListener('visibilitychange', resumeThumbnails);saveIndicatorOff();localeOff();disposeCommands();workbench.dispose();productTools.dispose();library.dispose();disposeSettings();uploadCube.dispose(); channelPicker.dispose();sharedUI?.dispose(); notifications.remove();toasts.remove(); disposeUI(); tutorial.dispose(); practice.dispose(); wgslPreview.destroy(); generatedPreview.destroy(); shadertoyPreview.destroy(); glslEditor.destroy(); editor.destroy();void closing.catch(()=>{}).finally(async()=>{await workspace.dispose();await store.close();}); }, { once: true });
   window.haiyueEditorHost?.onSaveAndClose(async () => { const session=app.state.session;try { await save(); return session===app.state.session&&!workspace.document.dirty; } catch { return false; } });
   try { await refreshSavedWorks(); } catch (error) { notice(`无法读取 Gallery：${String(error)}。原有数据保留，可导入工程继续创作。`, true); }
   let recoveredDrafts = 0;
@@ -837,10 +953,10 @@ async function start() {
   if(opened||location.hash.slice(1)!==initialRoute)return;
   if(initialRoute.startsWith('view/'))await showReadOnly(initialRoute.slice(5));
   else if (initialRoute === 'editor') {
-    let latest:ShaderProject|undefined;
-    if(saved[0])try{latest=(await store.loadWork(saved[0].project.id))?.project;}catch(error){notice(String(error),true);}
+    let latest:Awaited<ReturnType<typeof store.loadWork>>=null;
+    if(saved[0])try{latest=await store.loadWork(saved[0].project.id);}catch(error){notice(String(error),true);}
     if(!opened&&location.hash.slice(1)===initialRoute){
-      await open(latest ?? createPreferred());if(recoveredDrafts)void run(recovery.drafts);
+      await open(latest?.project ?? createPreferred(),false,latest?.base??null);if(recoveredDrafts)void run(recovery.drafts);
     }
   }
   else if (initialRoute === 'practice' || initialRoute.startsWith('practice/')) setRoute(initialRoute);

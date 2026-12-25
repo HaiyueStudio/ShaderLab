@@ -1,4 +1,4 @@
-import { build, stop } from 'esbuild';
+import { build, stop, transform } from 'esbuild';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { environmentDuration } from '../scripts/rollup-build-options.mjs';
@@ -54,7 +54,15 @@ try {
     legalComments: 'none',
     plugins: [browserModules],
   });
+  // Keep authored CSS readable. Only strip whitespace and comments in production.
+  const styles=await Promise.all(['styles.css','workbench.css'].map(async name=>{
+    const { code }=await transform(await readFile(resolve(root,name),'utf8'),{
+      loader:'css',minifyWhitespace:true,charset:'utf8',legalComments:'inline'
+    });
+    return {path:resolve(outdir,name), contents:code};
+  }));
   const files = [
+    ...styles,
     ...outputFiles,
     ...compilerLicenses().map(({ fileName, source }) => ({ path: resolve(outdir, fileName), contents: source })),
   ];

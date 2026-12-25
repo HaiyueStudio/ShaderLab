@@ -124,3 +124,58 @@ test('organizing a gallery item merges changes without overwriting newer metadat
   assert.equal((await f.archive.loadVersion(p.id,history[0].id)).library,undefined);
   assert.throws(()=>f.archive.organize(p.id,p.library,{folder:'',tags:[''],favorite:false}));
 });
+
+test('save tokens reject stale windows and drafts even with equal timestamps and intervening metadata edits',async()=>{
+  const {archive,project}=fixture(), p=project();
+  const base=await archive.saveChecked(p,null);
+  await archive.draft({...p,name:'before second save'},'image','first',base);
+  const next=await archive.saveChecked({...p,name:'second'},base,undefined,'second');
+  assert.notEqual(next,base);
+  const recovered=await archive.restoreDraft(p.id);
+  assert.equal(recovered.base,base);
+  await assert.rejects(archive.saveChecked(recovered.project,recovered.base),/另一个窗口/);
+  assert.equal((await archive.loadWork(p.id)).project.name,'second');
+  assert.equal((await archive.history(p.id)).length,2);
+  await archive.setFavorite(p.id,true);
+  await assert.rejects(archive.saveChecked(p,next),/另一个窗口/);
+  const latest=await archive.loadWork(p.id);
+  await archive.saveChecked({...latest.project,name:'resolved'},latest.base);
+  assert.equal((await archive.loadWork(p.id)).project.name,'resolved');
+});
+
+test('cleanup uses the confirmed version IDs and trash entries and protects later changes and active drafts',async()=>{
+  const {archive,project}=fixture(),a=project(),b=project(),c=project();
+  await archive.save(a);
+  await archive.save(b);
+  await archive.save(c);
+  await archive.draft({...a,name:'draft A'});
+  await archive.remove(b.id);await archive.remove(c.id);
+  const selection=(await archive.maintenance()).items;
+  const files=[];
+  assert.deepEqual(await archive.backup((group,p)=>files.push([group,p.name]),true),[]);
+  assert.ok(files.some(([group,name])=>group==='drafts'&&name==='draft A'));
+  assert.equal(files.filter(([group])=>group==='trash/projects').length,2);
+  assert.equal(files.filter(([group])=>group==='history').length,1);
+  await archive.recover(b.id);
+  await archive.checkpoint({...a,name:'new checkpoint'},'before-restore');
+  assert.equal(await archive.cleanup(selection,'history'),1);
+  assert.equal(await archive.cleanup(selection,'trash'),1);
+  assert.equal((await archive.loadWork(a.id)).project.id,a.id);
+  assert.equal((await archive.restoreDraft(a.id)).project.name,'draft A');
+  assert.equal((await archive.history(a.id))[0].name,'new checkpoint');
+  assert.ok(await archive.loadWork(b.id));
+  assert.equal((await archive.trash()).length,0);
+  assert.equal((await archive.maintenance()).items.length,2);
+});
+
+test('malformed snapshot metadata cannot abort backup of another project',async()=>{
+ const {archive,values,project}=fixture(),bad=project(),good=project()
+ await archive.save(bad);await archive.save(good)
+ const broken=values.get('record:'+bad.id)
+ delete broken.saved.assets
+ broken.versions.push(null)
+ const files=[]
+ const skipped=await archive.backup((group,p)=>files.push([group,p.id]),true)
+ assert.ok(skipped.includes('projects/'+bad.id))
+ assert.ok(files.some(([group,id])=>group==='projects'&&id===good.id))
+})
