@@ -16,12 +16,14 @@ export async function previewHya(
   cover: HTMLCanvasElement,
   difference: (percent: number) => void,
   cadence?:(fps:number)=>void,
+  compare?:(t:number,mouse:number[],gyro:readonly [number,number,number])=>void,
 ) {
   const doc = parseAnimation(bytes.slice().buffer, createAnimationShaderParseOptions());
+  let motion=readGyro()
   const effect = new AnimationShaderEffect(
     doc.nodes[0]!.components![0] as AnimationShaderEffectComponent,
     doc.resources.filter((r) => r.type === 'image'),
-    { device, signal, readGyro },
+    { device, signal, readGyro:()=>motion },
   );
   try {
     await effect.ready;
@@ -53,6 +55,7 @@ export async function previewHya(
       },
       { once: true },
     );
+    let mouse=[0,0,0,0]
     let downX = 0,
       downY = 0;
     const pointer = (e: PointerEvent) => {
@@ -67,6 +70,7 @@ export async function previewHya(
         downX = -Math.abs(downX);
         downY = -Math.abs(downY);
       }
+      mouse=[x/canvas.width,y/canvas.height,downX/canvas.width,downY/canvas.height]
       effect.setMouse(x, y, downX, downY);
     };
     for (const event of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel'] as const)
@@ -89,9 +93,8 @@ export async function previewHya(
       const checkEnd = !checked && doc.endBehavior === 'loop' && t >= doc.duration;
       const at = checkEnd ? Math.max(previousTime, doc.duration - 1 / (doc.frameRate ?? 60)) : t;
       previousTime = at;
-      effect.apply(
-        doc.endBehavior === 'loop' ? at % doc.duration : doc.endBehavior === 'hold' ? Math.min(t, doc.duration) : t,
-      );
+      const clock=doc.endBehavior==='loop'?at%doc.duration:doc.endBehavior==='hold'?Math.min(t,doc.duration):t
+      motion=readGyro();effect.apply(clock)
       const texture = effect.texture!;
       const group =
         groups.get(texture) ??
@@ -113,6 +116,7 @@ export async function previewHya(
       pass.draw(3);
       pass.end();
       device.queue.submit([encoder.finish()]);
+      compare?.(clock,mouse,motion)
       if (!first) {
         cover.width = canvas.width;
         cover.height = canvas.height;

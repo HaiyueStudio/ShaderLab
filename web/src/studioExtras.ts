@@ -55,3 +55,17 @@ export function deleteStudioExtras(id: string) {
     return () => undefined;
   });
 }
+
+// The studio database cannot join the archive transaction. A replay after a
+// crash between commits must preserve the first write (and any newer edits).
+export function restoreStudioExtra(key: string, value: unknown) {
+  return withStudioLock(key.slice(key.indexOf(':') + 1), () =>
+    transaction('readwrite', (store) => {
+      const existing = store.getKey(key);
+      existing.onsuccess = () => {
+        if (existing.result === undefined) store.add(value, key);
+      };
+      return () => undefined;
+    }),
+  );
+}

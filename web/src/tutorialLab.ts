@@ -306,6 +306,7 @@ export function createTutorialLab(
     [complete, ...tabs].forEach((tab, i) => tab.setAttribute('aria-pressed', String(i === selected + 1)));
   }
   function adjust() {
+    root.dispatchEvent(new Event('lesson-adjust'))
     scheduleSave();
     selected = -1;
     update();
@@ -531,6 +532,12 @@ export function createTutorialLab(
       else start(true);
       scheduleSave();
       root.scrollIntoView({ block: 'start' });
+    },
+    fraction(){return (control.value()-rule.min)/(rule.max-rule.min)},
+    setFraction(x:number){
+      if(draft)return false
+      control.set(rule.min+Math.round(x*(rule.max-rule.min)/rule.step)*rule.step)
+      adjust();return true
     },
     useTarget() {
       if (draft) return false;

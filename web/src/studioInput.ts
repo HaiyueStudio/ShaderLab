@@ -23,6 +23,7 @@ export class StudioInput {
   private previous = new Set<number>();
   private replayIndex = -1;
   last?: Sample;
+  frozen?:Sample|undefined;
   reset() {
     this.cursor = 0;
     this.replayIndex = -1;
@@ -34,6 +35,7 @@ export class StudioInput {
     return [raw[0] * this.gain, raw[1] * this.gain, raw[2] * this.gain];
   }
   read(time: number, mouse: number[], sensor: WebGyroscope, keyboard: KeyboardState) {
+    if(this.frozen)return this.last=this.frozen;
     let sample: Sample;
     if (this.replay && this.track.length) {
       if (this.track[this.cursor]!.t > time) this.cursor = 0;

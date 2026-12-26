@@ -1,4 +1,5 @@
-import {notebook} from './lessonNotebook.js';
+import { courses, courseProject } from './guidedProjects.js';
+import { notebook } from './lessonNotebook.js';
 import { icon, withIcon } from './icons.js';
 import { practiceForChapter, parseLearning, LEARNING_STORAGE } from '../../shared/dist/domain/learning.js';
 import { getLocale } from '../../shared/dist/views/i18n.js';
@@ -207,6 +208,38 @@ export class TutorialPage {
     );
     const lesson = (this.lab = createTutorialLab(chapter, () => tutorialProject(lab.id), this.open));
     this.article.append(lesson.root);
+    const guides = element('details', 'lesson-projects'),
+      labButton = element('button', 'secondary', '函数实验室');
+    labButton.onclick = () => void import('./functionLab.js').then((m) => m.functionLab());
+    guides.append(element('summary', '', '项目实战 · 9 个项目'), labButton);
+    courses.forEach(([title, ids, steps], i) => {
+      const guide = element('details'),
+        tasks = element('ol'),
+        open = element('button', 'secondary', '在工作台打开项目');
+      open.onclick = () => this.open(courseProject(i));
+      guide.append(element('summary', '', title), tasks);
+      steps.split('|').forEach((step, j) => {
+        const row = element('li'),
+          box = element('input'),
+          key = 'shaderlab.tutorial.guide.' + i + '.' + j;
+        box.type = 'checkbox';
+        box.ariaLabel = step;
+        try {
+          box.checked = localStorage.getItem(key) === '1';
+        } catch {}
+        box.onchange = () => {
+          try {
+            localStorage.setItem(key, box.checked ? '1' : '0');
+          } catch {}
+        };
+        row.append(box, step);
+        tasks.append(row);
+      });
+      for (const id of ids.split(' ')) guide.append(this.link(id, findTutorial(id).title), ' · ');
+      guide.append(open);
+      guides.append(guide);
+    });
+    this.article.append(guides);
     lesson.mounted();
     window.addEventListener('scroll', this.scroll, { passive: true });
     this.scroll();
@@ -233,7 +266,7 @@ export class TutorialPage {
     const formula = element('pre', 'tutorial-formula');
     formula.append(element('code', '', chapter.formula));
     this.article.append(element('h3', '', '核心公式'), formula);
-    const diagram = formulaDiagram(chapter.id);
+    const diagram = formulaDiagram(chapter.id, lesson);
     if (diagram) this.article.append(diagram);
     const pitfall = element('aside', 'tutorial-pitfall');
     pitfall.append(element('strong', '', '容易混淆'), element('p', '', chapter.pitfall));
@@ -250,7 +283,11 @@ export class TutorialPage {
     experiment.append(dl);
     const task = element('section', 'tutorial-exercise');
     task.append(element('h3', '', '继续挑战'), element('p', '', chapter.exercise));
-    this.article.append(experiment, notebook(chapter,lesson,(id,title)=>this.link(id,title),this.learned),task);
+    this.article.append(
+      experiment,
+      notebook(chapter, lesson, (id, title) => this.link(id, title), this.learned),
+      task,
+    );
     const learning = element('div', 'product-row'),
       mark = element('button', 'secondary');
     const refreshMark = () => {
@@ -263,7 +300,8 @@ export class TutorialPage {
         ids = new Set(progress.chapters);
       if (complete) ids.add(chapter.id);
       else ids.delete(chapter.id);
-      if(complete)this.learned.add(chapter.id);else this.learned.delete(chapter.id);
+      if (complete) this.learned.add(chapter.id);
+      else this.learned.delete(chapter.id);
       this.article.querySelector('.lesson-notebook')?.dispatchEvent(new Event('progress'));
       progress.chapters = Array.from(ids);
       try {

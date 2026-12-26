@@ -73,6 +73,7 @@ export function select<T extends string>(label: string, items: readonly T[], val
   return { row, field };
 }
 export interface ProductPorts {
+  store?:import('./storage.js').GalleryStore
   app: ShaderApplication;
   runtime(): ShaderRuntime | undefined;
   compile(): Promise<unknown>;

@@ -4,6 +4,12 @@ import { productElement as el, action, input } from './toolDialog.js';
 export function animatedValue(p: ShaderParameter, t: number) {
   const keys = p.keys ?? [];
   if (!keys.length) return p.value;
+  if (p.repeat && keys.length > 1) {
+    const a = keys[0]!.time,
+      duration = keys.at(-1)!.time - a;
+    const phase = Math.max(0, (t - a) / duration);
+    t = a + duration * (p.repeat === 'mirror' ? 1 - Math.abs((phase % 2) - 1) : phase % 1);
+  }
   const i = keys.findIndex((k) => k.time > t);
   if (i < 0) return keys.at(-1)!.value;
   if (!i) return keys[0]!.value;
@@ -48,6 +54,8 @@ export function curveBoard(
   end: HTMLInputElement,
   jump: (time: number) => Promise<void>,
   write: (next: ShaderParameter[]) => Promise<void>,
+  fps: () => number,
+  storage: string,
 ) {
   const canvas = el('canvas'),
     auto = input('更改下方数值时自动写键', '', 'checkbox'),
@@ -61,14 +69,32 @@ export function curveBoard(
     summary = el('output'),
     markers = el('div');
   const selected = new Set<string>(),
-    flags = new Set<number>();
+    flags = new Map<number, { color: string; name: string }>();
+  try {
+    for (const [n, v] of JSON.parse(localStorage.getItem(storage) ?? '[]'))
+      if (Number.isFinite(n) && typeof v?.name === 'string') flags.set(n, v);
+  } catch {}
+  const persist = () => localStorage.setItem(storage, JSON.stringify([...flags]));
+  const zoom = input('时间轴缩放', '1', 'range'),
+    pan = el('div');
+  zoom.field.min = '1';
+  zoom.field.max = '6';
+  zoom.field.value = '1';
+  canvas.style.maxWidth = 'none';
+  pan.style.overflowX = 'auto';
+  pan.append(canvas);
+  zoom.field.oninput = () => (canvas.style.width = +zoom.field.value * 100 + '%');
+  const name = input('标记名称', ''),
+    color = input('标记色', '#ffc862', 'color');
+  let dragging = false;
   let time = 0,
     first: number[] | undefined,
     last: number[] | undefined;
   const max = () => Math.max(1, +end.value || 0, ...get().flatMap((p) => p.keys?.map((k) => k.time) ?? []));
   const stamp = (t: number) => {
-    const step = Math.max(1, Math.floor(+snap.field.value)) / 60;
-    return Math.round(t / step) * step;
+    const step = Math.max(1, Math.floor(+snap.field.value)) / fps();
+    const value = Math.round(t / step) * step;
+    return [...flags.keys()].find((f) => Math.abs(f - value) < step * 0.49) ?? value;
   };
   const pos = (e: PointerEvent) => {
     const r = canvas.getBoundingClientRect();
@@ -87,18 +113,20 @@ export function curveBoard(
     g.fillText('轨道 · ' + t.toFixed(2) + ' s', 6, 16);
     params.forEach((p, i) => {
       const y = 42 + i * 38,
-        v = animatedValue(p, t);
+        src = params.find((v) => v.slot === p.driver?.slot),
+        at = (time:number) => src && p.driver ? Number(animatedValue(src,time))*p.driver.gain+p.driver.bias : animatedValue(p,time),
+        v = at(t);
       g.fillStyle = '#cee5ef';
       g.fillText(p.name + '  ' + (typeof v === 'number' ? +v.toFixed(3) : String(v)), 5, y + 4, 149);
       g.fillStyle = '#203848';
       g.fillRect(160, y, 505, 1);
-      if (p.kind === 'float' && p.keys?.length) {
+      if (p.kind === 'float' && (src?.keys?.length||p.keys?.length)) {
         g.beginPath();
         g.strokeStyle = '#359b99';
         for (let j = 0; j <= 150; j++)
           g.lineTo(
             x((limit * j) / 150),
-            y + 13 - (26 * (Number(animatedValue(p, (limit * j) / 150)) - p.min!)) / Math.max(0.00001, p.max! - p.min!),
+            y + 13 - (26 * (Number(at((limit * j) / 150)) - p.min!)) / Math.max(0.00001, p.max! - p.min!),
           );
         g.stroke();
       }
@@ -107,8 +135,9 @@ export function curveBoard(
         g.fillRect(x(k.time) - 4, y - 4, 8, 8);
       }
     });
-    for (const m of [...flags, t]) {
-      g.fillStyle = m === t ? 'white' : '#ffc862';
+    for (const m of [...flags.keys(), t]) {
+      g.fillStyle = m === t ? 'white' : flags.get(m)!.color;
+      if (m !== t) g.fillText(flags.get(m)!.name, x(m) + 3, 16, 75);
       g.fillRect(x(m), 3, 1, canvas.height);
     }
     if (first && last) {
@@ -119,11 +148,26 @@ export function curveBoard(
   };
   canvas.onpointerdown = (e) => {
     first = pos(e);
+    dragging = false;
+    get().forEach((p, i) =>
+      p.keys?.forEach((k) => {
+        if (Math.abs(first![0]! - 160 - (505 * k.time) / max()) < 7 && Math.abs(first![1]! - 42 - i * 38) < 7) {
+          const id = key(p.slot, k.time);
+          if (!selected.has(id) && !e.shiftKey) selected.clear();
+          selected.add(id);
+          dragging = true;
+        }
+      }),
+    );
     canvas.setPointerCapture(e.pointerId);
   };
   canvas.onpointermove = (e) => {
     if (first) {
       last = pos(e);
+      if (dragging) {
+        const x = 160 + (505 * stamp(((last[0]! - 160) / 505) * max())) / max();
+        last = [x, canvas.height];
+      }
       paint(time);
     }
   };
@@ -136,6 +180,16 @@ export function curveBoard(
     const [a, b] = first as [number, number],
       [c, d] = pos(e) as [number, number];
     first = last = undefined;
+    if (dragging) {
+      dragging = false;
+      if (Math.abs(a - c) > 3) {
+        scale.field.value = '1';
+        offset.field.value = String(((c - a) / 505) * max());
+        transform.click();
+      }
+      paint(time);
+      return;
+    }
     if (!e.shiftKey) selected.clear();
     get().forEach((p, i) =>
       p.keys?.forEach((k) => {
@@ -171,25 +225,43 @@ export function curveBoard(
     selected.clear();
     paint(time);
   });
-  const marker = action('添加时间标记', () => {
-    const t = stamp(time);
-    if (!flags.has(t)) {
-      flags.add(t);
-      markers.append(action(t.toFixed(3) + ' s', () => jump(t)));
+  const drawFlags = () => {
+    markers.replaceChildren();
+    for (const [t, v] of flags) {
+      const btn = action(v.name + ' ' + t.toFixed(3) + 's', () => jump(t));
+      btn.style.color = v.color;
+      markers.append(
+        btn,
+        action('×', () => {
+          flags.delete(t);
+          persist();
+          drawFlags();
+        }),
+      );
     }
+  };
+  drawFlags();
+  const marker = action('添加时间标记', () => {
+    flags.set(stamp(time), { name: name.field.value.slice(0, 32), color: color.field.value });
+    persist();
+    drawFlags();
     paint(time);
   });
   parent.append(
-    canvas,
+    zoom.row,
+    pan,
     summary,
     auto.row,
     snap.row,
     offset.row,
     scale.row,
     transform,
+    name.row,
+    color.row,
     marker,
     action('清空标记', () => {
       flags.clear();
+      persist();
       markers.replaceChildren();
     }),
     markers,

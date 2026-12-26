@@ -61,10 +61,10 @@ export function symbols(code: string) {
   const source = mask(code),
     out: { label: string; at: number; detail: string; type: string }[] = [];
   const pattern =
-    /\b(fn|function|struct|const|var|let|override|bool|void|int|uint|float[234]?|half[234]?|vec[234][fiu]?|mat[234]|[fiu]32)\s+(?:<[^>\n]+>\s*)?([A-Za-z_]\w*)|([a-zA-Z_]\w*)\s*:\s*(?:vec[234]\w*|[fiu]32|bool|number)\b/g;
+    /\b(fn|function|struct|const(?!\s+\w+\s+\w+)|var|let|override|void|(?:bool|int|uint|float|double|half)(?:[234](?:x[234])?)?|[biud]?vec[234][fiuh]?|mat[234](?:x[234][fh]?)?|[fiu]32|f16)\s+(?:<[^>\n]+>\s*)?([A-Za-z_]\w*)|([a-zA-Z_]\w*)\s*:\s*(?:vec[234]\w*|[fiu]32|bool|number)\b/g;
   for (const m of source.matchAll(pattern)) {
     const label = m[2] ?? m[3]!,
-      at = m.index! + m[0].lastIndexOf(label),
+      at = m.index! + (m[2] ? m[0].lastIndexOf(label) : 0),
       detail = source
         .slice(m.index!)
         .split(/[;{\n]/, 1)[0]!

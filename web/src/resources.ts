@@ -152,6 +152,33 @@ export function resources(p: ProductPorts) {
       }
       v.body.append(card);
     }
+    if(p.store){
+      const results=el('div')
+      v.body.append(action('浏览其他作品的素材与引用',async()=>{
+        const {works}=await p.store!.listSummaries()
+        results.replaceChildren()
+        for(const {project:other} of works){
+          if(other.id===project.id)continue
+          const list=el('div')
+          results.append(action(other.name,async()=>{
+            const work=await p.store!.loadWork(other.id)
+            if(!work)return
+            list.replaceChildren()
+            for(const asset of work.project.assets){
+              list.append(el('p',asset.name+' · '+references(work.project,asset.id).join(', ')),action('复用副本',()=>edit(doc=>{
+                doc.assets.push({...asset,id:crypto.randomUUID()})
+              })))
+              for(const target of project.assets.filter(a=>(a.kind??'image')===(asset.kind??'image'))){
+                list.append(action('重新链接 '+target.name,()=>edit(doc=>{
+                  if(confirm('替换该资源的所有通道引用？'))doc.assets=doc.assets.map(a=>a.id===target.id?{...asset,id:a.id}:a)
+                })))
+              }
+            }
+            if(!list.children.length)list.textContent='无文件素材'
+          }),list)
+        }
+      }),results)
+    }
     const audio = p.runtime()?.audio;
     if (audio) {
       const add = input(L('本次会话音频', 'Session audio'), '', 'file');

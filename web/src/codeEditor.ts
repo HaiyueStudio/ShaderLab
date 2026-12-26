@@ -1,3 +1,4 @@
+import {navigation,warnings} from './codeStructure.js'
 import {completions,quickFixes} from './authoring.js';
 import {mask,colorWidgets,helpTooltip} from './assist.js';
 import {shaderCodeMenu} from './codeContextMenu.js';
@@ -105,7 +106,7 @@ export class CodeEditor {
   private readonly onChange: (pass: CodeId, code: string, language: ShaderLanguage,group?:boolean) => void;
   private readonly compile: () => void;
   private createState(code: string, onChange: (pass: CodeId, code: string, language: ShaderLanguage,group?:boolean) => void, compile: () => void, language: ShaderLanguage = 'wgsl') {
-    return EditorState.create({ doc: code, extensions: [basicSetup,errorWidgets, languageState.init(() => language), this.languageConfig.of(languageExtensions(language)), syntaxHighlighting(colors), shaderCodeMenu(()=>this.language),
+    return EditorState.create({ doc: code, extensions: [basicSetup,errorWidgets, languageState.init(() => language), this.languageConfig.of(languageExtensions(language)), syntaxHighlighting(colors), navigation,shaderCodeMenu(()=>this.language,()=>this.project?.(),()=>this.pass),
       invertedEffects.of(tr => tr.effects.some(effect => effect.is(languageEffect)) ? [
         languageEffect.of(tr.startState.field(languageState)),
         this.languageConfig.reconfigure(languageExtensions(tr.startState.field(languageState))),
@@ -129,7 +130,7 @@ export class CodeEditor {
           else result.push({from:at,to:at+1,severity:'error',message:'括号不匹配'});
         }
         for(const at of stack.slice(-10))result.push({from:at,to:at+1,severity:'error',message:'括号未闭合'});
-        return result.slice(0,60);
+        return result.concat(warnings(view.state)).slice(0,60);
       },{delay:380}),
       autocompletion({ override: [context => { const member=context.matchBefore(/\w+\.\w*/);
         if(member&&!/^(gpu|Math)\./.test(member.text))return {from:member.from+member.text.indexOf('.')+1,options:completions(context.state.doc.toString(),context.pos,context.state.field(languageState),this.project?.(),this.pass)};

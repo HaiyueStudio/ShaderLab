@@ -86,17 +86,27 @@ export function createRecoveryUI(ports:Ports){
       list.onchange=render;render();
     return {list,dispose:()=>destroy()};
   }
-  async function history(){ports.flush();const owner={id:app.state.project.id,session:app.state.session};await store.ready();const view=dialog('版本历史');view.root.id='history-dialog';const note=document.createElement('p');note.textContent=t('保留最近 30 个保存或检查点版本；恢复后需手动保存。');view.body.append(note);const entries=await store.archive.history(owner.id),list=document.createElement('div'),preview=document.createElement('div');view.body.append(list,preview);if(!entries.length)list.textContent=t('保存作品或应用语言转换后，这里会出现版本。');let destroy=()=>{};view.root.addEventListener('close',()=>destroy(),{once:true});
+  async function history(){ports.flush();const owner={id:app.state.project.id,session:app.state.session};await store.ready();const view=dialog('版本历史');view.root.id='history-dialog';const note=document.createElement('p');note.textContent=t('保留置顶版本和最近 30 个普通版本。恢复后需手动保存。');view.body.append(note);const entries=await store.archive.history(owner.id),list=document.createElement('div'),preview=document.createElement('div');view.body.append(list,preview);if(!entries.length)list.textContent=t('保存作品或应用语言转换后，这里会出现版本。');let destroy=()=>{};view.root.addEventListener('close',()=>destroy(),{once:true});
     let selection=0;
     if(entries.length>=2&&ports.comparison){
       const {historyComparison}=await ports.comparison();
       if(!view.root.open)return;
       view.body.append(historyComparison(entries,id=>store.archive.loadVersion(owner.id,id),view.root));
     }
-    for(const entry of entries){const labels={saved:'手动保存','before-conversion':'转换前检查点','before-restore':'恢复前检查点','draft-checkpoint':'草稿接续检查点'};const choice=button(new Date(entry.createdAt).toLocaleString()+' · '+t(labels[entry.reason]),async()=>{
+    for(const entry of entries){const labels={saved:'手动保存','before-conversion':'转换前检查点','before-restore':'恢复前检查点','draft-checkpoint':'草稿接续检查点'};const choice=button((entry.pinned?'★ ':'')+(entry.label??'')+' '+(entry.tags??[]).map(x=>'#'+x).join(' ')+' '+new Date(entry.createdAt).toLocaleString()+' · '+t(labels[entry.reason]),async()=>{
       const selected=++selection,project=await store.archive.loadVersion(owner.id,entry.id);if(!view.root.isConnected||selected!==selection)return;destroy();preview.replaceChildren();const current=app.state.project;
       const {list,dispose}=compareProject(preview,current,project);
       destroy=dispose;
+      const name=document.createElement('input'),tags=document.createElement('input'),pin=document.createElement('input'),label=document.createElement('label')
+      name.value=entry.label??'';name.placeholder='版本名';tags.value=(entry.tags??[]).join(',');tags.placeholder='版本标签，用逗号分隔';pin.type='checkbox';pin.checked=!!entry.pinned
+      label.append(pin,'置顶')
+      preview.append(name,tags,label,button('保存版本信息',async()=>{
+        await store.archive.labelVersion(owner.id,entry.id,{label:name.value,tags:tags.value.split(/[,，]/).map(v=>v.trim()).filter(Boolean),pinned:pin.checked})
+        if(view.root.open){view.root.close();await history()}
+      }),button('从此版本创建分支',async()=>{
+        const copy={...project,id:crypto.randomUUID(),name:(project.name+' · '+(entry.label||'分支')).slice(0,60),updatedAt:new Date().toISOString()}
+        await store.archive.saveChecked(copy,null);await ports.refresh();view.root.close()
+      }))
       for(const [scope,title] of [['pass',L('仅恢复此页','Restore pass')],['parameters',L('仅恢复参数与预设','Restore parameters')],['channels',L('仅恢复此页通道','Restore channels')]] as const){
         preview.append(button(title,async()=>{
           ports.flush();

@@ -495,3 +495,40 @@ body:has(#tutorial-drawer[open]) {overflow:hidden}
 .lesson-gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
 .lesson-gallery img{width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:8px}
 .lesson-gallery a{font-size:13px}
+
+.work-tabs{display:flex;align-items:center;overflow:auto;gap:4px;background:#0a121b;border-bottom:1px solid #324252;padding:3px 12px}
+.work-tabs[hidden]{display:none}
+.work-tabs button{flex:0 0 auto;min-height:27px;line-height:18px;font-size:12px;white-space:nowrap;max-width:180px;text-overflow:ellipsis;overflow:hidden;padding:2px 8px;height:27px}
+.work-tabs button[aria-pressed=true]{color:#7ef1e4;border-color:#51c8bd88;background:#154045}
+.readonly-player .work-tabs{display:none}
+@media(min-width:801px){
+  .work-tabs{box-sizing:border-box;height:38px;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin}
+  body:not(.readonly-player) #workspace:has(.work-tabs:not([hidden])) #workspace-split{height:calc(100dvh - 166px)}
+}
+.product-drawer.studio-docked{resize:both;overflow:auto;min-width:min(290px,88vw);max-width:96vw;max-height:90vh}
+.studio-docked>header{cursor:move;touch-action:none}
+#timeline-dialog.studio-docked{inset:auto 2vw 14px;width:96vw;max-height:39vh}
+#timeline-dialog.studio-docked .product-body{max-height:28vh}
+.command-list>div{display:flex;align-items:center;gap:4px}
+.command-list>div>button:first-child{flex:1}
+.command-list .shortcut{color:#88b9bf;font:12px monospace;max-width:150px}
+
+.node-viewport{overflow:auto;max-height:70vh;padding:10px}
+.node-viewport .pass-graph{min-width:470px;align-items:start}
+.node-handle{touch-action:none;cursor:move;color:#66e1cd;font:12px monospace}
+.node-viewport .pass-node{background:#0e1d29;position:relative}
+.node-viewport .pass-node:hover{z-index:1}
+.node-viewport .pass-node .product-field{display:grid;grid-template-columns:auto minmax(0,1fr)}
+
+.shader-path{background:#0e1a27;color:#88cfc8;display:flex;gap:8px;align-items:center;justify-content:space-between;font:11px monospace;padding:1px 10px}.shader-path span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.shader-path canvas{cursor:crosshair}.product-body pre{white-space:pre-wrap;overflow-wrap:anywhere}
+.lesson-projects{border:1px solid #274253;padding:14px 18px;border-radius:10px;margin:20px 0}.lesson-projects summary{cursor:pointer;color:#65dfcf}.lesson-projects details{margin:.8rem 0;border-top:1px solid #274253;padding-block:12px}.lesson-projects li{line-height:2}.lesson-projects a{color:#97d4ee}.lesson-projects button{margin-top:10px}
+
+#hya-export .product-body {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+#hya-export .product-body>* {grid-column:1/-1;min-width:0}
+#hya-export .product-body>#hya-preview,#hya-export .product-body>#hya-export-download,
+#hya-export .product-body>#hya-export-download+p+button,#hya-export .product-body>.hya-video {grid-column:auto}
+#hya-export .product-body>p:empty,#hya-export .product-body>div:empty,
+#hya-export-download+p+button:disabled,#hya-export-download+p+button:disabled+.hya-video {display:none}
+#hya-export>.recovery-error:not(:empty) {position:sticky;bottom:0;background:#101922;padding:12px 20px;z-index:2}
+#hya-export .hya-export-settings .product-field:has(input[type=checkbox]) {flex-direction:row;align-items:center;justify-content:flex-start}
+#hya-export .hya-export-settings input[type=checkbox] {order:-1}

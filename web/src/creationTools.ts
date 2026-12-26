@@ -7,7 +7,7 @@ import {ENGINE_TARGETS, ENGINE_TARGET_NAMES, effectArchive, type EngineTarget} f
 import {engineExportDescription, engineExportMessages} from '../../shared/dist/views/engineExport.js';
 import type {CreationLibrary} from '../../shared/dist/application/creation-library.js';
 import {t} from '../../shared/dist/views/i18n.js';
-import {productDialog,input,productElement as el,type ProductPorts} from './toolDialog.js';
+import {action,productDialog,input,productElement as el,type ProductPorts} from './toolDialog.js';
 import {createEngineManifest,createEnginePackage} from './enginePackage.js';
 import {translateHlsl} from './hlsl.js';
 import {translateWgsl} from './wgsl.js';
@@ -114,7 +114,14 @@ export function installCreationTools(p:CreationPorts){
   saveCover.disabled=true;
   saveCover.onclick=()=>cover.toBlob(blob=>{if(blob&&view.root.isConnected)p.download(blob,'HYA-cover.png','image/png');});
   batch.onclick=()=>generate(false,true);
-  const stop=()=>{player?.abort();cadence.textContent="";canvas.hidden=true;saveCover.disabled=true;comparison.textContent='';};
+  const budgetTarget=input('目标显存预算（MiB）','64','number')
+  const compare=input('同步渲染工作台与 HYA · 差异热图','','checkbox'),pair=el('div')
+  const variants=input('批量包含全部参数预设','','checkbox')
+  const movie=action('下载 3 秒预览视频',async()=>{
+    if(!player||player.signal.aborted)throw Error('请先预览 HYA')
+    await (await import('./delivery.js')).previewMovie(canvas,p,player.signal)
+  })
+  const stop=()=>{pair.replaceChildren();player?.abort();cadence.textContent="";canvas.hidden=true;saveCover.disabled=true;comparison.textContent='';};
   const project=p.app.state.project;
   const sourceBytes=project.passes.filter(v=>v.enabled).reduce((n,v)=>n+v.code.length+project.common.length,0);
   const used=new Set(project.passes.filter(v=>v.enabled).flatMap(v=>v.channels.map(c=>'assetId' in c?c.assetId:'')));
@@ -130,6 +137,10 @@ export function installCreationTools(p:CreationPorts){
     stop();
     const mib=2*Number(inputs[0]!.value)*Number(inputs[1]!.value)*(4+visual.filter(v=>v.id!=='image').length*8)/1048576;
     budget.textContent=visual.length+' Pass · '+L('双缓冲约 ','Render targets ≈ ')+mib.toFixed(1)+' MiB · '+L('源码循环处数 ','Loop sites ')+(code.match(/\b(for|while|loop)\b/g)?.length??0)+' · '+L('纹理调用处数 ','Texture call sites ')+(code.match(/\btexture\w*\s*\(/g)?.length??0);
+    if(mib>budgetTarget.field.valueAsNumber&&budgetTarget.field.valueAsNumber>0){
+      const scale=Math.sqrt(budgetTarget.field.valueAsNumber/mib)
+      budget.textContent+=' · 建议分辨率 '+Math.max(1,Math.floor(+inputs[0]!.value*scale))+'×'+Math.max(1,Math.floor(+inputs[1]!.value*scale))
+    }
     const bytes=sourceBytes+textures+(include.checked?(projectBytes??=new TextEncoder().encode(JSON.stringify(project)).length):0);
     stats.textContent=L('引用纹理约 ','Textures ≈ ')+(textures/1024).toFixed(1)+' KiB · '+L('文件预估 ','File ≈ ')+(bytes/1024).toFixed(1)+' KiB · '+L('预览后显示准确大小','Preview for exact file size');
   };
@@ -143,7 +154,11 @@ export function installCreationTools(p:CreationPorts){
   }
   settings.append(checkbox(include,L('附带完整工程（含未使用的素材及源码）','Include project, unused assets and sources')),stats);
   if(hya)settings.append(el('p',L('文件始终包含实时 WGSL。起点偏移仅作用于 iTime，反馈从空白开始。','Includes WGSL. Offset shifts iTime. Feedback starts empty.'),'muted'));
-  if(p.app.state.project.passes.some(v=>v.enabled&&v.sampling?.some(Boolean)))settings.append(el('p',L('HYA 播放器使用默认采样设置。','HYA uses the default sampler.'),'muted'));
+  if(p.app.state.project.passes.some(v=>v.enabled&&v.sampling?.some(Boolean)))settings.append(el('p',L('HYA 保留 2D 基础层的过滤和寻址。立方贴图使用默认采样，不包含 mip 链。','HYA preserves base-level 2D filtering and addressing. Cubemaps use default sampling. No mip chain.'),'muted'));
+  if(hya){
+    settings.append(compare.row,variants.row,budgetTarget.row)
+    if(project.passes.some(v=>v.enabled&&v.target))settings.append(el('p','HYA v1 所有 Buffer 使用素材尺寸和播放器默认精度，建议开启差异热图检查。'))
+  }
   settings.oninput=estimate;settings.onchange=estimate;
   view.root.addEventListener('close',stop,{once:true});if(hya)estimate();
   view.error.setAttribute('role', 'status');
@@ -207,15 +222,17 @@ export function installCreationTools(p:CreationPorts){
       });
       if(list.length>8||new Set(list.map(v=>v.width+'x'+v.height)).size!==list.length)throw Error(L('请填写 1–8 个不同的尺寸','Enter 1–8 distinct sizes'));
       const archive=new FrameArchive();let total=0;
-      for(const size of list){
+      const presets=variants.field.checked?manifest.presets:[]
+      for(const [i,variant] of [undefined,...presets].entries())for(const size of list){
         if(!matches())return;
-        const item=createHyaAsset(snapshot,manifest,size,include.checked);
+        const parameters=manifest.parameters.map(v=>({...v,value:variant?.values[v.slot]??v.value}))
+        const item=createHyaAsset({...snapshot,parameters},{...manifest,parameters},size,include.checked);
         total+=item.bytes.byteLength;
         if(total>128*1024*1024)throw Error(L('总大小超过 128 MiB，请减少尺寸数量','Batch exceeds 128 MiB. Use fewer sizes.'));
-        archive.add(size.width+'x'+size.height+'-'+item.filename,item.bytes);
+        archive.add((variant?'preset-'+i+'-':'')+size.width+'x'+size.height+'-'+item.filename,item.bytes);
         await new Promise(resolve=>setTimeout(resolve,0));
       }
-      if(matches()){p.download(archive.finish(),'ShaderLab-HYA.zip','application/zip');view.error.textContent=L('已导出 ','Exported ')+list.length+' HYA';}
+      if(matches()){p.download(archive.finish(),'ShaderLab-HYA.zip','application/zip');view.error.textContent=L('已导出 ','Exported ')+list.length*(1+presets.length)+' HYA';}
       return;
      }
      const asset = createHyaAsset(snapshot, manifest, options, include.checked);
@@ -224,9 +241,11 @@ export function installCreationTools(p:CreationPorts){
      if(play){const {previewHya}=await import('./hyaPreview.js');if(!matches())return;player=new AbortController();canvas.hidden=false;const signal=player.signal;
       comparison.textContent=options?.loop?L('首轮播放结束后计算首尾帧差异…','Checking loop at end of first playback…'):'';
       const runtime=p.runtime()!;
+      const compareFrame=compare.field.checked?await (await import('./delivery.js')).reference(snapshot,canvas,options!,startTime,signal,pair):undefined
+      if(signal.aborted)return
       await previewHya(canvas,runtime.engine.device,asset.bytes,signal,()=>runtime.input.motion(runtime.gyro),cover,
         value=>comparison.textContent=L('首尾帧平均 RGBA 差异 ','Mean RGBA loop difference ')+value.toFixed(2)+'% (64×64)'+(value>4?L(' · 尝试将时长设为周期的整数倍，或平滑混合首尾。',' · Match the motion period or blend the ends.'):''),
-        fps=>cadence.textContent=fps.toFixed(1)+' FPS · '+(1000/fps).toFixed(1)+' ms / frame'+(fps<30?L(' · 可尝试降低输出分辨率',' · Try reducing resolution'):''));
+        fps=>cadence.textContent=fps.toFixed(1)+' FPS · '+(1000/fps).toFixed(1)+' ms / frame'+(fps<30?L(' · 可尝试降低输出分辨率',' · Try reducing resolution'):''),compareFrame);
       if(!signal.aborted)saveCover.disabled=false;view.error.textContent='';return;}
      if (!matches()) throw Error(t('作品已修改，已取消导出'));
      p.download(asset.bytes, asset.filename, asset.mimeType);
@@ -240,7 +259,7 @@ export function installCreationTools(p:CreationPorts){
      view.error.textContent = t('导出完成，接入步骤见包内 README.md');
     }
    } catch (error) {
-    view.error.dataset.state = 'error';
+    stop();view.error.dataset.state = 'error';
     view.error.textContent = t(String(error instanceof Error ? error.message : error));
    } finally {
     offset.field.disabled=preview.disabled=include.disabled=lock.disabled=preset.disabled=select.disabled=false;
@@ -252,7 +271,11 @@ export function installCreationTools(p:CreationPorts){
   const field = el('label', t('目标引擎'));
   field.htmlFor = select.id;
   field.hidden = select.hidden = hya;
-  if(hya)view.body.append(description,settings,device,preview,canvas,cadence,button,comparison,saveCover,sizes.row,batch);
+  if(hya){
+    preview.id='hya-preview'
+    movie.classList.add('hya-video')
+    view.body.append(preview,button,comparison,saveCover,movie,canvas,pair,cadence,description,settings,device,sizes.row,batch)
+  }
   else view.body.append(field,select,description,button);
   update();
   syncPlayback();

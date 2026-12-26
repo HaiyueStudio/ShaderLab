@@ -1,3 +1,4 @@
+import { pendingRestores } from './restoreJournal.js';
 import { studioExtra } from './studioExtras.js';
 import type { GalleryStore } from './storage.js';
 import { button, dialog } from './recovery.js';
@@ -36,6 +37,42 @@ export async function storagePanel(store: GalleryStore, refresh: () => Promise<v
   );
   const controls = document.createElement('div');
   body.append(info, meter, totals, warnings, help, scope, controls, packs);
+  const restore = document.createElement('input');
+  restore.type = 'file';
+  restore.accept = '.zip';
+  restore.multiple = true;
+  restore.hidden = true;
+  body.append(restore);
+  restore.onchange = async () => {
+    const files = Array.from(restore.files ?? []);
+    restore.value = '';
+    if (busy || !files.length) return;
+    busy = true;
+    controls.inert = true;
+    error.textContent = '';
+    try {
+      const { restoreBackup } = await import('./backupRestore.js');
+      const skipped: string[] = [];
+      const count = await restoreBackup(store, files, {
+        progress: (message) => {
+          error.textContent = message;
+        },
+        warn: (msg) => skipped.push(msg),
+      });
+      if (count !== undefined) {
+        await refresh();
+        await draw();
+        error.textContent =
+          L('已恢复作品副本 ', 'Recovered copies ') + count + (skipped.length ? ' · ' + skipped.join(' · ') : '');
+      } else error.textContent = '';
+    } catch (e) {
+      error.textContent = String(e);
+      await refresh().catch(() => {});
+    } finally {
+      busy = false;
+      controls.inert = false;
+    }
+  };
   let busy = false;
   async function draw() {
     try {
@@ -73,6 +110,10 @@ export async function storagePanel(store: GalleryStore, refresh: () => Promise<v
     warnings.textContent = report.unreadable.length
       ? L('以下损坏记录不会被清理 ', 'Skipping damaged records ') + report.unreadable.join(', ')
       : '';
+    const resumes = await pendingRestores(store);
+    if (resumes.length)
+      warnings.textContent +=
+        L(' 有未完成的恢复，重新选择原分包可继续 · ', ' Select the original ZIPs to resume · ') + resumes.join(', ');
     if (pending.length)
       warnings.textContent +=
         ' ' +
@@ -104,8 +145,8 @@ export async function storagePanel(store: GalleryStore, refresh: () => Promise<v
             'Permanently delete trashed works including drafts, versions and assets?',
           )
         : L(
-            '清除未删除作品的全部历史版本和检查点？当前作品和恢复草稿将保留。',
-            'Delete all history and checkpoints for live projects? Saved works and recovery drafts will remain.',
+            '清除普通历史版本和检查点？置顶版本、作品和草稿将保留。',
+            'Clear unpinned history and checkpoints? Saved works and drafts will remain.',
           );
       if (!confirm(prompt + ' (' + (deleted ? trash.length : history) + ')')) return;
       const count = await store.archive.cleanup(deleted ? trash : live, kind);
@@ -115,6 +156,7 @@ export async function storagePanel(store: GalleryStore, refresh: () => Promise<v
     };
     controls.replaceChildren(
       action('storage-backup', L('批量备份', 'Back up all'), backup),
+      action('storage-restore', L('恢复备份 ZIP', 'Restore backup ZIP'), async () => restore.click()),
       action('storage-history', L('清理历史', 'Clear history'), () => clean('history'), !history),
       action('storage-trash', L('清空回收站', 'Empty trash'), () => clean('trash'), !trash.length),
     );
@@ -127,8 +169,10 @@ export async function storagePanel(store: GalleryStore, refresh: () => Promise<v
       count = 0,
       bytes = 0,
       files = 0;
-    const finish = () => {
+    const batch = crypto.randomUUID();
+    const finish = (last = false) => {
       if (!count) return;
+      zip.add('shaderlab-part.json', encoder.encode(JSON.stringify({ batch, index: parts.length, last })));
       parts.push(new Blob([zip.finish()], { type: 'application/zip' }));
       zip = new FrameArchive();
       count = bytes = 0;
@@ -144,10 +188,12 @@ export async function storagePanel(store: GalleryStore, refresh: () => Promise<v
     packs.textContent = L('正在整理备份…', 'Preparing backup…');
     try {
       const ids = new Set<string>();
-      const skipped = await store.archive.backup((group, p) => {
+      const skipped = await store.archive.backup((group, p, meta, draftPass) => {
         ids.add(p.id);
         const name = p.name.replace(/[^一-鿿\w -]/g, '_').slice(0, 55);
         add(group + '/' + ++files + '-' + name + '.hyshader', JSON.stringify(p));
+        if (draftPass) add('draft-meta/' + files + '.json', JSON.stringify({ pass: draftPass }));
+        if (meta) add('versions/' + files + '.json', JSON.stringify(meta));
       }, include.checked);
       // A read failure in an optional store must not discard the main project ZIP.
       const attachment = async <T>(key: string) => {
@@ -193,9 +239,13 @@ export async function storagePanel(store: GalleryStore, refresh: () => Promise<v
         skipped.push('tutorials');
       }
       add('learning.json', JSON.stringify(learning));
-      finish();
+      finish(true);
       if (!root.open) return;
-      packs.textContent = L('备份已生成，点击下载每个压缩包。', 'Backup ready. Download each ZIP.');
+      packs.textContent =
+        parts.length +
+        L(' 包，共 ', ' ZIPs, total ') +
+        size(parts.reduce((sum, part) => sum + part.size, 0)) +
+        (parts.length > 1 ? L('。请下载全部分包，恢复时一起选择。', '. Download and select all parts together.') : '');
       if (skipped.length) error.textContent = L('未能备份以下记录 ', 'Skipped records ') + skipped.join(', ');
       for (const [i, part] of parts.entries()) {
         const link = document.createElement('a');

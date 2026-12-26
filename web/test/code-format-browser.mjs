@@ -34,6 +34,35 @@ scenario:async({evaluate,click:rawClick,waitFor,cdp,nextPaint,getBrowserErrors})
  await cdp.call('Emulation.setDeviceMetricsOverride',{width:320,height:850,deviceScaleFactor:1,mobile:false});await nextPaint();await rightClick();assert.equal(await evaluate('document.querySelector("hy-context-menu[open]").shadowRoot.querySelector("button").textContent.trim()'),'Format code');const bounds=await evaluate('(()=>{const r=document.querySelector("hy-context-menu[open]").getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:innerWidth,height:innerHeight};})()');assert.ok(bounds.left>=0&&bounds.right<=bounds.width&&bounds.top>=0&&bounds.bottom<=bounds.height,JSON.stringify(bounds));const shot=await cdp.call('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});writeFileSync(resolve(out,'english-menu-320.png'),Buffer.from(shot.result.data,'base64'));await key('Escape','Escape');
  // The main editor uses the same command and marks its code as modified.
  await cdp.call('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});fixture.passes.find(p=>p.id==='image').code='fn mainImage(p:vec2f)->vec4f{return vec4f(0.24,0.83,0.69,1.0);}';await evaluate(`shaderEditor.open(${JSON.stringify(fixture)})`);await waitFor(()=>evaluate("shaderEditor.getApplicationState().compile.status==='ready'"),'main editor compiled');const source=await evaluate('shaderEditor.getProject().passes.find(p=>p.id==="image").code');await rightClick('#code-editor .cm-content');await click('document.querySelector("hy-context-menu[open]").shadowRoot.querySelector("button")');assert.equal(await evaluate('shaderEditor.getProject().passes.find(p=>p.id==="image").code'),formatShader(source));assert.equal(await evaluate('document.querySelector("#code-editor .cm-content").getAttribute("aria-label")'),'WGSL code editor');
+ // The first compilation must reject a wrong argument without touching the document.
+ const trial='fn mainImage(p:vec2f)->vec4f {\n  let n=normalize(p);\n  return vec4f(\nlength(n)\n);\n}';
+ await click('document.querySelector("#code-editor .cm-content")');
+ await key('a','KeyA',mod,['selectAll']);
+ await cdp.call('Input.insertText',{text:trial});await nextPaint();
+ await evaluate(`(()=>{
+   const line=[...document.querySelectorAll('#code-editor .cm-line')].find(x=>x.textContent==='length(n)');
+   const range=document.createRange();range.selectNodeContents(line);
+   const sel=getSelection();sel.removeAllRanges();sel.addRange(range);
+ })()`);
+ await nextPaint();await nextPaint();
+ await key('F10','F10',shift);
+ await click('document.querySelector("hy-context-menu[open]").shadowRoot.querySelectorAll("[role=menuitem]")[2]');
+ const drawer='document.querySelector("dialog.product-drawer[open]")';
+ const act=title=>evaluate(`[...${drawer}.querySelectorAll('button')].find(v=>v.textContent==='${title}').click()`);
+ await act('提取函数');
+ const signature=()=>evaluate(drawer+'.querySelector("pre").textContent');
+ assert.ok((await signature()).includes('fn factor(n: vec2f)'));
+ const setArg=async type=>{
+   await evaluate(`(()=>{const node=${drawer}.querySelectorAll('input')[2];node.value='${type}';node.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+   await act('提取函数');await act('应用预览');
+ };
+ await setArg('f32');
+ await waitFor(()=>evaluate(drawer+'.querySelector(".recovery-error").textContent.startsWith("Error")'),'type error');
+ assert.equal(await evaluate('shaderEditor.getProject().passes[4].code'),trial);
+ await setArg('vec2f');
+ await waitFor(()=>evaluate('!'+drawer),'valid extraction');
+ assert.ok(await evaluate('shaderEditor.getProject().passes[4].code.includes("fn factor(n: vec2f)")'));
+ console.log('Function extraction validated before apply');
  // Menus in the legacy GLSL dialog must stay in the dialog's top layer.
  await evaluate('document.getElementById("glsl-dialog").showModal()');await click('document.querySelector("#glsl-source .cm-content")');await key('a','KeyA',mod,['selectAll']);const glsl='void mainImage(out vec4 c,in vec2 p){c=vec4(1.0);}';await cdp.call('Input.insertText',{text:glsl});await rightClick('#glsl-source .cm-content');assert.equal(await evaluate('document.querySelector("hy-context-menu[open]").closest("dialog")?.id'),'glsl-dialog');await click('document.querySelector("hy-context-menu[open]").shadowRoot.querySelector("button")');assert.equal(await evaluate('Array.from(document.querySelectorAll("#glsl-source .cm-line")).map(l=>l.textContent).join("\\n")'),formatShader(glsl,'glsl'));await evaluate('document.getElementById("glsl-dialog").close()');
  await rightClick('#code-editor .cm-content');await click('document.getElementById("nav-gallery")');assert.equal(await evaluate('!!document.querySelector("hy-context-menu[open]")'),false);

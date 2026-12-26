@@ -21,4 +21,12 @@ export class FrameArchive{
   const end=new Uint8Array(22),v=new DataView(end.buffer);v.setUint32(0,0x06054b50,true);v.setUint16(8,this.files.length,true);v.setUint16(10,this.files.length,true);v.setUint32(12,centralSize,true);v.setUint32(16,offset,true);const out=new Uint8Array(offset+centralSize+22);let at=0;for(const p of [...parts,...central,end]){out.set(p,at);at+=p.length;}return out;
  }
 }
-function crc32(bytes:Uint8Array){let crc=0xffffffff;for(const byte of bytes){crc^=byte;for(let n=0;n<8;n++)crc=(crc>>>1)^((crc&1)?0xedb88320:0);}return(crc^0xffffffff)>>>0;}
+const crcTable = Uint32Array.from({length:256}, (_, value) => {
+  for(let n=0;n<8;n++) value=(value>>>1)^((value&1)?0xedb88320:0);
+  return value;
+});
+export function crc32(bytes:Uint8Array){
+  let crc=0xffffffff;
+  for(let i=0;i<bytes.length;i++) crc=(crc>>>8)^crcTable[(crc^bytes[i]!)&255]!;
+  return (crc^0xffffffff)>>>0;
+}

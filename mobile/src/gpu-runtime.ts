@@ -1,3 +1,5 @@
+import {targetSpec} from '../../shared/dist/domain/bufferSpec.js';
+import {animationSignature} from '../../shared/dist/domain/automation.js';
 import { NO_GYRO, usesGyro, writeGyro } from '../../shared/dist/domain/gyroscope.js';
 import { startGyroscope } from './gyroscope';
 import {decodeReadback} from '../../shared/dist/domain/inspection.js';
@@ -247,11 +249,12 @@ export class NativeShaderRuntime {
                 next.diagnostics.push(...binding.diagnostics);
                 if (binding.diagnostics.some(d => d.severity === 'error'))
                     continue;
-                if (pass.id !== 'image' && this.bufferFormat === 'rgba16float')
+                const targetFormat=targetSpec(pass,1,1,this.bufferFormat).format;
+                if (targetFormat==='rgba16float' && pass.target?.format!=='rgba16float')
                     next.diagnostics.push({ pass: pass.id, severity: 'warning', line: 1, column: 1, message: '设备未启用 32 位浮点过滤，反馈使用 16 位格式。依赖高精度历史数据的效果可能不同。' });
                 // Resolution changes need new targets, not another shader module
                 // or pipeline. Keep only the latest successful variant per pass.
-                const dimensionsKey = binding.dimensions.join(','), cached = this.pipelineCache.get(pass.id);
+                const dimensionsKey = JSON.stringify([binding.dimensions,targetFormat,animationSignature(snapshot.parameters)]), cached = this.pipelineCache.get(pass.id);
                 if (cached && cached.code === pass.code && cached.common === snapshot.common && cached.dimensions === dimensionsKey) {
                     next.diagnostics.push(...cached.diagnostics.map(d => ({ ...d })));
                     const uniform = this.device.createBuffer({ size: FRAME_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
@@ -272,7 +275,7 @@ export class NativeShaderRuntime {
                 if (error || info.messages.some(m => m.type === 'error'))
                     continue;
                 try {
-                    const pipeline = await this.device.createRenderPipelineAsync({ layout: this.device.createPipelineLayout({ bindGroupLayouts: [this.frameLayout, this.emptyLayout, layout] }), vertex: { module, entryPoint: 'hy_vertex' }, fragment: { module, entryPoint: 'hy_fragment', targets: [{ format: pass.id === 'image' ? 'rgba8unorm' : this.bufferFormat }] }, primitive: { topology: 'triangle-list' } });
+                    const pipeline = await this.device.createRenderPipelineAsync({ layout: this.device.createPipelineLayout({ bindGroupLayouts: [this.frameLayout, this.emptyLayout, layout] }), vertex: { module, entryPoint: 'hy_vertex' }, fragment: { module, entryPoint: 'hy_fragment', targets: [{ format: targetFormat }] }, primitive: { topology: 'triangle-list' } });
                     live();
                     const uniform = this.device.createBuffer({ size: FRAME_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
                     next.passes.push({ pass, pipeline, layout, dimensions: binding.dimensions, uniform, group: this.device.createBindGroup({ layout: this.frameLayout, entries: [{ binding: 0, resource: { buffer: uniform } }] }) });
@@ -395,8 +398,9 @@ export class NativeShaderRuntime {
         return; const size = this.exportSize ?? this.embedded?.size() ?? {width:this.engine.width,height:this.engine.height}; const scale = this.exportSize ? 1 : this.active.project.preview.scale; const factor = Math.min(scale, 1280 / Math.max(size.width, size.height), Math.sqrt(786432 / (size.width * size.height))); const width = Math.max(1, Math.floor(size.width * factor)), height = Math.max(1, Math.floor(size.height * factor)); if (width === this.width && height === this.height && this.targets.size)
         return; this.clearTargets(); this.width = width; this.height = height;
         for (const {pass} of this.active.passes) {
-            const format = pass.id === 'image' ? (this.embedded ? 'rgba8unorm' : 'rgba8unorm-srgb') : this.bufferFormat;
-            this.targets.set(pass.id, [this.texture(width, height, format), this.texture(width, height, format)]);
+            const spec=targetSpec(pass,width,height,this.bufferFormat);
+            const format=pass.id==='image'&&!this.embedded?'rgba8unorm-srgb':spec.format;
+            this.targets.set(pass.id, [this.texture(spec.width,spec.height,format),this.texture(spec.width,spec.height,format)]);
         }
         this.frame = 0; this.time = 0; this.dirty = true;
     }
@@ -425,8 +429,9 @@ export class NativeShaderRuntime {
             for (const compiled of this.active.passes) {
                 const inputs = this.inputs(this.active, compiled.pass, next, compiled.dimensions), data = this.uniformData;
                 data.fill(0);
-                data.set([this.width, this.height, 1, this.time, dt, this.frame, dt > 0 ? 1 / dt : 0, 44100]);
-                data.set(this.mouse, 8);
+                const out=this.targets.get(compiled.pass.id)![next]!;
+                data.set([out.width,out.height, 1, this.time, dt, this.frame, dt > 0 ? 1 / dt : 0, 44100]);
+                for(let j=0;j<4;j++)data[8+j]=this.mouse[j]!*(j%2?out.height/this.height:out.width/this.width);
                 data.set(this.parametersData,36);
                 const date = new Date();
                 data.set([date.getFullYear(), date.getMonth() + 1, date.getDate(), date.getHours() * 3600 + date.getMinutes() * 60 + date.getSeconds() + date.getMilliseconds() / 1000], 12);
@@ -527,7 +532,7 @@ export class NativeShaderRuntime {
     renderStill() { this.setPlaying(false);this.offscreenRendering=true;try{this.reset();this.render(0);}finally{this.offscreenRendering=false;} }
     async readImage(id:PassId='image') {
         const output=this.targets.get(id)?.[this.current];if(!output)throw Error('尚无渲染结果');
-        const format=id==='image'?'rgba8unorm':this.bufferFormat,bytes=format==='rgba32float'?16:format==='rgba16float'?8:4,stride=Math.ceil(output.width*bytes/256)*256;
+        const format=id==='image'?'rgba8unorm':output.texture.format as 'rgba8unorm'|'rgba16float'|'rgba32float',bytes=format==='rgba32float'?16:format==='rgba16float'?8:4,stride=Math.ceil(output.width*bytes/256)*256;
         const buffer=this.device.createBuffer({size:stride*output.height,usage:GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ});
         this.pendingGpuWork++;this.requestFrame();
         try{const encoder=this.device.createCommandEncoder();encoder.copyTextureToBuffer({texture:output.texture},{buffer,bytesPerRow:stride},[output.width,output.height]);this.device.queue.submit([encoder.finish()]);await buffer.mapAsync(GPUMapMode.READ);const result=decodeReadback(new Uint8Array(buffer.getMappedRange()),stride,output.width,output.height,format);buffer.unmap();return result;}finally{buffer.destroy();this.pendingGpuWork--;this.requestFrame();}

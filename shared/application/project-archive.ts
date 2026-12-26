@@ -7,7 +7,7 @@ import type {ArchiveBackend,ArchiveTransaction} from '../ports/archive.js';
 
 export type VersionReason='saved'|'before-conversion'|'before-restore'|'draft-checkpoint';
 interface Snapshot {project:Omit<ShaderProject,'assets'>;assets:string[]}
-export interface VersionEntry {id:string;createdAt:string;reason:VersionReason;pass:CodeId;name:string}
+export interface VersionEntry {label?:string;tags?:string[];pinned?:boolean;id:string;createdAt:string;reason:VersionReason;pass:CodeId;name:string}
 interface Version extends VersionEntry {snapshot:Snapshot}
 interface RecordEntry {format:1;id:string;name:string;modifiedAt:string;thumbnail:string;saved?:Snapshot;saveToken?:string;draft?:{base?:string|null;snapshot:Snapshot;pass:CodeId;at:string;owner?:string};versions:Version[];deletedAt?:string;assetRefs:Record<string,string>;blobs:string[]}
 export type SaveBase = string | null;
@@ -77,7 +77,8 @@ export class ProjectArchive {
       if(r.deletedAt)throw Error('作品已移到回收站，请先恢复后再编辑。');
       if(expected!==undefined && token(r)!==expected) throw new SaveConflict();
       const s=await this.snapshot(tx,r,value);await change(tx,r,s);r.name=value.name;r.modifiedAt=this.environment.clock.nowISO();
-      r.versions=r.versions.slice(-this.versionLimit);
+      let discard=r.versions.filter(v=>!v.pinned).length-this.versionLimit
+      r.versions=r.versions.filter(v=>v.pinned||discard--<=0);
       await this.writeAndPrune(tx,r);
     });
   }
@@ -122,7 +123,25 @@ export class ProjectArchive {
     const last=r.versions.at(-1);if(last&&last.reason===reason&&same(last.snapshot,snapshot))return;
     r.versions.push({id:this.environment.ids.next(),createdAt:this.environment.clock.nowISO(),reason,pass,name:snapshot.project.name,snapshot});
   }
-  async checkpoint(project:ShaderProject,reason:VersionReason,pass:CodeId='image'){await this.edit(project,async(_tx,r,s)=>{this.version(r,s,reason,pass);});}
+  private describe(v:Version,meta:Partial<VersionEntry>){
+    v.label=String(meta.label??'').slice(0,80);v.pinned=meta.pinned===true
+    v.tags=Array.isArray(meta.tags)?meta.tags.slice(0,12).map(x=>String(x).slice(0,32)):[]
+  }
+  async labelVersion(id:string,version:string,meta:Partial<VersionEntry>){
+    await this.backend.run(async tx=>{
+      const r=this.record(await tx.get(key(id))),v=r?.versions.find(v=>v.id===version)
+      if(!r||r.deletedAt||!v)throw Error('版本已不存在')
+      this.describe(v,meta);await this.writeAndPrune(tx,r)
+    })
+  }
+  async checkpoint(project:ShaderProject,reason:VersionReason,pass:CodeId='image',meta?:Partial<VersionEntry>){await this.edit(project,async(_tx,r,s)=>{
+    this.version(r,s,reason,pass)
+    if(meta){
+      const v=r.versions.at(-1)!
+      this.describe(v,meta)
+      if(typeof meta.createdAt==='string'&&Number.isFinite(Date.parse(meta.createdAt)))v.createdAt=meta.createdAt
+    }
+  });}
   async draft(project:ShaderProject,pass:CodeId='image',owner?:string,base?:SaveBase){await this.edit(project,async(_tx,r,s)=>{
     if(r.draft&&Date.parse(r.draft.snapshot.project.updatedAt)>Date.parse(s.project.updatedAt)){if(!same(r.draft.snapshot,s))this.version(r,s,'draft-checkpoint',pass);return;}
     if(r.saved&&same(r.saved,s)){if(!owner||!r.draft?.owner||r.draft.owner===owner)delete r.draft;return;}
@@ -258,7 +277,7 @@ export class ProjectArchive {
   async maintenance() {
     return this.scan(r=>({
       id:r.id, name:r.name, saved:!!r.saved, draft:!!r.draft, deletedAt:r.deletedAt,
-      history:r.versions.map(entry=>entry.id)
+      history:r.versions.filter(v=>!v.pinned).map(entry=>entry.id)
     }));
   }
   async cleanup(selection: readonly {id:string;deletedAt?:string|undefined;history:readonly string[]}[],kind:'trash'|'history') {
@@ -276,7 +295,7 @@ export class ProjectArchive {
           removed++;
         }else if(!r.deletedAt && !item.deletedAt){
           const ids=new Set(item.history);
-          const kept=r.versions.filter(entry=>!ids.has(entry.id));
+          const kept=r.versions.filter(entry=>entry.pinned||!ids.has(entry.id));
           if(kept.length===r.versions.length)continue;
           removed+=r.versions.length-kept.length;
           r.versions=kept;
@@ -286,7 +305,7 @@ export class ProjectArchive {
       return removed;
     });
   }
-  async backup(emit:(group:string,project:ShaderProject)=>void,includeHistory=false) {
+  async backup(emit:(group:string,project:ShaderProject,metadata?:VersionEntry,draftPass?:CodeId)=>void,includeHistory=false) {
     const read=this.backend.read?.bind(this.backend)??this.backend.run.bind(this.backend);
     return read(async tx=>{
       const skipped:string[]=[];
@@ -297,7 +316,7 @@ export class ProjectArchive {
         try { r=this.record(raw); } catch { skipped.push(name); continue; }
         if(!r)continue;
         const prefix=r.deletedAt?'trash/':'';
-        const add=async(group:string,s?:Snapshot)=>{
+        const add=async(group:string,s?:Snapshot,meta?:VersionEntry)=>{
           if(!s)return;
           if(!Array.isArray(s.assets)||s.assets.some(key=>typeof key!=='string')||s.project?.id!==r.id){
             skipped.push(prefix+group+'/'+r.id);return;
@@ -305,13 +324,13 @@ export class ProjectArchive {
           let project:ShaderProject;
           try{project=await this.materialize(tx,s);}
           catch(error){if(error instanceof Error && error.name!=='Error')throw error; skipped.push(prefix+group+'/'+r.id);return;}
-          emit(prefix+group,project);
+          emit(prefix+group,project,meta,group==='drafts'?r.draft?.pass:undefined);
         };
         await add('projects',r.saved);
         await add('drafts',r.draft?.snapshot);
         if(includeHistory)for(const v of r.versions){
           if(!v?.snapshot){skipped.push(prefix+'history/'+r.id);continue;}
-          await add('history',v.snapshot);
+          const {snapshot,...meta}=v;await add('history',snapshot,meta);
         }
       }
       return skipped;

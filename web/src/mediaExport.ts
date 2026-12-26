@@ -1,3 +1,4 @@
+import { audioEdit } from './audioEdit.js';
 import { action, input, select, productDialog, productElement, type ProductPorts } from './toolDialog.js';
 import { localizeText as L, t } from '../../shared/dist/views/i18n.js';
 import { encodeShare, FrameArchive, type ExportShape } from '../../shared/dist/domain/sharing.js';
@@ -42,7 +43,7 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
   );
   const shape = select<ExportShape>(L('画幅', 'Aspect'), ['landscape', 'portrait', 'square'], 'landscape'),
     seconds = input(L('时长（秒）', 'Seconds'), '3', 'number'),
-    fps = select(L('帧率', 'FPS'), ['15', '24', '30', '60'], '30'),
+    fps = select(L('帧率', 'FPS'), ['15', '24', '25', '30', '60', '120'], '30'),
     progress = productElement('p', '', 'muted');
   seconds.field.min = '0.001';
   seconds.field.step = 'any';
@@ -95,6 +96,7 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
   // if an IPC client switches the active project while a GPU readback is pending.
   const { session, revision } = p.app.state;
   const { snapshot: source } = p.app.renderingSnapshot();
+  const initialScene = p.runtime()?.sceneSnapshot();
   const track = p.runtime()?.input.track.slice() ?? [];
   const bufferFormat = p.runtime()?.status().bufferFormat ?? 'rgba32float';
   const recorded = input(L('使用录制的交互输入', 'Use input recording'), '', 'checkbox');
@@ -108,6 +110,10 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
   const preset = select(L('参数预设', 'Parameters'), ['Current', ...presets.map((x) => x.name)], 'Current');
   if (presets.length) view.body.append(preset.row);
   if (target !== 'png') view.body.append(sound.row, file.row);
+  const scene = select('输出内容', ['Image', '3D'], 'Image'),
+    audioTools = audioEdit(file.field);
+  view.body.append(scene.row);
+  if (target !== 'png') view.body.append(audioTools.root);
   const controls = [
     shape.field,
     seconds.field,
@@ -118,6 +124,8 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
     sound.field,
     w.field,
     h.field,
+    scene.field,
+    ...audioTools.controls,
   ];
   const jobs: { values: string[]; replay: boolean; file?: File | undefined; kind: 'png' | 'frames' | 'video' }[] = [];
   let running = false,
@@ -184,7 +192,8 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
         if (value !== undefined) param.value = structuredClone(value);
       }
     const audio = kind === 'video' ? sound.field.value : 'None',
-      variant = JSON.stringify([audio, preset.field.selectedIndex]);
+      isScene = scene.field.value === '3D',
+      variant = JSON.stringify([isScene, audio, preset.field.selectedIndex]);
     const sourceFile = running ? jobFile : file.field.files?.[0];
     if (audio === 'Sound' && !snapshot.sound.enabled) throw Error(L('请先启用 Sound', 'Enable Sound first'));
     if (audio === 'File' && !sourceFile) throw Error(L('请选择音频文件', 'Choose an audio file'));
@@ -239,8 +248,10 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
     cached = undefined;
     const canvas = previous?.canvas ?? productElement('canvas', '', 'export-surface'),
       output = productElement('canvas');
-    // The GPU renders into explicit offscreen targets. Keep the unused surface small.
-    canvas.style.width = canvas.style.height = '1px';
+    // Only scene output needs a full-size presentation surface.
+    canvas.style.width = (isScene ? spec.width : 1) + 'px';
+    canvas.style.height = (isScene ? spec.height : 1) + 'px';
+    let theta = 0;
     output.width = spec.width;
     output.height = spec.height;
     document.body.append(canvas);
@@ -263,12 +274,16 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
       runtime.input.track = recorded.field.checked ? track : [];
       runtime.input.replay = runtime.input.track.length > 0;
       snapshot.preview.scale = 1;
-      snapshot.preview.mode = 'canvas';
+      snapshot.preview.mode = isScene ? 'scene' : 'canvas';
       snapshot.sound.enabled = audio === 'Sound';
       if (cancelled) return;
       const first = await checkedFrame(runtime, async () => {
         if (!previous || previous.variant !== variant || previous.revision !== revision || previous.session !== session)
           runtime.commit(await runtime.prepare(snapshot));
+        if (isScene) {
+          if (!initialScene) throw Error('请先运行作品');
+          theta = runtime.copyScene(initialScene);
+        }
         const complete = await runtime.seek(
           timing.start,
           rate,
@@ -278,6 +293,10 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
           },
         );
         if (!complete) throw Error(L('已取消导出', 'Export cancelled'));
+        if (isScene) {
+          runtime.drawScene(output, theta);
+          return;
+        }
         return runtime.readImage();
       });
       if (cancelled) return;
@@ -300,8 +319,11 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
             if (sourceFile!.size > 64 * 1024 ** 2) throw Error('Audio ≤ 64 MiB');
             source.buffer = await ctx.decodeAudioData(await sourceFile!.arrayBuffer());
           }
-          source.connect(ctx.destination);
-          source.start(0);
+          if (audio === 'File') audioTools.start(ctx, source, duration);
+          else {
+            source.connect(ctx.destination);
+            source.start(0);
+          }
           buffer = await ctx.startRendering();
         }
         if (cancelled) return;
@@ -321,17 +343,18 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
             L('当前浏览器不支持视频编码，请导出序列帧。', 'Video encoding is unavailable. Export frames instead.'),
           );
 
-        output
-          .getContext('2d')!
-          .putImageData(
-            new ImageData(
-              new Uint8ClampedArray(first.pixels.buffer, first.pixels.byteOffset, first.pixels.byteLength),
-              first.width,
-              first.height,
-            ),
-            0,
-            0,
-          );
+        if (first)
+          output
+            .getContext('2d')!
+            .putImageData(
+              new ImageData(
+                new Uint8ClampedArray(first.pixels.buffer, first.pixels.byteOffset, first.pixels.byteLength),
+                first.width,
+                first.height,
+              ),
+              0,
+              0,
+            );
         stream = output.captureStream(spec.fps);
         recorder = new MediaRecorder(stream, { mimeType: mime });
         recorder.ondataavailable = (e) => {
@@ -352,21 +375,26 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
             ? first
             : await checkedFrame(runtime, async () => {
                 await runtime.renderMediaFrame(timing.startFrame + i, spec.fps, () => cancelled);
+                if (isScene) {
+                  runtime.drawScene(output, theta);
+                  return;
+                }
                 return runtime.readImage();
               });
         if (cancelled) return;
         runtime.assertReady();
-        output
-          .getContext('2d')!
-          .putImageData(
-            new ImageData(
-              new Uint8ClampedArray(pixels.pixels.buffer, pixels.pixels.byteOffset, pixels.pixels.byteLength),
-              pixels.width,
-              pixels.height,
-            ),
-            0,
-            0,
-          );
+        if (pixels)
+          output
+            .getContext('2d')!
+            .putImageData(
+              new ImageData(
+                new Uint8ClampedArray(pixels.pixels.buffer, pixels.pixels.byteOffset, pixels.pixels.byteLength),
+                pixels.width,
+                pixels.height,
+              ),
+              0,
+              0,
+            );
         if (kind !== 'video') {
           const blob = await new Promise<Blob>((resolve, reject) =>
             output.toBlob((b) => (b ? resolve(b) : reject(Error('PNG encoding failed'))), 'image/png'),
@@ -408,7 +436,7 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
         archive.add(
           'manifest.json',
           new TextEncoder().encode(
-            JSON.stringify({ ...spec, ...timing, origin: 'top-left', source: 'Image', audio: false }),
+            JSON.stringify({ ...spec, ...timing, origin: 'top-left', source: isScene ? '3D' : 'Image', audio: false }),
           ),
         );
         download(archive.finish(), safe + '-frames.zip', 'application/zip');

@@ -1,5 +1,6 @@
-import {curveBoard} from './curveBoard.js';
-import {trackEditor} from './tracks.js';
+import { dock } from './controlWidgets.js';
+import { curveBoard } from './curveBoard.js';
+import { trackEditor } from './tracks.js';
 import { action, input, select, productDialog, productElement as el, type ProductPorts } from './toolDialog.js';
 import { localizeText as L } from '../../shared/dist/views/i18n.js';
 import { renderingParameters } from '../../shared/dist/domain/automation.js';
@@ -15,7 +16,10 @@ export function parameterControls(host: HTMLElement, ports: ProductPorts, apply:
           .padStart(6, '0')
       : p.kind === 'bool'
         ? Math.random() > 0.5
-        : Math.min(p.max!, p.min! + Math.floor(Math.random() * (1 + Math.floor((p.max! - p.min!) / p.step!))) * p.step!);
+        : Math.min(
+            p.max!,
+            p.min! + Math.floor(Math.random() * (1 + Math.floor((p.max! - p.min!) / p.step!))) * p.step!,
+          );
   const row = el('div', '', 'product-row');
   row.append(
     action(L('读取注释', 'Read annotations'), () => {
@@ -94,11 +98,24 @@ export function timeline(p: ProductPorts) {
   const owner = p.app.state.session,
     view = productDialog(L('时间轴与关键帧', 'Timeline & keys'));
   view.root.id = 'timeline-dialog';
+  dock(view.root, p);
   const speed = select(L('速度', 'Speed'), ['0.25', '0.5', '1', '2'], String(r.speed)),
     loop = input(L('区间循环', 'Loop'), '', 'checkbox');
   const start = input(L('起点', 'In'), String(r.loop?.start ?? 0), 'number'),
     end = input(L('终点', 'Out'), String(r.loop?.end ?? timelineEnd(r.status().time)), 'number');
   loop.field.checked = !!r.loop;
+  const storage = 'shaderlab:timeline:' + p.app.state.project.id;
+  const fps = select('FPS', ['24', '25', '30', '60', '120'], '60');
+  try {
+    const pref = JSON.parse(localStorage.getItem(storage) ?? 'null');
+    if (pref && pref.a >= 0 && pref.a < pref.b && pref.b <= 3600 && [24, 25, 30, 60, 120].includes(pref.fps)) {
+      start.field.value = String(pref.a);
+      end.field.value = String(pref.b);
+      fps.field.value = String(pref.fps);
+      loop.field.checked = !!pref.loop;
+    }
+  } catch {}
+  const rate = () => +fps.field.value;
   const time = input(L('秒', 'Seconds'), '0', 'number'),
     frame = input(L('帧', 'Frame'), '0', 'number'),
     slider = input(L('时间轴', 'Timeline'), '0', 'range');
@@ -107,7 +124,7 @@ export function timeline(p: ProductPorts) {
     if (!valid()) return;
     if (t < 0 || t > 3600 || !Number.isFinite(t)) throw Error('0–3600 s');
     p.app.dispatch({ type: 'preview.play', value: false });
-    await r.seek(t, 60, () => !valid());
+    await r.seek(t, rate(), () => !valid());
     sync();
   };
   const bind = (field: HTMLInputElement, fn: () => unknown) =>
@@ -122,7 +139,7 @@ export function timeline(p: ProductPorts) {
     board.paint(t);
     for (const [field, n] of [
       [time.field, t.toFixed(3)],
-      [frame.field, String(Math.round(t * 60))],
+      [frame.field, String(Math.round(t * rate()))],
       [slider.field, String(t)],
     ] as const)
       if (document.activeElement !== field) field.value = n;
@@ -131,19 +148,26 @@ export function timeline(p: ProductPorts) {
     const a = +start.field.value,
       b = +end.field.value;
     if (!(a >= 0 && a < b && b <= 3600)) throw Error('0 ≤ In < Out ≤ 3600');
+    try {
+      localStorage.setItem(storage, JSON.stringify({ a, b, fps: rate(), loop: loop.field.checked }));
+    } catch {}
+    r.timelineFps = rate();
+    time.field.step = slider.field.step = String(1 / rate());
     slider.field.min = String(a);
     slider.field.max = String(b);
     r.loop = loop.field.checked ? { start: a, end: b } : undefined;
   };
   range();
-  slider.field.step = String(1 / 60);
-  time.field.step = '0.016666667';
+  fps.field.onchange = () => {
+    range();
+    sync();
+  };
   for (const field of [loop.field, start.field, end.field]) bind(field, range);
   speed.field.onchange = () => {
     r.speed = +speed.field.value;
   };
   bind(time.field, () => jump(+time.field.value));
-  bind(frame.field, () => jump(+frame.field.value / 60));
+  bind(frame.field, () => jump(+frame.field.value / rate()));
   bind(slider.field, () => {
     clearTimeout(scrub);
     return jump(+slider.field.value);
@@ -153,12 +177,15 @@ export function timeline(p: ProductPorts) {
     clearTimeout(scrub);
     scrub = setTimeout(() => void jump(+slider.field.value).catch((e) => (view.error.textContent = String(e))), 90);
     time.field.value = Number(slider.field.value).toFixed(3);
-    frame.field.value = String(Math.round(+slider.field.value * 60));
+    frame.field.value = String(Math.round(+slider.field.value * rate()));
   };
   const controls = el('div', '', 'product-row');
   controls.append(
-    action(L('播放 / 暂停', 'Play / Pause'), () => p.app.dispatch({ type: 'preview.play', value: !r.status().playing })),
+    action(L('播放 / 暂停', 'Play / Pause'), () =>
+      p.app.dispatch({ type: 'preview.play', value: !r.status().playing }),
+    ),
     speed.row,
+    fps.row,
   );
   view.body.append(
     controls,
@@ -171,18 +198,66 @@ export function timeline(p: ProductPorts) {
     el(
       'p',
       L(
-        '按 60 FPS 定位，变速时静音，反馈从最近的有效快照或第 0 帧重放。关键帧覆盖对应槽位的静态值。',
-        'Seek at 60 FPS. Speed changes mute audio. Feedback uses a valid checkpoint or frame 0. Keys override the slot value.',
+        '按所选 FPS 定位，变速时静音，反馈从最近的有效快照或第 0 帧重放。关键帧覆盖对应槽位的静态值。',
+        'Seek at selected FPS. Speed changes mute audio. Feedback uses a valid checkpoint or frame 0. Keys override the slot value.',
       ),
       'muted',
     ),
   );
-  const board=curveBoard(view.body,()=>p.app.state.project.parameters??[],end.field,jump,async next=>{
-    if(!valid())return;
-    const t=r.status().time;
-    p.app.change(project=>{project.parameters=next;});p.changed();draw();await p.compile();await jump(t);
-  });
-  const addTrack=trackEditor();
+  const board = curveBoard(
+    view.body,
+    () => p.app.state.project.parameters ?? [],
+    end.field,
+    jump,
+    async (next) => {
+      if (!valid()) return;
+      const t = r.status().time;
+      p.app.change((project) => {
+        project.parameters = next;
+      });
+      p.changed();
+      draw();
+      await p.compile();
+      await jump(t);
+    },
+    rate,
+    storage + ':markers',
+  );
+  const addTrack = trackEditor(rate);
+  const clip = input('动画片段名', 'Motion'),
+    clipKey = 'shaderlab:clips:v1';
+  const clips = () => JSON.parse(localStorage.getItem(clipKey) ?? '{}') as Record<string, ShaderParameter[]>;
+  const choices = select('本机片段', Object.keys(clips()), '');
+  view.body.append(
+    clip.row,
+    action('保存动画片段', () => {
+      const name = clip.field.value.trim().slice(0, 40);
+      if (!name) throw Error('请命名');
+      const saved = clips();
+      if (Object.hasOwn(saved, name) && !confirm('覆盖同名片段？')) return;
+      localStorage.setItem(clipKey, JSON.stringify({ ...saved, [name]: p.app.state.project.parameters ?? [] }));
+      if (!Object.hasOwn(saved, name)) choices.field.add(new Option(name, name));
+      choices.field.value = name;
+    }),
+    choices.row,
+    action('应用到同槽位同类型轨道', async () => {
+      const saved = clips()[choices.field.value];
+      if (!Array.isArray(saved)) return;
+      p.app.change((project) => {
+        for (const param of project.parameters ?? []) {
+          const src = saved.find((s) => s.kind === param.kind && s.slot === param.slot);
+          if (src?.keys?.length) {
+            param.keys = src.keys;
+            if (src.repeat) param.repeat = src.repeat;
+            else delete param.repeat;
+          }
+        }
+      });
+      p.changed();
+      draw();
+      await p.compile();
+    }),
+  );
   const keys = el('div');
   view.body.append(keys);
   const draw = () => {
@@ -219,15 +294,64 @@ export function timeline(p: ProductPorts) {
                   ? +field.field.value
                   : field.field.value;
           return write(
-            [...(param.keys ?? []).filter((k) => Math.abs(k.time - t) >= 0.001), {...param.keys?.find(k=>Math.abs(k.time-t)<.001), time: t, value }].sort(
-              (a, b) => a.time - b.time,
-            ),
+            [
+              ...(param.keys ?? []).filter((k) => Math.abs(k.time - t) >= 0.001),
+              { ...param.keys?.find((k) => Math.abs(k.time - t) < 0.001), time: t, value },
+            ].sort((a, b) => a.time - b.time),
           );
         }),
       );
-      const addKey=card.querySelector('button')!;
-      field.field.onchange=()=>{if(board.auto.checked)addKey.click();};
-      addTrack(card,param,time.field,end.field,write,jump);
+      const addKey = card.querySelector('button')!;
+      field.field.onchange = () => {
+        if (board.auto.checked) addKey.click();
+      };
+      addTrack(card, param, time.field, end.field, write, jump);
+      const cycle = select('循环', ['once', 'cycle', 'mirror'], param.repeat ?? 'once');
+      const drivers = params.filter((v) => v.kind === 'float' && v.slot !== param.slot && !v.driver);
+      const driver = select(
+        '驱动源',
+        ['—', ...drivers.map((v) => v.name)],
+        drivers.find((v) => v.slot === param.driver?.slot)?.name ?? '—',
+      );
+      const gain = input('×', String(param.driver?.gain ?? 1), 'number'),
+        bias = input('+', String(param.driver?.bias ?? 0), 'number');
+      const more = el('details');
+      more.append(el('summary', '循环、反转和驱动'), cycle.row);
+      if (param.kind === 'float') more.append(driver.row, gain.row, bias.row);
+      more.append(
+        action('应用循环与驱动', async () => {
+          p.app.change((project) => {
+            const dest = project.parameters!.find((x) => x.slot === param.slot)!;
+            if (cycle.field.value === 'once') delete dest.repeat;
+            else dest.repeat = cycle.field.value as 'mirror' | 'cycle';
+            const from = drivers[driver.field.selectedIndex - 1];
+            if (from) dest.driver = { slot: from.slot, gain: +gain.field.value, bias: +bias.field.value };
+            else delete dest.driver;
+          });
+          p.changed();
+          draw();
+          await p.compile();
+        }),
+        action('反转轨道', () => {
+          const list = param.keys ?? [];
+          return write(
+            list
+              .map(({ time, value }, i) => {
+                const prev = list[i - 1],
+                  c = prev?.curve,
+                  ease = prev?.ease;
+                return {
+                  time: list[0]!.time + list.at(-1)!.time - time,
+                  value,
+                  ...(ease && { ease: ease === 'in' ? ('out' as const) : ease === 'out' ? ('in' as const) : ease }),
+                  ...(c && { curve: [1 - c[2], 1 - c[3], 1 - c[0], 1 - c[1]] as typeof c }),
+                };
+              })
+              .reverse(),
+          );
+        }),
+      );
+      card.append(more);
       for (const k of param.keys ?? []) {
         const row = el('div', '', 'product-row');
         row.append(

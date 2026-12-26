@@ -22,7 +22,7 @@
     "test:workbench": "node test/workbench-browser.mjs && node test/hya-export-browser.mjs",
     "test:continuity": "node test/continuity-browser.mjs",
     "test:tutorial": "node test/tutorial-interactive-browser.mjs && node test/tutorial-plots-browser.mjs",
-    "test:studio": "node test/studio-browser.mjs && node test/advanced-browser.mjs",
+    "test:studio": "node test/studio-browser.mjs && node test/advanced-browser.mjs && node test/production-flow-browser.mjs",
     "test:render-performance": "npm run build:types && node test/render-performance.mjs",
     "test:scene": "node --test test/scene-resize.test.mjs && node test/scene-pointer-browser.mjs",
     "test:electron": "npm run build:app && node test/electron-smoke.mjs",

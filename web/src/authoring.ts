@@ -2,7 +2,19 @@ import { mask, symbols, matches, suggestions } from './assist.js';
 import { sourceOf } from './sourceLanguage.js';
 import type { ShaderProject, ShaderLanguage, CodeId } from './model.js';
 
-type Scope = { from: number; to: number; parent?: Scope; fields?: string };
+const concrete =
+  /^(?:[fiu]32|f16|bool|[biud]?vec[234][fiuh]?|mat[234](?:x[234][fh]?)?|(?:float|double|half|uint|int|bool)(?:[234](?:x[234])?)?)$/;
+function declaredType(suffix: string, detail: string) {
+  const explicit = suffix.match(/^\s*:\s*(\w+(?:\s*<[\w ,]+(?:<[\w ,]+>)?[\w ,]*>)?)/)?.[1];
+  if (explicit) return explicit;
+  const prefix = detail.match(/^(?:const\s+)?(\w+)\s+/)?.[1];
+  if (prefix && concrete.test(prefix)) return prefix;
+  // Only constructors are type names. A function call can return anything.
+  const ctor = suffix.match(/^\s*=\s*(\w+)(\s*<\s*\w+\s*>)?\s*\(/);
+  return ctor && concrete.test(ctor[1]!) ? ctor[1]! + (ctor[2] ?? '') : '';
+}
+
+export type Scope = { from: number; to: number; parent?: Scope; fields?: string };
 export function analyze(doc: string) {
   const text = mask(doc),
     root: Scope = { from: 0, to: text.length + 1 },
@@ -57,8 +69,7 @@ export function analyze(doc: string) {
       const body = fn && d.at > fn.from ? fn.body : undefined;
       const block = body ?? active.at(-1)!;
       const suffix = text.slice(d.at + d.label.length, d.at + d.label.length + 90);
-      const type =
-        suffix.match(/^\s*:\s*(\w+)/)?.[1] ?? suffix.match(/^\s*=\s*(\w+)\s*[<(]/)?.[1] ?? d.detail.split(/\s/)[0];
+      const type = declaredType(suffix, d.detail);
       return { ...d, block, body, dataType: type };
     });
   const byName = new Map<string, typeof defs>();

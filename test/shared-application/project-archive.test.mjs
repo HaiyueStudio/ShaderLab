@@ -179,3 +179,18 @@ test('malformed snapshot metadata cannot abort backup of another project',async(
  assert.ok(skipped.includes('projects/'+bad.id))
  assert.ok(files.some(([group,id])=>group==='projects'&&id===good.id))
 })
+
+test('pinned versions survive pruning, cleanup and backup metadata serialization',async()=>{
+ const f=fixture(2),p=f.project()
+ await f.archive.save(p)
+ const first=(await f.archive.history(p.id))[0]
+ await f.archive.labelVersion(p.id,first.id,{label:'anchor',pinned:true,tags:['gold']})
+ for(let i=0;i<4;i++){p.name='work'+i;await f.archive.save(p)}
+ const items=await f.archive.history(p.id)
+ assert.equal(items.length,3)
+ const meta=[]
+ await f.archive.backup((g,p,m)=>{if(m)meta.push(m)},true)
+ assert.equal(meta[0].label,'anchor')
+ await f.archive.cleanup([{id:p.id,history:items.map(v=>v.id)}],'history')
+ assert.deepEqual((await f.archive.history(p.id)).map(v=>v.label),['anchor'])
+})

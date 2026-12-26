@@ -46,19 +46,39 @@ export function notebook(
   blank.ariaLabel = '补全空缺代码';
   blank.placeholder = '填入 ____ 的内容';
   blank.autocomplete = 'off';
-  const check = () => {
-    const ok = challenge.verify(passOf(lesson.project(), challenge.pass).code);
-    status.textContent = ok
-      ? '目标代码已匹配。运行后观察画面是否符合预期。'
-      : '目标代码尚未匹配。请按上方建议调参或直接修改目标行。';
-    if (ok) {
-      book.checks = true;
-      persist();
+  let checking = false;
+  const check = async () => {
+    if (checking) return;
+    checking = true;
+    try {
+      const current = lesson.project();
+      const before = JSON.stringify(current);
+      const cancelled = () => !root.isConnected;
+      status.textContent = challenge.verify(passOf(current, challenge.pass).code)
+        ? '目标代码已匹配，正在实际编译…'
+        : '正在实际编译…';
+      const result = await (
+        await import('./lessonCheck.js')
+      ).assessLesson(chapter.id, current, cancelled, (s) => (status.textContent = s));
+      if (cancelled()) return;
+      if (JSON.stringify(lesson.project()) !== before) {
+        status.textContent = '实验已变化，请重新检查';
+        return;
+      }
+      status.textContent = (result.ok ? '目标已匹配 · ' : '请继续调整 · ') + result.message;
+      if (result.ok) {
+        book.checks = true;
+        persist();
+      }
+    } catch (e) {
+      if (root.isConnected) status.textContent = '检查未完成 · ' + String(e);
+    } finally {
+      checking = false;
     }
   };
   if (book.checks) status.textContent = '本章已通过目标代码检查。';
   root.append(
-    el('h3', '', '实验自测'),
+    el('h3', '', '实验自测 · 填空 / 逻辑 / 画面'),
     el('p', '', '将「' + chapter.experiment.parameter + '」调整为 ' + chapter.experiment.after + '，或补全代码。'),
     el('pre', '', challenge.prompt),
     blank,
@@ -150,7 +170,7 @@ export function notebook(
     snaps,
     gallery,
   );
-  root.addEventListener('progress',draw);
+  root.addEventListener('progress', draw);
   draw();
   return root;
 }

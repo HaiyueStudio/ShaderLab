@@ -1,3 +1,4 @@
+import {dock} from './controlWidgets.js';
 import { action, input, productDialog, select, type ProductPorts } from './toolDialog.js';
 import { localizeText as L } from '../../shared/dist/views/i18n.js';
 import { extraMesh, readMesh, defaults, type Transform } from './meshTools.js';
@@ -6,7 +7,7 @@ export function materialPanel(p: ProductPorts) {
   const r = p.runtime();
   if (!r) throw Error(L('请先运行作品', 'Run first'));
   const view = productDialog(L('画面与材质', 'Canvas & material'));
-  view.root.id = 'material-panel';
+  view.root.id = 'material-panel';dock(view.root,p);
   const show = () => {
     if (p.app.state.project.preview.mode !== 'scene')
       p.app.dispatch({ type: 'preview.mode', mode: 'scene', mesh: p.app.state.project.preview.mesh });

@@ -11,9 +11,9 @@ import { includesCommon, sourceOf } from './sourceLanguage.js';
 
 export function animationSignature(parameters: readonly ShaderParameter[] = []) {
   return parameters
-    .filter((p) => p.keys?.length || p.control)
+    .filter((p) => p.keys?.length || p.control || p.driver)
     .sort((a, b) => a.slot - b.slot)
-    .map(({ slot, kind, keys, control }) => ({ slot, kind, keys, control }));
+    .map(({ slot, kind, keys, control,repeat,driver }) => ({ slot, kind, keys, control,...repeat&&{repeat},...driver&&{driver} }));
 }
 
 export function renderingParameters(project: Readonly<ShaderProject>) {
@@ -91,14 +91,22 @@ export function parameterAnimation(parameters: readonly ShaderParameter[] = []) 
       const data = parameterData([{ ...p, value: keys[index]!.value }]);
       return 'vec4f(' + Array.from(data.subarray(p.slot * 4, p.slot * 4 + 4), floatLiteral).join(',') + ')';
     };
+    let clock='iTime'
+    if(p.repeat&&keys.length>1){
+      const a=floatLiteral(keys[0]!.time),duration=floatLiteral(keys.at(-1)!.time-keys[0]!.time)
+      const phase='max(0.0f,(iTime - '+a+')/'+duration+')'
+      const u=p.repeat==='mirror'?'(1.0f-abs(2.0f*fract('+phase+'*0.5f)-1.0f))':'fract('+phase+')'
+      clock='hyClock'+p.slot
+      statements.push('let '+clock+' = '+a+' + '+duration+'*'+u+';')
+    }
     statements.push(dest + ' = ' + assignment(0) + ';');
     for (let i = 1; i < keys.length; i++) {
       const a = keys[i - 1]!.time,
         b = keys[i]!.time;
       if (p.kind === 'bool' || p.control?.type === 'enum' || keys[i - 1]!.ease === 'hold')
-        statements.push('if (iTime >= ' + floatLiteral(b) + ') { ' + dest + ' = ' + assignment(i) + '; }');
+        statements.push('if ('+clock+' >= ' + floatLiteral(b) + ') { ' + dest + ' = ' + assignment(i) + '; }');
       else {
-        const fraction = 'clamp((iTime - ' + floatLiteral(a) + ') / ' + floatLiteral(b - a) + ', 0.0, 1.0)';
+        const fraction = 'clamp(('+clock+' - ' + floatLiteral(a) + ') / ' + floatLiteral(b - a) + ', 0.0, 1.0)';
         const curve = keys[i - 1]!.ease;
         if(curve==='bezier'){
           const [x,y,u,v]=(keys[i-1]!.curve??[.25,.1,.75,.9]).map(floatLiteral);
@@ -118,6 +126,8 @@ export function parameterAnimation(parameters: readonly ShaderParameter[] = []) 
       }
     }
   }
+  for(const {driver:d,slot} of parameters)if(d)
+    statements.push('iParams['+slot+'].x = iParams['+d.slot+'].x * '+floatLiteral(d.gain)+' + '+floatLiteral(d.bias)+';')
   for (const { control, slot } of parameters) {
     if (!control || control.slots.length < 2 || control.type === 'gradient') continue;
     const refs = control.slots.map((n) => 'iParams[' + n + '].x');

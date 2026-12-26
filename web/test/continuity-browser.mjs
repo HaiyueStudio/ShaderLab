@@ -26,7 +26,7 @@ await runEditorBrowserScenario({
       );
     await bookAction('检查当前代码');
     await until(
-      "document.querySelector('.lesson-notebook [role=status]').textContent.includes('已匹配')",
+      "(()=>{const text=document.querySelector('.lesson-notebook [role=status]').textContent;return text.includes('已匹配')&&text.includes('MAE')})()",
       'chapter objective',
     );
     await bookAction('保存实验快照');
@@ -263,6 +263,44 @@ await runEditorBrowserScenario({
     })()`);
     assert.deepEqual(cleanup, [2, 1, true, 'old', true, true, 'new', 0]);
     console.log('Partial backup, interrupted cleanup, restart and same-ID replacement OK');
+    const resumed = await evaluate(`(async()=>{
+      const {restoreBackup}=await import('/web/dist/backupRestore.js')
+      const {FrameArchive}=await import('/shared/dist/domain/sharing.js')
+      const db=new other.constructor()
+      await db.ready()
+      const project=(await db.loadWork('${original.id}')).project
+      const zip=new FrameArchive()
+      const add=(key,value)=>zip.add(key,new TextEncoder().encode(JSON.stringify(value)))
+      add('projects/1-work.hyshader',{...project,name:'Restored copy'})
+      add('drafts/2-work.hyshader',{...project,name:'Restored draft',tabs:['image','buffer-a']})
+      add('draft-meta/2.json',{pass:'buffer-a'})
+      add('library.hylib',JSON.parse(await db.creations.export()))
+      add('studio/1/input.json',{id:project.id,track:[]})
+      const parts=[new File([zip.finish()],'restore.zip')]
+      const put=IDBObjectStore.prototype.put
+      let failure=''
+      IDBObjectStore.prototype.put=function(value,key){
+        if(key==='restore:last')throw Error('simulated crash')
+        return put.apply(this,arguments)
+      }
+      try{await restoreBackup(db,parts)}catch(e){failure=String(e)}finally{IDBObjectStore.prototype.put=put}
+      const copies=async store=>(await store.list()).map(w=>w.project).filter(p=>p.name==='Restored copy')
+      if(!failure.includes('simulated crash'))throw Error('Unexpected restore failure '+failure)
+      const id=(await copies(db))[0].id
+      const track=await studio('input:'+id)
+      await studio('input:'+id,['newer'])
+      await db.close()
+      const reopened=new other.constructor()
+      await reopened.ready()
+      const count=await restoreBackup(reopened,parts)
+      const current=await copies(reopened)
+      const result=[failure.includes('simulated crash'),track.length,count,current.length,current[0].id===id,
+        (await reopened.archive.restoreDraft(id)).pass,(await studio('input:'+id))[0]]
+      await reopened.close()
+      return result
+    })()`);
+    assert.deepEqual(resumed,[true,0,1,1,true,'buffer-a','newer']);
+    console.log('Reopened interrupted ZIP restore without duplicating works or replacing edited attachments');
     assertNoBrowserErrors();
   },
 });

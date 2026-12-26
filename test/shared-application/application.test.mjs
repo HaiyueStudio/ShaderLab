@@ -249,3 +249,34 @@ test('deleting animated parameters invalidates compiled code even after reusing 
   assert.equal(await app.compile(), false);
   assert.equal(selectors.compiled(app.state), false);
 });
+
+test('project replay updates dirty draft timestamps but preserves the saved baseline',async()=>{
+ const {app,env,drafts}=fixture()
+ let now=Date.parse('2026-12-25T00:00:00Z')
+ env.clock.nowISO=()=>new Date(now+=1000).toISOString()
+ app.markSaved()
+ app.change(p=>p.name='B')
+ app.change(p=>p.name='C')
+ await app.saveDraft()
+ assert.equal(app.replayProject(),true)
+ await app.saveDraft()
+ assert.equal(drafts.at(-1).snapshot.name,'B')
+ assert.ok(drafts.at(-1).snapshot.updatedAt>drafts.at(-2).snapshot.updatedAt)
+ assert.equal(app.replayProject(),true)
+ assert.equal(selectors.dirty(app.state),false)
+ assert.equal(app.replayProject(true),true)
+ assert.equal(app.state.project.name,'B')
+})
+
+test('out-of-band favorites survive project undo and redo',()=>{
+ const {app}=fixture()
+ app.markSaved()
+ app.change(p=>p.name='B')
+ app.syncFavorite(app.state.project.id,true)
+ assert.ok(app.replayProject())
+ assert.equal(app.state.project.library.favorite,true)
+ assert.equal(selectors.dirty(app.state),false)
+ app.syncFavorite(app.state.project.id,false)
+ assert.ok(app.replayProject(true))
+ assert.equal(app.state.project.library.favorite,false)
+})

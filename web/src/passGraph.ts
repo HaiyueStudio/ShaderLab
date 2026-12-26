@@ -1,6 +1,6 @@
 import { action, input, select, productElement as el, type ProductPorts, type productDialog } from './toolDialog.js';
 import { localizeText as L } from '../../shared/dist/views/i18n.js';
-import { PASS_LABELS, usesCurrentFrame, type PassId, type BufferId } from './model.js';
+import { BUFFER_CODE, codeTabs, PASS_LABELS, usesCurrentFrame, type PassId, type BufferId } from './model.js';
 import type { ShaderRuntime } from './runtime.js';
 import type { PassTiming } from '../../shared/dist/domain/inspection.js';
 import type { BufferPreview } from './bufferPreviews.js';
@@ -22,6 +22,69 @@ export function graphPanel(
   history.height = 60;
   history.className = 'studio-fps';
   const fps: number[] = [];
+  const budget = select('目标 FPS', ['24', '30', '60', '120'], '60'),
+    stats = el('pre'),
+    advice = el('pre');
+  const selected = new Set<BufferId>(),
+    positions = new Map<PassId, [number, number]>();
+  const zoom = input('节点缩放', '1', 'range');
+  zoom.field.min = '.5';
+  zoom.field.max = '1.8';
+  zoom.field.step = '.1';
+  zoom.field.value = '1';
+  const viewport = el('div', '', 'node-viewport');
+  viewport.append(graph);
+  zoom.field.oninput = () => {
+    graph.style.zoom = zoom.field.value;
+    wires();
+  };
+  const reset = action('自动排列', () => {
+    positions.clear();
+    draw();
+  });
+  const duplicate = action('复制所选 Buffer 及连线', async () => {
+    const all = p.app.state.project.passes,
+      free = all.filter(
+        (v) =>
+          v.id !== 'image' &&
+          !v.enabled &&
+          !codeTabs(p.app.state.project).includes(v.id) &&
+          v.code === BUFFER_CODE &&
+          !v.target &&
+          !v.channels.some((c) => c.kind !== 'none'),
+      );
+    if (!selected.size || free.length < selected.size) throw Error('请选择节点并保留足够的空 Buffer');
+    const map = new Map([...selected].map((id, i) => [id, free[i]!.id as BufferId]));
+    p.app.change((project) => {
+      for (const [src, id] of map) {
+        const from = structuredClone(project.passes.find((v) => v.id === src)!);
+        from.id = id;
+        for (const c of from.channels) if (c.kind === 'buffer') c.pass = map.get(c.pass) ?? c.pass;
+        project.passes[project.passes.findIndex((v) => v.id === id)] = from;
+      }
+    });
+    selected.clear();
+    p.changed();
+    await p.compile();
+    draw();
+  });
+  const assess = () => {
+    const notes: string[] = [];
+    for (const { id, code } of p.app.state.project.passes.filter((x) => x.enabled)) {
+      const seen = new Set<string>();
+      for (const m of code.matchAll(/\b(?:channel[0-3]|textureSample\w*)\s*\([^;\n)]*\)/g)) {
+        const expr = m[0].replace(/\s/g, '');
+        if (seen.has(expr)) notes.push(id + ' · 可能重复采样 ' + expr.slice(0, 65));
+        seen.add(expr);
+      }
+      for (const m of code.matchAll(/\bfor\s*\([^;]*;[^;]*?<\s*(\d+)/g))
+        if (+m[1]! >= 64) notes.push(id + ' · 检查循环上界 ' + m[1]);
+      for (const m of code.matchAll(/\blet\s+(\w+)\b/g))
+        if (code.indexOf(m[1]!, m.index! + m[0].length) < 0) notes.push(id + ' · 检查未使用变量 ' + m[1]);
+    }
+    advice.textContent = [...new Set(notes)].slice(0, 12).join('\n');
+  };
+  assess();
   const adaptive = input(L('自适应分辨率（调整时重置反馈）', 'Adaptive resolution (resets feedback)'), '', 'checkbox');
   adaptive.field.checked = r.adaptive;
   adaptive.field.onchange = () => (r.adaptive = adaptive.field.checked);
@@ -43,6 +106,48 @@ export function graphPanel(
       L('纹理估算 ', 'Textures ≈ ') +
       (r.textureBytes / 1048576).toFixed(1) +
       ' MiB';
+    const q = r.profiler.distribution,
+      resources = r.resources;
+    const summaryText = q
+      ? L('帧耗时 ', 'Frame time ') +
+        'P50 / P95 / P99  ' +
+        q.map((v) => v.toFixed(1)).join(' / ') +
+        ' ms\n' +
+        L('建议相对分辨率 ', 'Suggested resolution ') +
+        Math.round(100 * Math.min(1, Math.sqrt(1000 / +budget.field.value / Math.max(1, q[1]!)))) +
+        '%'
+      : L('采样中，需 30 个帧间隔', 'Collecting 30 frame intervals');
+    stats.textContent =
+      summaryText +
+      '\n' +
+      resources
+        .map(
+          (v) =>
+            v.label.replace('ShaderEditor.', '') +
+            ' ' +
+            v.width +
+            '×' +
+            v.height +
+            ' ' +
+            v.format +
+            ' ' +
+            (v.bytes / 1048576).toFixed(2) +
+            ' MiB',
+        )
+        .join('\n');
+    for (const [id, label] of labels) {
+      if (!r.profiler.timings.some((t) => t.pass === id)) label.textContent = '';
+      const targets = resources.filter((t) => t.label.startsWith('ShaderEditor.' + id + '.'));
+      const first = targets[0];
+      if (first)
+        label.title =
+          first.width +
+          '×' +
+          first.height +
+          ' · ' +
+          (targets.reduce((sum, t) => sum + t.bytes, 0) / 1048576).toFixed(2) +
+          ' MiB';
+    }
     const timings = r.profiler.timings,
       total = timings.reduce((n, t) => n + t.milliseconds, 0);
     for (const t of timings) {
@@ -53,7 +158,8 @@ export function graphPanel(
           t.milliseconds.toFixed(2) +
           ' ms · ' +
           Math.round((t.milliseconds / Math.max(total, 0.00001)) * 100) +
-          '%' +
+          '% · ' +
+          label.title +
           (before ? ' · Δ ' + (t.milliseconds - before.milliseconds).toFixed(2) + ' ms' : '');
     }
   };
@@ -93,6 +199,7 @@ export function graphPanel(
           ' ' +
           v
         : 'M ' + x + ' ' + y + ' C ' + (x - lane) + ' ' + y + ' ' + (u - lane) + ' ' + v + ' ' + u + ' ' + v;
+      path.setAttribute('transform', 'scale(' + 1 / +zoom.field.value + ')');
       path.setAttribute('d', d);
       path.setAttribute('stroke', slot.dataset.frame === 'current' ? '#4cebd7' : '#ffb274');
       path.setAttribute('fill', 'none');
@@ -118,6 +225,30 @@ export function graphPanel(
         }),
         timing = el('small');
       card.dataset.pass = id;
+      const handle = el('strong', '⠿ ' + PASS_LABELS[id], 'node-handle');
+      let drag: number[] | undefined;
+      const move = () => {
+        const [x, y] = positions.get(id) ?? [0, 0];
+        card.style.transform = 'translate(' + x + 'px,' + y + 'px)';
+        wires();
+      };
+      handle.onpointerdown = (e) => {
+        const [x, y] = positions.get(id) ?? [0, 0];
+        drag = [e.clientX, e.clientY, x, y];
+        handle.setPointerCapture(e.pointerId);
+      };
+      handle.onpointermove = (e) => {
+        if (drag) {
+          positions.set(id, [
+            drag[2]! + (e.clientX - drag[0]!) / +zoom.field.value,
+            drag[3]! + (e.clientY - drag[1]!) / +zoom.field.value,
+          ]);
+          move();
+        }
+      };
+      handle.onlostpointercapture = () => (drag = undefined);
+      card.append(handle);
+      if (positions.has(id)) move();
       labels.set(id, timing);
       thumb.append(canvas);
       thumb.title = L('点击单独查看，拖动至输入通道连线', 'Click to isolate or drag to an input');
@@ -136,7 +267,46 @@ export function graphPanel(
           else r.muted.delete(id);
           r.reset();
         };
-        card.append(mute.row);
+        const pick = input('复制组', '', 'checkbox');
+        pick.field.checked = selected.has(id);
+        pick.field.onchange = () => {
+          if (pick.field.checked) selected.add(id);
+          else selected.delete(id);
+        };
+        const size = select(
+          '尺寸',
+          ['100%', '50%', '25%', '固定'],
+          pass.target?.width ? '固定' : (pass.target?.scale ?? 1) * 100 + '%',
+        );
+        const fmt = select('格式', ['auto', 'rgba8unorm', 'rgba16float', 'rgba32float'], pass.target?.format ?? 'auto');
+        const w = input('W', String(pass.target?.width ?? 256), 'number'),
+          h = input('H', String(pass.target?.height ?? 256), 'number');
+        const toggle = () => (w.row.hidden = h.row.hidden = size.field.value !== '固定');
+        size.field.onchange = toggle;
+        toggle();
+        const settings = el('details');
+        settings.append(
+          el('summary', '渲染目标'),
+          size.row,
+          fmt.row,
+          w.row,
+          h.row,
+          action('应用', async () => {
+            p.app.change((project) => {
+              const current = project.passes.find((v) => v.id === id)!;
+              current.target =
+                size.field.value === '固定'
+                  ? { width: +w.field.value, height: +h.field.value }
+                  : { scale: parseInt(size.field.value) / 100 };
+              if (fmt.field.value !== 'auto')
+                current.target.format = fmt.field.value as 'rgba8unorm' | 'rgba16float' | 'rgba32float';
+            });
+            p.changed();
+            await p.compile();
+            draw();
+          }),
+        );
+        card.append(mute.row, pick.row, settings);
       }
       card.append(title, thumb, timing);
       pass.channels.forEach((channel, index) => {
@@ -154,12 +324,17 @@ export function graphPanel(
           slot.dataset.channel = String(index);
           slot.dataset.frame = usesCurrentFrame(id, channel.pass) ? 'current' : 'previous';
         }
-        slot.ondragover = (e) => {e.preventDefault();slot.classList.add('wire-target');};
-        slot.ondragleave=()=>slot.classList.remove('wire-target');
-        slot.ondblclick=()=>{
-          if(!active()||channel.kind!=='buffer')return;
-          p.app.dispatch({type:'channel.set',pass:id,index,channel:{kind:'none'}});
-          p.changed();draw();void p.compile().catch(err=>view.error.textContent=String(err));
+        slot.ondragover = (e) => {
+          e.preventDefault();
+          slot.classList.add('wire-target');
+        };
+        slot.ondragleave = () => slot.classList.remove('wire-target');
+        slot.ondblclick = () => {
+          if (!active() || channel.kind !== 'buffer') return;
+          p.app.dispatch({ type: 'channel.set', pass: id, index, channel: { kind: 'none' } });
+          p.changed();
+          draw();
+          void p.compile().catch((err) => (view.error.textContent = String(err)));
         };
         slot.ondrop = (e) => {
           e.preventDefault();
@@ -175,6 +350,7 @@ export function graphPanel(
       graph.append(card);
     }
     graph.append(svg);
+    assess();
     r.graphPreviews(previews);
     wires();
   };
@@ -266,7 +442,13 @@ export function graphPanel(
       ),
       'muted',
     ),
-    graph,
+    budget.row,
+    stats,
+    advice,
+    zoom.row,
+    reset,
+    duplicate,
+    viewport,
   );
   view.root.addEventListener(
     'close',

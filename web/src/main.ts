@@ -1,3 +1,4 @@
+import {workspaceTabs} from './workspaceTabs.js';
 import {diagnosticLesson} from './lessonChallenge.js';
 import {configureLinker} from './sourceLinker.js';
 import { icon } from './icons.js';
@@ -47,6 +48,8 @@ import { ShaderChannelCard } from './channelCard.js';
 import { languageOf, sourceOf } from './sourceLanguage.js';
 import { projectTranslationOptions } from './glslProject.js';
 import { translateHlsl } from './hlsl.js';
+import { configureRefactorCheck } from './codeStructure.js';
+import { refactorCheck } from './refactorCheck.js';
 import { projectHlslOptions } from './sourceProject.js';
 import { translateGlsl } from './glsl.js';
 import { translateWgsl } from './wgsl.js';
@@ -108,8 +111,9 @@ function beginChannelUpload(target:ChannelTarget,kind:'image'|'video'|'cubemap')
   uploadTarget=target;$<HTMLInputElement>(kind==='video'?'video-input':'texture-input').click();
 }
 function updateBufferPreviews(){workspace.runtime?.setBufferPreviews(workspace.document.state.id,[...bufferPreviews,...drawerBufferPreviews]);}
-const editor = new CodeEditor($('code-editor'), (pass, code, language,group) => { void run(() => app.setSource(pass,code,language,group)); }, () => { void run(compile); },{undo:()=>app.undoSource(),redo:()=>app.redoSource()});
+const editor = new CodeEditor($('code-editor'), (pass, code, language,group) => { void run(() => app.setSource(pass,code,language,group)); }, () => { void run(compile); },{undo:()=>replayProject(),redo:()=>replayProject(true)});
 editor.project=()=>app.state.project;
+configureRefactorCheck(refactorCheck(translateHlsl,translateWgsl));
 editor.find=mode=>{sharedUI?.controller.flushEdits();void import('./find.js').then(m=>m.findAcross(app,editor.view,selectPass,mode));};
 let draftTimer:ReturnType<typeof setTimeout>|undefined;let draftSession='';
 // The base belongs to the editor session, not to the gallery cache or the latest thumbnail.
@@ -186,7 +190,7 @@ function clearReadOnly(){document.getElementById('viewer-motion')?.remove();read
 function playerLayout(){for(const id of ['workspace-split','preview-split']){const split=$(id);viewerSplits.set(split,Object.fromEntries(['ratio','min-second','bar-size'].map(key=>[key,split.getAttribute(key)])));split.setAttribute('min-second','0');split.setAttribute('bar-size','0');split.setAttribute('ratio','1');}const field=document.querySelector('[data-hy-key="/shader-project/name/field"]') as HTMLElement&{readOnly:boolean};if(field)field.readOnly=true;}
 const library=installLibraryFilters(()=>{savedGalleryState=undefined;renderGallery();});
 const creationTools=installCreationTools({app,library:store.creations,selection:()=>{const r=editor.view.state.selection.main;return editor.view.state.sliceDoc(r.from,r.to);},runtime:()=>workspace.runtime,compile,flush:()=>sharedUI?.controller.flushEdits(),changed:()=>{queueDraft();sync();},download,open:project=>open(project)});
-const productTools=installProductTools({app,selectedCode:()=>{const s=editor.view.state,r=s.selection.main;return {text:s.sliceDoc(r.from,r.to),line:s.doc.lineAt(r.from).number,at:r.from};},runtime:()=>workspace.runtime,compile,flush:()=>sharedUI?.controller.flushEdits(),changed:()=>{queueDraft();sync();},download,open:project=>open(project),find:()=>editor.find?.('find'),selectPass,creations:()=>creationTools.show(),engineExport:()=>creationTools.engineExport()});
+const productTools=installProductTools({app,store,selectedCode:()=>{const s=editor.view.state,r=s.selection.main;return {text:s.sliceDoc(r.from,r.to),line:s.doc.lineAt(r.from).number,at:r.from};},runtime:()=>workspace.runtime,compile,flush:()=>sharedUI?.controller.flushEdits(),changed:()=>{queueDraft();sync();},download,open:project=>open(project),find:()=>editor.find?.('find'),selectPass,creations:()=>creationTools.show(),engineExport:()=>creationTools.engineExport()});
 async function showReadOnly(payload:string){const project=decodeShare(payload);clearReadOnly();await open(project);readOnlyPayload=payload;document.body.classList.add('readonly-player');playerLayout();setRoute('editor');history.replaceState(null,'','#view/'+payload);const previous=document.getElementById('viewer-copy');previous?.remove();const copy=button('复制并创作',async()=>{clearReadOnly();await open(project,true);app.markModified();});copy.id='viewer-copy';document.querySelector('.project-bar')!.append(copy);
  const gyro=workspace.runtime?.gyro;
  if(gyro?.needsPermission&&workspace.runtime?.usesMotion){
@@ -248,6 +252,7 @@ function ensureRuntime():Promise<ShaderRuntime> {
 async function initializeRuntime() {
     const runtime = new ShaderRuntime($<HTMLCanvasElement>('shader-canvas'));
     runtime.onError = gpuError;
+    runtime.onSceneWarning = message => toasts.warning({message,placement:'top'});
     runtime.onDeviceLost=()=>{
       if(disposed||workspace.runtime!==runtime||recovering)return;
       if(performance.now()-lastDeviceRecovery<15000) {
@@ -365,11 +370,18 @@ function renderDiagnostics() {
   else if (workspace.compiledRevision === workspace.document.revision) compileStatus('success', '已编译');
   else compileStatus('edit', '代码已修改');
 }
+function replayProject(redo=false){
+ sharedUI?.controller.flushEdits();
+ if(!app.replayProject(redo))return false;
+ selectPass(app.state.activePass);
+ for(const panel of document.querySelectorAll<HTMLDialogElement>('dialog.studio-docked'))panel.close();
+ queueDraft();void run(compile);return true;
+}
 function selectPass(pass: CodeId) { app.dispatch({ type: 'pass.select', pass }); editor.show(pass, sourceOf(workspace.document.state, pass), languageOf(workspace.document.state, pass)); controlSignature = ''; sync(); renderDiagnostics(); }
 let sharedHostState: { signature:string; source:string } | undefined;
 function sync() {
   for(const control of document.querySelectorAll<HTMLElement>('[data-recovery-label]'))control.textContent=t(control.dataset.recoveryLabel!);
-  for(const[id,label,enabled]of [['undo-source','撤销',app.canUndoSource()],['redo-source','重做',app.canRedoSource()]] as const){const button=document.getElementById(id) as HTMLButtonElement|null;if(button){button.disabled=!enabled;button.title=t(label);button.setAttribute('aria-label',button.title);}}
+  for(const[id,label,enabled]of [['undo-source','撤销',app.canUndoProject()],['redo-source','重做',app.canRedoProject()]] as const){const button=document.getElementById(id) as HTMLButtonElement|null;if(button){button.disabled=!enabled;button.title=t(label);button.setAttribute('aria-label',button.title);}}
   const p = workspace.document.state, language = languageOf(p, app.state.activePass), source = sourceOf(p, app.state.activePass);
   const visibleTabs = codeTabs(p);
   const signature = JSON.stringify([app.state.activePass, language, visibleTabs, Boolean(workspace.runtime), p.sound.enabled, p.sound.channels, p.passes.map(item => [item.id, item.enabled, item.channels]), p.assets.map(a => [a.id, a.name])]);
@@ -759,6 +771,8 @@ async function start() {
   Object.defineProperty(window, 'haiyueEditor', { value: workspace.api, configurable: true });
   workspace.platform.rpc.connect(window.haiyueEditorIPC);
   workspace.onCompiled = renderDiagnostics;
+  $('gallery-search').before(button('批量整理',()=>void run(async()=>{await (await import('./bulk.js')).organize(store,refreshSavedWorks,download)}),'secondary'))
+  const tabs=workspaceTabs(app,editor,open,()=>saveBase,selectPass,productTools.launch,()=>void open(createPreferred()));
   workspace.onOpen = () => {
     saveBase=null;
     channelPicker.close();uploadTarget=undefined;
@@ -766,14 +780,15 @@ async function start() {
     opened = true; openedRevision = workspace.document.revision; ++openSequence;
     editor.reset(); editor.show(app.state.activePass, sourceOf(workspace.document.state, app.state.activePass), languageOf(workspace.document.state, app.state.activePass));
     controlSignature = ''; revision = 0; setRoute('editor'); changed();
-    openPromise = (async () => { await run(compile); })();
+    openPromise = (async () => { const owner=app.state.session;await run(compile);if(app.state.session===owner)tabs.opened(); })();
   };
   workspace.document.subscribe(changed);
   Object.defineProperty(window, 'shaderEditor', { value: Object.freeze({
     open: (project: ShaderProject) => open(project), create: () => open(createPreferred()), compile,
     translateGlsl, translateHlsl, translateWgsl, exportShadertoy: () => exportShadertoy(workspace.document.serialize()), getProject: () => workspace.document.serialize(), getStatus: () => workspace.runtime?.status() ?? null, getSharedUI: () => sharedUI?.diagnostics() ?? null, getApplicationState: () => app.state, save,
   }), configurable: true });
-  const disposeCommands=installCommands(app,editor,selectPass,compile,save,exportProject,()=>creationTools.engineExport(true));
+  window.addEventListener('shaderlab-functions',e=>void import('./functionLab.js').then(m=>m.functionLab((e as CustomEvent).detail)))
+  const disposeCommands=installCommands(app,editor,selectPass,compile,save,exportProject,()=>creationTools.engineExport(true),tabs.layout,productTools.launch,()=>open(createPreferred()));
   bind('dismiss-notice', () => { $('notice').hidden = true; });
   bind('new-project', () => open(createPreferred())); bind('empty-new', () => open(createPreferred()));
   const featured = samples.find(sample => sample.id === 'aurora') ?? samples[0]!;
@@ -829,7 +844,7 @@ async function start() {
   search.addEventListener('search', () => { search.focus(); renderGallery(); });
   const recoveryActions=document.createElement('div');recoveryActions.className='recovery-actions';for(const[label,action]of [['恢复草稿',recovery.drafts],['回收站',recovery.trash],['本地存储',()=>storagePanel(store,refreshSavedWorks)]] as const){const control=button(label,action);control.dataset.recoveryLabel=label;recoveryActions.append(control);}document.querySelector('.my-work .section-heading')!.append(recoveryActions);
   const history=button('版本历史',recovery.history,'quiet');history.id='project-history';history.dataset.recoveryLabel='版本历史';document.querySelector('.project-bar')!.append(history);
-  for (const [name, label, action] of [['undo','撤销',()=>app.undoSource()],['redo','重做',()=>app.redoSource()]] as const) {
+  for (const [name, label, action] of [['undo','撤销',()=>replayProject()],['redo','重做',()=>replayProject(true)]] as const) {
     const control = button('', action, 'quiet'); control.id = name + '-source';
     control.append(icon(name, 18)); control.title = control.ariaLabel = t(label);
     $('builtin-variables-button').before(control);
@@ -936,7 +951,7 @@ async function start() {
   });
   window.addEventListener('keydown', event => { if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') { if(route!=='editor')return;event.preventDefault();void run(save); } });
   window.addEventListener('beforeunload', event => { if(opened&&workspace.document.dirty)void app.saveDraft().catch(()=>{});if (hasUnsavedChanges()) { event.preventDefault(); event.returnValue = ''; } });
-  window.addEventListener('pagehide', () => { const closing=opened&&workspace.document.dirty?app.saveDraft():app.whenWritesSettled().then(()=>false);disposed = true;if(draftTimer)clearTimeout(draftTimer); if (autoTimer) clearTimeout(autoTimer); document.removeEventListener('visibilitychange', resumeThumbnails);saveIndicatorOff();localeOff();disposeCommands();workbench.dispose();productTools.dispose();library.dispose();disposeSettings();uploadCube.dispose(); channelPicker.dispose();sharedUI?.dispose(); notifications.remove();toasts.remove(); disposeUI(); tutorial.dispose(); practice.dispose(); wgslPreview.destroy(); generatedPreview.destroy(); shadertoyPreview.destroy(); glslEditor.destroy(); editor.destroy();void closing.catch(()=>{}).finally(async()=>{await workspace.dispose();await store.close();}); }, { once: true });
+  window.addEventListener('pagehide', () => { const closing=opened&&workspace.document.dirty?app.saveDraft():app.whenWritesSettled().then(()=>false);disposed = true;if(draftTimer)clearTimeout(draftTimer); if (autoTimer) clearTimeout(autoTimer); document.removeEventListener('visibilitychange', resumeThumbnails);saveIndicatorOff();localeOff();tabs.dispose();disposeCommands();workbench.dispose();productTools.dispose();library.dispose();disposeSettings();uploadCube.dispose(); channelPicker.dispose();sharedUI?.dispose(); notifications.remove();toasts.remove(); disposeUI(); tutorial.dispose(); practice.dispose(); wgslPreview.destroy(); generatedPreview.destroy(); shadertoyPreview.destroy(); glslEditor.destroy(); editor.destroy();void closing.catch(()=>{}).finally(async()=>{await workspace.dispose();await store.close();}); }, { once: true });
   window.haiyueEditorHost?.onSaveAndClose(async () => { const session=app.state.session;try { await save(); return session===app.state.session&&!workspace.document.dirty; } catch { return false; } });
   try { await refreshSavedWorks(); } catch (error) { notice(`无法读取 Gallery：${String(error)}。原有数据保留，可导入工程继续创作。`, true); }
   let recoveredDrafts = 0;

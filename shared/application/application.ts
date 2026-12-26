@@ -23,6 +23,26 @@ export class ShaderApplication {
   private languageSequence = 0;
   private dead = false;
   private sourceHistory=new SourceHistory();
+  private past:Readonly<ShaderProject>[]=[];
+  private future:Readonly<ShaderProject>[]=[];
+  private lastEdit:{pass:CodeId;time:number}|undefined;
+  private replaying=false;
+  canUndoProject(){return !!this.past.length;}
+  canRedoProject(){return !!this.future.length;}
+  replayProject(redo=false){
+    const next=(redo?this.future:this.past).pop();
+    if(!next)return false;
+    (redo?this.past:this.future).push(this.current.project);
+    this.lastEdit=undefined;this.sourceHistory.clear();this.replaying=true;
+    try{
+      const saved=this.savedProject
+      const clean=saved&&(next===saved||equalData({...next,updatedAt:saved.updatedAt},saved))
+      this.edit(clean?{...saved}:{...next,updatedAt:this.environment.clock.nowISO()});
+      if(!codeTabs(next).includes(this.current.activePass))this.update({activePass:'image'});
+      if(clean)this.markSaved();
+    }finally{this.replaying=false}
+    return true;
+  }
   private lastDraft: Pick<ShaderRequest,'session'|'revision'|'activePass'> | undefined;
   private pendingConversion:LanguageConversion|undefined;private savedProject:Readonly<ShaderProject>|undefined;
   private writes: Promise<unknown> = Promise.resolve();
@@ -41,6 +61,9 @@ export class ShaderApplication {
   /** Mirror a committed library change without marking any source edits as saved. */
   syncFavorite(id: string, favorite: boolean) {
     if (this.dead || this.current.project.id !== id) return;
+    // Gallery favorites are out-of-band metadata, shared by every revision.
+    this.past=this.past.map(v=>withFavorite(v,favorite));
+    this.future=this.future.map(v=>withFavorite(v,favorite));
     if (this.savedProject) this.savedProject = withFavorite(this.savedProject, favorite);
     this.update({project: withFavorite(this.current.project, favorite)});
   }
@@ -112,7 +135,16 @@ export class ShaderApplication {
     this.current = { ...this.current, ...patch };
     for (const listener of [...this.listeners]) { if (this.dead) break; if (this.listeners.has(listener)) listener(); }
   }
-  private edit(project: ShaderProject) {
+  private edit(project: ShaderProject,pass?:CodeId,group=false) {
+    // Project branches are immutable between revisions. Avoid copying binary asset strings per keystroke.
+    if(!this.replaying){
+      const time=Date.parse(this.environment.clock.nowISO());
+      if(!group||!pass||this.lastEdit?.pass!==pass||time-this.lastEdit.time>600){
+        this.past.push(this.current.project);
+        if(this.past.length>60)this.past.shift();
+      }
+      this.lastEdit=pass?{pass,time}:undefined;this.future=[];
+    }
     this.assertLive(); this.compileRequest?.abort(); this.openRequest?.abort();
     this.update({ project, revision: this.current.revision + 1,draft:{status:'idle'},
       compile: { ...this.current.compile, status: 'idle' } });
@@ -149,7 +181,7 @@ export class ShaderApplication {
       if (target.id === 'sound') next.sound = target;
       else next.passes = next.passes.map(item => item.id === pass ? target : item);
     }
-    this.edit(next);
+    this.edit(next,pass,group);
   }
   /** Legacy automation code.set deliberately removes alternate authoring sources. */
   setCode(pass: CodeId, code: string) {
@@ -212,7 +244,7 @@ export class ShaderApplication {
         }
         if (action.fork) { project.id = this.environment.ids.next(); project.updatedAt = this.environment.clock.nowISO(); }
         const session = this.environment.ids.next();
-        this.sourceHistory.clear();this.pendingConversion=undefined;this.savedProject=action.fork?undefined:project;
+        this.past=[];this.future=[];this.lastEdit=undefined;this.sourceHistory.clear();this.pendingConversion=undefined;this.savedProject=action.fork?undefined:project;
         this.cancelRequests();
         this.update({ project, session, revision: this.current.revision + 1, savedRevision: this.current.revision + 1,
           activePass: 'image', route: 'editor', pane: 'preview', save: { status: 'idle' },draft:{status:'idle'}, compile: { status: 'idle', diagnostics: [] } });

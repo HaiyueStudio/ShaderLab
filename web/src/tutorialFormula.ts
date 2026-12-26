@@ -47,7 +47,7 @@ export const diagramSearchText = new Map(
 );
 
 // The diagrams are independent of project state and also work without WebGPU.
-export function formulaDiagram(id: string) {
+export function formulaDiagram(id: string,lesson?:{root:HTMLElement;fraction():number;setFraction(x:number):boolean}) {
   const example = diagrams[id];
   if (!example) return;
   const figure = document.createElement('figure');
@@ -93,7 +93,21 @@ export function formulaDiagram(id: string) {
     caption.textContent = example.draw(plot, value);
     output.value = slider.value;
   };
+  const linked=document.createElement('input')
+  if(lesson){
+    linked.type='checkbox'
+    const toggle=document.createElement('label')
+    toggle.append(linked,' 联动实验（按各自范围的比例映射，编辑代码时暂停）')
+    figure.append(toggle)
+    const refresh=()=>{
+      if(!linked.checked)return
+      slider.value=String(example.min+(example.max-example.min)*lesson.fraction());draw()
+    }
+    linked.onchange=refresh
+    lesson.root.addEventListener('lesson-adjust',refresh)
+  }
   slider.oninput = () => {
+    if(linked.checked)lesson?.setFraction((+slider.value-example.min)/(example.max-example.min))
     draw();
     try {
       localStorage.setItem(key, slider.value);

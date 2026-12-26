@@ -24,7 +24,7 @@ export function createHyaAsset(project: ShaderProject, manifest: EffectManifest,
   });
   const component: AnimationShaderEffectComponent = {
     type: ANIMATION_SHADER_EFFECT_EXTENSION_ID, abi: 'frame-uniforms-v1', size: [options.width, options.height],
-    position: [options.width / 2, options.height / 2], parameters: manifest.parameters.map(({keys,group,control,...p})=>p), presets: manifest.presets, textures,
+    position: [options.width / 2, options.height / 2], parameters: manifest.parameters.map(({keys,group,control,driver,repeat,...p})=>p), presets: manifest.presets, textures,
     passes: manifest.passes.map(pass => ({...pass, channels: pass.channels.map(channel => {
       if (channel.kind === 'none' || channel.kind === 'buffer') return channel;
       if (channel.kind === 'image' || channel.kind === 'cubemap') return {kind: 'texture' as const, texture: textureIds.get(channel.assetId)!};

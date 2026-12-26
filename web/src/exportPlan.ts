@@ -1,3 +1,4 @@
+import {targetSpec} from './bufferSpec.js';
 import { historySources } from './renderPlan.js';
 import { type ShaderPass } from './model.js';
 
@@ -11,9 +12,8 @@ export function exportPlan(
   requestedStart: number,
   bufferFormat: 'rgba16float' | 'rgba32float',
 ) {
-  const buffers = passes.filter((p) => p.enabled && p.id !== 'image').length;
-  const history = historySources(passes).size;
-  const bytes = spec.width * spec.height * (4 + (buffers + history) * (bufferFormat === 'rgba32float' ? 16 : 8));
+  const feedback=historySources(passes),history=feedback.size;
+  const bytes=passes.filter(p=>p.enabled).reduce((n,p)=>n+targetSpec(p,spec.width,spec.height,bufferFormat).bytes*(feedback.has(p.id)?2:1),0);
   const startFrame = Math.round(requestedStart * spec.fps);
   const replay = history ? startFrame + 1 : 1;
   return {

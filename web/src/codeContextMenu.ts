@@ -2,11 +2,12 @@ import type {Extension} from '@codemirror/state';
 import {ViewPlugin,EditorView} from '@codemirror/view';
 import {isolateHistory} from '@codemirror/commands';
 import type {HYContextMenu,HYContextMenuSelectDetail} from '@haiyue/ui';
-import type {ShaderLanguage} from './model.js';
+import {refactor} from './codeStructure.js'
+import type {CodeId,ShaderLanguage,ShaderProject} from './model.js';
 import {shaderFormatEdits} from '../../shared/dist/domain/shaderFormatting.js';
 import {t,onLocaleChange} from '../../shared/dist/views/i18n.js';
 
-export function shaderCodeMenu(language:()=>ShaderLanguage):Extension{
+export function shaderCodeMenu(language:()=>ShaderLanguage,project?:()=>Readonly<ShaderProject>|undefined,pass?:()=>CodeId):Extension{
   const format=(view:EditorView)=>{
     if(view.state.readOnly)return false;
     const changes=shaderFormatEdits(view.state.doc.toString(),language());
@@ -20,12 +21,12 @@ export function shaderCodeMenu(language:()=>ShaderLanguage):Extension{
     private off:()=>void;
     constructor(readonly view:EditorView){
       this.element.className='shader-code-menu';
-      this.element.addEventListener('item-select',event=>{if((event as CustomEvent<HYContextMenuSelectDetail>).detail.value==='format')format(this.view);this.close();});
+      this.element.addEventListener('item-select',event=>{const value=(event as CustomEvent<HYContextMenuSelectDetail>).detail.value;if(value==='format')format(this.view);if(value==='functions'){const s=this.view.state,a=s.selection.main,r=a.empty?s.wordAt(a.head):a;window.dispatchEvent(new CustomEvent('shaderlab-functions',{detail:r?s.sliceDoc(r.from,r.to):''}))}if(value==='refactor')refactor(this.view,language(),project?.(),pass?.());this.close();});
       this.observer=new MutationObserver(()=>{if(!this.element.hasAttribute('open'))this.abort?.abort();});
       this.observer.observe(this.element,{attributes:true,attributeFilter:['open']});
       this.off=onLocaleChange(()=>{if(this.element.hasAttribute('open'))this.items();});
     }
-    private items(){this.element.items=[{value:'format',label:t('格式化代码'),disabled:this.view.state.readOnly||!this.view.state.doc.toString().trim()}];this.element.setAttribute('aria-label',t('代码操作'));}
+    private items(){this.element.items=[{value:'format',label:t('格式化代码'),disabled:this.view.state.readOnly||!this.view.state.doc.toString().trim()},{value:'functions',label:'函数实验室'},{value:'refactor',label:'提取与内联',disabled:this.view.state.selection.main.empty||!['wgsl','glsl','hlsl','slang'].includes(language())}];this.element.setAttribute('aria-label',t('代码操作'));}
     open(x:number,y:number){
       this.close();for(const other of document.querySelectorAll<HYContextMenu>('hy-context-menu.shader-code-menu[open]'))other.close();
       const layer=this.view.dom.closest('dialog[open]')??document.body;if(this.element.parentElement!==layer)layer.append(this.element);

@@ -58,6 +58,9 @@ export class GalleryStore {
       };
     }));
   }
+  restoreTransaction<T>(operation: (tx: ArchiveTransaction) => Promise<T>) {
+    return this.transaction(operation);
+  }
   private async transaction<T>(
     operation: (tx: ArchiveTransaction) => Promise<T>,
     mode: IDBTransactionMode = 'readwrite',

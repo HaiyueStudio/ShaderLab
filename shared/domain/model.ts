@@ -28,7 +28,7 @@ export type PreviewMesh = 'sphere' | 'box' | 'torus';
 export const PREVIEW_SCALES = [1, 0.75, 0.5, 0.25] as const;
 export type PreviewScale = typeof PREVIEW_SCALES[number];
 export interface ChannelSampling {filter:'nearest'|'linear';wrap:'repeat'|'clamp-to-edge'|'mirror-repeat';lod:number}
-export interface ShaderPass extends ShaderSources {sampling?:(ChannelSampling|null)[]; id: PassId; enabled: boolean; code: string; channels: Channel[] }
+export interface ShaderPass extends ShaderSources {target?:{scale?:number;width?:number;height?:number;format?:'rgba8unorm'|'rgba16float'|'rgba32float'};sampling?:(ChannelSampling|null)[]; id: PassId; enabled: boolean; code: string; channels: Channel[] }
 export interface ImageAsset { id: string; name: string; kind?: 'image'; dataUrl: string }
 export interface CubeAsset { id: string; name: string; kind: 'cubemap'; faces: Record<CubeFace, string> }
 export interface VideoAsset { id: string; name: string; kind: 'video'; dataUrl: string }
@@ -112,6 +112,12 @@ export function validateProject(value: unknown): ShaderProject {
   assert(sound.id === 'sound' && typeof sound.duration === 'number' && Number.isFinite(sound.duration) && sound.duration >= 1 && sound.duration <= 120, 'Sound WAV 导出时长需为 1–120 秒。');
   assert(typeof sound.volume === 'number' && Number.isFinite(sound.volume) && sound.volume >= 0 && sound.volume <= 1, '音量需为 0–1。');
   for (const pass of [...p.passes, sound]) {
+    if('target' in pass&&pass.target!==undefined){
+      const c=(pass as ShaderPass).target!;
+      assert(String(pass.id)!=='sound'&&pass.id!=='image'&&c&&typeof c==='object'&&!Array.isArray(c)&&
+      (c.format===undefined||['rgba8unorm','rgba16float','rgba32float'].includes(c.format))&&
+      (c.width!==undefined||c.height!==undefined?c.scale===undefined&&[c.width,c.height].every(n=>Number.isInteger(n)&&n!>=1&&n!<=2048):[undefined,.25,.5,1].includes(c.scale)),'Buffer 分辨率或格式无效')
+    }
     assert(typeof pass.enabled === 'boolean' && (pass.id !== 'image' || pass.enabled), 'Image 必须启用。');
     assert(typeof pass.code === 'string' && pass.code.length <= LIMITS.code, '单个 Pass 代码不能超过 100 KB。');
     assert(pass.glsl === undefined || (typeof pass.glsl === 'string' && pass.glsl.length <= LIMITS.code), 'Pass GLSL 不能超过 100 KB。');
