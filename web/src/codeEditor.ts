@@ -1,3 +1,5 @@
+import {numericDrag,gesture} from './numericDrag.js';
+import {previewFixes} from './fixPreview.js';
 import {navigation,warnings} from './codeStructure.js'
 import {completions,quickFixes} from './authoring.js';
 import {mask,colorWidgets,helpTooltip} from './assist.js';
@@ -96,16 +98,16 @@ export class CodeEditor {
   get language() { return this.view.state.field(languageState); }
   private replacing = false;
   private localeOff:()=>void;
-  constructor(parent: HTMLElement, onChange: (pass: CodeId, code: string, language: ShaderLanguage,group?:boolean) => void, compile: () => void,private readonly history?:{undo():boolean;redo():boolean}) {
+  constructor(parent: HTMLElement, onChange: (pass: CodeId, code: string, language: ShaderLanguage,group?:boolean|number) => void, compile: () => void,private readonly history?:{undo():boolean;redo():boolean}) {
     // Split panes use slots. Mount styles in the actual DOM root, not the split's
     // composed ShadowRoot, whose styles cannot reach slotted editor descendants.
     this.view = new EditorView({ parent, root: parent.getRootNode() as Document | ShadowRoot, state: this.createState('', onChange, compile) });
     this.onChange = onChange; this.compile = compile;
     this.localeOff=onLocaleChange(()=>this.view.dispatch({effects:this.languageConfig.reconfigure(languageExtensions(this.language))}));
   }
-  private readonly onChange: (pass: CodeId, code: string, language: ShaderLanguage,group?:boolean) => void;
+  private readonly onChange: (pass: CodeId, code: string, language: ShaderLanguage,group?:boolean|number) => void;
   private readonly compile: () => void;
-  private createState(code: string, onChange: (pass: CodeId, code: string, language: ShaderLanguage,group?:boolean) => void, compile: () => void, language: ShaderLanguage = 'wgsl') {
+  private createState(code: string, onChange: (pass: CodeId, code: string, language: ShaderLanguage,group?:boolean|number) => void, compile: () => void, language: ShaderLanguage = 'wgsl') {
     return EditorState.create({ doc: code, extensions: [basicSetup,errorWidgets, languageState.init(() => language), this.languageConfig.of(languageExtensions(language)), syntaxHighlighting(colors), navigation,shaderCodeMenu(()=>this.language,()=>this.project?.(),()=>this.pass),
       invertedEffects.of(tr => tr.effects.some(effect => effect.is(languageEffect)) ? [
         languageEffect.of(tr.startState.field(languageState)),
@@ -116,12 +118,12 @@ export class CodeEditor {
         const detected = detectShaderLanguage(tr.newDoc.toString(), tr.startState.field(languageState));
         return detected && detected !== tr.startState.field(languageState) ? { effects: [languageEffect.of(detected), this.languageConfig.reconfigure(languageExtensions(detected))] } : null;
       }),
-      colorWidgets,helpTooltip,
+      numericDrag,colorWidgets,helpTooltip,
       linter(view=>{
         const doc=view.state.doc.toString(),src=mask(doc),stack:number[]=[];
         const result:Diagnostic[]=quickFixes(doc,view.state.field(languageState)).map(f=>({
           from:Math.max(0,f.from-1),to:f.to,severity:'warning',message:f.message,
-          actions:[{name:'应用修复',apply(v){if(v.state.doc.toString()===doc)v.dispatch({changes:{from:f.from,to:f.to,insert:f.insert},userEvent:'input.fix'});}}]
+          actions:[{name:'预览修复',apply(v){if(v.state.doc.toString()===doc)previewFixes(v,v.state.field(languageState),f.from);}}]
         }));
         for(const m of src.matchAll(/[(){}\[\]]/g)){
           const at=m.index!,i='([{'.indexOf(m[0]);
@@ -136,7 +138,7 @@ export class CodeEditor {
         if(member&&!/^(gpu|Math)\./.test(member.text))return {from:member.from+member.text.indexOf('.')+1,options:completions(context.state.doc.toString(),context.pos,context.state.field(languageState),this.project?.(),this.pass)};
         const word = context.matchBefore(/(?:gpu\.|Math\.)?\w*/); return !word || word.from === word.to && !context.explicit ? null : { from: word.from, options: [...completions(context.state.doc.toString(),context.pos,context.state.field(languageState),this.project?.(),this.pass),...[...BUILTINS, ...(['hlsl','slang'].includes(context.state.field(languageState)) ? ['float2', 'float3', 'float4', 'float', 'int', 'mul', 'lerp', 'saturate', 'frac', 'Texture2D', 'SampleLevel'] : context.state.field(languageState)==='typescript'?['vec2f','vec3f','vec4f','number','function','gpu.add','gpu.sub','gpu.mul','gpu.div','Math.sin','Math.cos']:context.state.field(languageState) === 'glsl' ? ['vec2', 'vec3', 'vec4', 'float', 'int', 'texture', 'void', 'mix'] : ['vec2f', 'vec3f', 'vec4f', 'textureSampleLevel', 'mix']), 'mainImage', 'mainSound', 'sin', 'cos', 'tanh', 'smoothstep', 'length', 'normalize', 'dot'].map(label => ({ label, type: label.startsWith('i') ? 'variable' : 'function' }))] }; }] }),
       Prec.highest(keymap.of([...Object.entries({'Mod-Shift-f':'find',F12:'definition','Shift-F12':'refs',F2:'rename'}).map(([key,mode])=>({key,run:()=>{this.find?.(mode);return !!this.find;}})),{ key: 'Mod-Enter', run: () => { compile(); return true; } },{key:'Mod-z',run:()=>this.history?.undo()??false},{key:'Mod-Shift-z',run:()=>this.history?.redo()??false},{key:'Mod-y',run:()=>this.history?.redo()??false}])),
-      EditorView.updateListener.of(update => { if (update.docChanged && !this.replacing) onChange(this.pass, update.state.doc.toString(), update.state.field(languageState),update.transactions.every(tr=>tr.isUserEvent('input.type')||tr.isUserEvent('delete'))); }),
+      EditorView.updateListener.of(update => { if (update.docChanged && !this.replacing) onChange(this.pass, update.state.doc.toString(), update.state.field(languageState),update.transactions[0]?.annotation(gesture)??update.transactions.every(tr=>tr.isUserEvent('input.type')||tr.isUserEvent('delete'))); }),
       editorTheme] });
   }
   show(pass: CodeId, code: string, language: ShaderLanguage = 'wgsl') {
@@ -153,10 +155,13 @@ export class CodeEditor {
     const lines=[...errors].map(([line,message])=>Decoration.widget({widget:new InlineError(message),side:1})
       .range(this.view.state.doc.line(Math.max(1,Math.min(line,this.view.state.doc.lines))).to));
     this.view.dispatch({effects:inlineMessages.of(Decoration.set(lines,true))});
+    const suggestions=quickFixes(this.view.state.doc.toString(),this.language);
     this.view.dispatch(setDiagnostics(this.view.state, relevant.map(d => {
       const line = this.view.state.doc.line(Math.max(1, Math.min(this.view.state.doc.lines, d.line)));
       const from = Math.min(line.to, line.from + d.column - 1);
-      return { from, to: Math.min(line.to, from + 1), severity: d.severity, message: d.message };
+      const fix=suggestions.find(f=>f.from>=line.from&&f.from<=line.to);
+      return { from, to: Math.min(line.to, from + 1), severity: d.severity, message: d.message,
+        ...(fix?{actions:[{name:'预览修复',apply:()=>previewFixes(this.view,this.language,fix.from)}]}:{}) };
     })));
   }
   focusLine(line: number) { const position = this.view.state.doc.line(Math.max(1, Math.min(line, this.view.state.doc.lines))).from; this.view.dispatch({ selection: { anchor: position }, effects: EditorView.scrollIntoView(position, { y: 'center' }) }); this.view.focus(); }

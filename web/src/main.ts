@@ -1,3 +1,4 @@
+import {studioExtra,commitScene} from './studioExtras.js';
 import {workspaceTabs} from './workspaceTabs.js';
 import {diagnosticLesson} from './lessonChallenge.js';
 import {configureLinker} from './sourceLinker.js';
@@ -111,10 +112,23 @@ function beginChannelUpload(target:ChannelTarget,kind:'image'|'video'|'cubemap')
   uploadTarget=target;$<HTMLInputElement>(kind==='video'?'video-input':'texture-input').click();
 }
 function updateBufferPreviews(){workspace.runtime?.setBufferPreviews(workspace.document.state.id,[...bufferPreviews,...drawerBufferPreviews]);}
-const editor = new CodeEditor($('code-editor'), (pass, code, language,group) => { void run(() => app.setSource(pass,code,language,group)); }, () => { void run(compile); },{undo:()=>replayProject(),redo:()=>replayProject(true)});
+let nextDragCompile=0;
+const editor = new CodeEditor($('code-editor'), (pass, code, language,group) => { void run(() => app.setSource(pass,code,language,group));
+  if(typeof group==='number'&&$<HYCheckbox>('auto-run').checked&&performance.now()>nextDragCompile){
+    nextDragCompile=performance.now()+160;
+    void run(compile);
+  } }, () => { void run(compile); },{undo:()=>replayProject(),redo:()=>replayProject(true)});
 editor.project=()=>app.state.project;
 configureRefactorCheck(refactorCheck(translateHlsl,translateWgsl));
 editor.find=mode=>{sharedUI?.controller.flushEdits();void import('./find.js').then(m=>m.findAcross(app,editor.view,selectPass,mode));};
+let sceneEdit: {session:string;scene:ReturnType<ShaderRuntime['sceneSnapshot']>}|undefined;
+const writtenScenes=new WeakSet<object>();
+let useSceneDraft=false;
+function recordScene(runtime:ShaderRuntime){
+ if(disposed||!opened||readOnlyPayload||runtime!==workspace.runtime||runtime.projectId!==app.state.project.id)return;
+ sceneEdit={session:app.state.session,scene:runtime.sceneSnapshot()};
+ app.markModified();refreshSaveState();queueDraft();
+}
 let draftTimer:ReturnType<typeof setTimeout>|undefined;let draftSession='';
 // The base belongs to the editor session, not to the gallery cache or the latest thumbnail.
 let saveBase:string|null=null;
@@ -123,12 +137,23 @@ let saveBase:string|null=null;
 let baseOwner=app.state.session;
 let previousBase:{session:string;base:string|null}|undefined;
 app.subscribe(()=>{
-  if(baseOwner===app.state.session)return;
+  if(baseOwner===app.state.session){
+    // A newer camera edit can arrive while a manual save is writing the previous scene.
+    if(sceneEdit?.session===baseOwner&&app.state.revision===app.state.savedRevision){
+      const pending=sceneEdit;
+      queueMicrotask(()=>{
+        if(!disposed&&pending===sceneEdit&&pending.session===app.state.session&&app.state.revision===app.state.savedRevision){
+          app.markModified();refreshSaveState();queueDraft();
+        }
+      });
+    }
+    return;
+  }
   previousBase={session:baseOwner,base:saveBase};
   baseOwner=app.state.session;
   saveBase=null;
 });
-const recovery=createRecoveryUI({store,app,comparison:()=>import('./historyComparison.js'),flush:()=>{if(opened)sharedUI?.controller.flushEdits();},open:async(project,pass,base)=>{await open(project,false,base);app.markModified();selectPass(pass);},openSaved:(project,base)=>open(project,false,base),refresh:refreshSavedWorks,changed:()=>{controlSignature='';sync();queueDraft();}});
+const recovery=createRecoveryUI({store,app,comparison:()=>import('./historyComparison.js'),flush:()=>{if(opened)sharedUI?.controller.flushEdits();},open:async(project,pass,base)=>{await open(project,false,base,true);app.markModified();selectPass(pass);},openSaved:(project,base)=>open(project,false,base),refresh:refreshSavedWorks,changed:()=>{controlSignature='';sync();queueDraft();}});
 async function refreshSavedWorks() {
   const result = await store.listSummaries();
   saved = result.works;
@@ -189,9 +214,13 @@ let readOnlyPayload='';const viewerSplits=new Map<HTMLElement,Record<string,stri
 function clearReadOnly(){document.getElementById('viewer-motion')?.remove();readOnlyPayload='';document.body.classList.remove('readonly-player');document.getElementById('viewer-copy')?.remove();const field=document.querySelector('[data-hy-key="/shader-project/name/field"]') as HTMLElement&{readOnly:boolean};if(field)field.readOnly=false;for(const[split,attributes]of viewerSplits)for(const[key,value]of Object.entries(attributes)){if(value===null)split.removeAttribute(key);else split.setAttribute(key,value);}viewerSplits.clear();}
 function playerLayout(){for(const id of ['workspace-split','preview-split']){const split=$(id);viewerSplits.set(split,Object.fromEntries(['ratio','min-second','bar-size'].map(key=>[key,split.getAttribute(key)])));split.setAttribute('min-second','0');split.setAttribute('bar-size','0');split.setAttribute('ratio','1');}const field=document.querySelector('[data-hy-key="/shader-project/name/field"]') as HTMLElement&{readOnly:boolean};if(field)field.readOnly=true;}
 const library=installLibraryFilters(()=>{savedGalleryState=undefined;renderGallery();});
-const creationTools=installCreationTools({app,library:store.creations,selection:()=>{const r=editor.view.state.selection.main;return editor.view.state.sliceDoc(r.from,r.to);},runtime:()=>workspace.runtime,compile,flush:()=>sharedUI?.controller.flushEdits(),changed:()=>{queueDraft();sync();},download,open:project=>open(project)});
-const productTools=installProductTools({app,store,selectedCode:()=>{const s=editor.view.state,r=s.selection.main;return {text:s.sliceDoc(r.from,r.to),line:s.doc.lineAt(r.from).number,at:r.from};},runtime:()=>workspace.runtime,compile,flush:()=>sharedUI?.controller.flushEdits(),changed:()=>{queueDraft();sync();},download,open:project=>open(project),find:()=>editor.find?.('find'),selectPass,creations:()=>creationTools.show(),engineExport:()=>creationTools.engineExport()});
-async function showReadOnly(payload:string){const project=decodeShare(payload);clearReadOnly();await open(project);readOnlyPayload=payload;document.body.classList.add('readonly-player');playerLayout();setRoute('editor');history.replaceState(null,'','#view/'+payload);const previous=document.getElementById('viewer-copy');previous?.remove();const copy=button('复制并创作',async()=>{clearReadOnly();await open(project,true);app.markModified();});copy.id='viewer-copy';document.querySelector('.project-bar')!.append(copy);
+const creationTools=installCreationTools({app,library:store.creations,selection:()=>{const r=editor.view.state.selection.main;return {text:editor.view.state.sliceDoc(r.from,r.to),from:r.from,to:r.to};},runtime:()=>workspace.runtime,compile,flush:()=>sharedUI?.controller.flushEdits(),changed:()=>{queueDraft();sync();},download,open:project=>open(project)});
+function collectSnippet(e:Event){void run(async()=>{await creationTools.show((e as CustomEvent).detail)})}
+window.addEventListener('shaderlab-snippet',collectSnippet);
+const productTools=installProductTools({app,store,selectedCode:()=>{const s=editor.view.state,r=s.selection.main;return {text:s.sliceDoc(r.from,r.to),line:s.doc.lineAt(r.from).number,at:r.from};},runtime:()=>workspace.runtime,compile,flush:()=>sharedUI?.controller.flushEdits(),changed:()=>{queueDraft();sync();},download,open:project=>open(project),find:()=>editor.find?.('find'),selectPass:(id,offset)=>{selectPass(id);if(offset!==undefined){editor.view.dispatch({selection:{anchor:offset},scrollIntoView:true});editor.view.focus();}},creations:()=>creationTools.show(),engineExport:()=>creationTools.engineExport()});
+async function showReadOnly(payload:string){const project=decodeShare(payload);clearReadOnly();readOnlyPayload=payload;
+  try{await open(project);}catch(error){clearReadOnly();throw error;}
+  document.body.classList.add('readonly-player');playerLayout();setRoute('editor');history.replaceState(null,'','#view/'+payload);const previous=document.getElementById('viewer-copy');previous?.remove();const copy=button('复制并创作',async()=>{clearReadOnly();await open(project,true);app.markModified();});copy.id='viewer-copy';document.querySelector('.project-bar')!.append(copy);
  const gyro=workspace.runtime?.gyro;
  if(gyro?.needsPermission&&workspace.runtime?.usesMotion){
    const allow=button('启用运动感应',async()=>{if(await gyro.requestPermission())allow.remove();else allow.textContent='未授权 · 重试';});
@@ -252,6 +281,7 @@ function ensureRuntime():Promise<ShaderRuntime> {
 async function initializeRuntime() {
     const runtime = new ShaderRuntime($<HTMLCanvasElement>('shader-canvas'));
     runtime.onError = gpuError;
+    runtime.onSceneEdit=()=>recordScene(runtime);
     runtime.onSceneWarning = message => toasts.warning({message,placement:'top'});
     runtime.onDeviceLost=()=>{
       if(disposed||workspace.runtime!==runtime||recovering)return;
@@ -265,6 +295,7 @@ async function initializeRuntime() {
     try { await runtime.initialize();runtime.setMSAA(preferences().msaa); }
     catch (error) { await runtime.dispose().catch(()=>{}); runtime.onError?.(`无法启动 WebGPU：${error instanceof Error ? error.message : String(error)}。仍可编辑、导入和保存代码。请使用支持 WebGPU 的浏览器或检查硬件加速。`); throw error; }
     if(disposed){await runtime.dispose();throw Error('Editor disposed');}
+    runtime.sceneRequest={id:app.state.project.id,draft:useSceneDraft};
     workspace.runtime = runtime; runtime.onSoundError = message => notice(message, true); runtime.onCameraError = message => notice(message, true); runtime.onSoundProgress = fraction => { $('compile-state').textContent = t('正在合成音频… {percent}%',{percent:Math.round(fraction*100)}); }; updateBufferPreviews();
     let nextTimeUpdate = 0;
     const label = (id:string, text:string) => {
@@ -476,7 +507,7 @@ function renderChannels() {
   });
   updateBufferPreviews();
 }
-function hasUnsavedChanges() { return opened && ((workspace.document.dirty && workspace.document.revision !== openedRevision) || (sharedUI !== undefined && sharedUI.controller.getSnapshot().name !== app.state.project.name)); }
+function hasUnsavedChanges() { return opened && (!!sceneEdit || (workspace.document.dirty && workspace.document.revision !== openedRevision) || (sharedUI !== undefined && sharedUI.controller.getSnapshot().name !== app.state.project.name)); }
 function refreshSaveState() {
   const view=sharedUI?.controller.getSnapshot();
   const status=view?saveIndicator(view):workspace.document.dirty||app.state.save.status==='failed'?'modified':'saved';
@@ -506,18 +537,41 @@ app.connect({ projects: {
     return receiveProject(incoming,existing?[existing.project]:[],crypto.randomUUID(),new Date().toISOString());
   },
   onDraftError: error => notice(t('草稿保存失败：{error}', {error:String(error)}), true),
-  saveDraft: async (snapshot,context) => {if(context.signal.aborted)return;if(context.session===app.state.session&&context.revision<=app.state.savedRevision){if(context.revision===app.state.revision){await store.ready();await store.archive.discardDraft(snapshot.id,context.session);}return;}if(opened||context.session!==app.state.session)await store.draft(snapshot as ShaderProject,context.activePass,context.session,context.session===app.state.session?saveBase:previousBase?.session===context.session?previousBase.base:null);},
+  saveDraft: async (snapshot,context) => {
+    if(context.signal.aborted)return;
+    const edit=sceneEdit?.session===context.session?sceneEdit:undefined;
+    if(!edit&&context.session===app.state.session&&context.revision<=app.state.savedRevision){
+      if(context.revision===app.state.revision){await store.ready();await store.archive.discardDraft(snapshot.id,context.session);}
+      return;
+    }
+    if(opened||context.session!==app.state.session){
+      if(edit&&!writtenScenes.has(edit)){
+        await studioExtra('scene-draft:'+snapshot.id,edit.scene);
+        writtenScenes.add(edit);
+      }
+      await store.draft(snapshot as ShaderProject,context.activePass,context.session,context.session===app.state.session?saveBase:previousBase?.session===context.session?previousBase.base:null,!!edit);
+    }
+  },
   checkpoint:async(snapshot,context)=>{if(!context.signal.aborted)await store.checkpoint(snapshot as ShaderProject,'before-conversion',context.activePass);},
   async save(project, context) {
     if (context.signal.aborted) return 'cancelled';
     const work = project as ShaderProject;
     const summary = summarizeWork(work,saved.find(item => item.project.id === project.id)?.thumbnail ?? '');
     await store.ready();
+    const edit=sceneEdit?.session===context.session?sceneEdit:undefined;
     let expected=saveBase;
     while(!context.signal.aborted){
       try {
-        const version=await store.archive.saveChecked(work,expected,undefined,context.session);
+        const version=await store.archive.saveChecked(work,expected,undefined,context.session,!!edit);
         if (!context.signal.aborted) saveBase=version;
+        if(edit){
+          try{await commitScene(work.id,edit.scene);}
+          catch(error){
+            if(edit===sceneEdit){app.markModified();queueDraft();}
+            throw error;
+          }
+          if(edit===sceneEdit)sceneEdit=undefined;
+        }
         break;
       } catch(error) {
         if(!(error instanceof SaveConflict))throw error;
@@ -527,7 +581,7 @@ app.connect({ projects: {
         if(context.signal.aborted||context.revision!==app.state.revision)return 'cancelled';
         if(choice==='copy'){
           const copy={...work,id:crypto.randomUUID(),name:(work.name.slice(0,111)+' · Copy'),updatedAt:new Date().toISOString()};
-          const base=await store.archive.saveChecked(copy,null);
+          const base=await store.copyWork(work.id,copy,undefined,edit?.scene);
           if(!context.signal.aborted&&context.revision===app.state.revision){
             workspace.open(copy);
             saveBase=base;
@@ -575,8 +629,9 @@ async function save() {
   }
   catch (error) { throw new Error(`本地保存失败：${String(error)}。请导出工程以保留作品。`); }
 }
-async function open(project: ShaderProject, fork = false, base:string|null=null) {
+async function open(project: ShaderProject, fork = false, base:string|null=null,draft=false) {
   if(opened&&workspace.document.dirty)await app.saveDraft();
+  useSceneDraft=draft;
   workspace.open(project, fork);
   saveBase=base;
   await openPromise;
@@ -605,7 +660,7 @@ function savedCard(item: ArchivedWorkSummary) {
       await refreshSavedWorks();
     },
     save: async copy => {
-      await store.save(copy, thumbnail);
+      await store.copyWork(project.id,copy,thumbnail);
       await refreshSavedWorks();
     },
     contribute: work => showExampleContribution(work, download),
@@ -758,7 +813,7 @@ async function start() {
   if (sharedUIEnabled) sharedUI = mountWebSharedEditor(app, {
     ensurePreview: async () => { if (autoTimer) clearTimeout(autoTimer); return ensureRuntime(); },
     flushEditor: () => { app.setSource(app.state.activePass, editor.view.state.doc.toString(), editor.language); },
-    previewModeChanged: () => { workspace.runtime?.setMode(app.state.project.preview.mode); workspace.runtime?.setMesh(app.state.project.preview.mesh); },
+    previewModeChanged: () => { const {mode,mesh}=app.state.project.preview; workspace.runtime?.selectPreview(mode,mesh); },
     playbackChanged: () => {},
     compiled: () => { sync(); renderDiagnostics(); },
     saved: showSaveSuccess,
@@ -772,21 +827,32 @@ async function start() {
   workspace.platform.rpc.connect(window.haiyueEditorIPC);
   workspace.onCompiled = renderDiagnostics;
   $('gallery-search').before(button('批量整理',()=>void run(async()=>{await (await import('./bulk.js')).organize(store,refreshSavedWorks,download)}),'secondary'))
-  const tabs=workspaceTabs(app,editor,open,()=>saveBase,selectPass,productTools.launch,()=>void open(createPreferred()));
+  const tabs=workspaceTabs(app,editor,open,()=>saveBase,selectPass,productTools.launch,()=>void open(createPreferred()),store);
   workspace.onOpen = () => {
-    saveBase=null;
+    saveBase=null;sceneEdit=undefined;
+    const runtime=workspace.runtime;
+    if(runtime)runtime.sceneRequest={id:app.state.project.id,draft:useSceneDraft};
+    const draft=useSceneDraft;
     channelPicker.close();uploadTarget=undefined;
     editorReturnRoute = route === 'tutorial' ? 'tutorial/' + tutorial.currentId : route === 'practice' ? 'practice/'+practice.currentId : 'gallery';
     opened = true; openedRevision = workspace.document.revision; ++openSequence;
     editor.reset(); editor.show(app.state.activePass, sourceOf(workspace.document.state, app.state.activePass), languageOf(workspace.document.state, app.state.activePass));
     controlSignature = ''; revision = 0; setRoute('editor'); changed();
-    openPromise = (async () => { const owner=app.state.session;await run(compile);if(app.state.session===owner)tabs.opened(); })();
+    openPromise = (async () => { const owner=app.state.session;await run(compile);
+      const r=workspace.runtime;
+      if(draft&&r&&app.state.session===owner){
+        await r.sceneReady;
+        if(app.state.session===owner&&r.loadedSceneDraft&&!sceneEdit)recordScene(r);
+      }
+      if(app.state.session===owner){useSceneDraft=false;if(!readOnlyPayload)tabs.opened();}
+     })();
   };
   workspace.document.subscribe(changed);
   Object.defineProperty(window, 'shaderEditor', { value: Object.freeze({
     open: (project: ShaderProject) => open(project), create: () => open(createPreferred()), compile,
     translateGlsl, translateHlsl, translateWgsl, exportShadertoy: () => exportShadertoy(workspace.document.serialize()), getProject: () => workspace.document.serialize(), getStatus: () => workspace.runtime?.status() ?? null, getSharedUI: () => sharedUI?.diagnostics() ?? null, getApplicationState: () => app.state, save,
   }), configurable: true });
+  window.addEventListener('shaderlab-inspect',()=>{void run(()=>productTools.inspection())});
   window.addEventListener('shaderlab-functions',e=>void import('./functionLab.js').then(m=>m.functionLab((e as CustomEvent).detail)))
   const disposeCommands=installCommands(app,editor,selectPass,compile,save,exportProject,()=>creationTools.engineExport(true),tabs.layout,productTools.launch,()=>open(createPreferred()));
   bind('dismiss-notice', () => { $('notice').hidden = true; });
@@ -803,7 +869,7 @@ async function start() {
     clearReadOnly();
     if (hash === 'practice' || hash.startsWith('practice/')) setRoute(hash);
     else if (hash === 'tutorial' || hash.startsWith('tutorial/')) setRoute(hash);
-    else if (hash === 'editor') { if (!opened) await open(createPreferred()); else setRoute('editor'); }
+    else if (hash === 'editor') { if (!opened) {if(!await tabs.resume())await open(createPreferred())} else setRoute('editor'); }
     else setRoute('gallery');
   }); });
   bind('nav-gallery', () => setRoute('gallery')); bind('back-gallery', () => {
@@ -815,10 +881,22 @@ async function start() {
   bind('retry-example-previews', generateExampleThumbnails);
   bind('retry-published-examples', refreshPublishedExamples);
   document.querySelector<HTMLAnchorElement>('.brand')!.onclick = event => { event.preventDefault(); setRoute('gallery'); };
-  bind('nav-editor', async () => { if (!opened) await open(createPreferred()); else { setRoute('editor'); await ensureRuntime(); } });
+  bind('nav-editor', async () => { if (!opened) {if(!await tabs.resume())await open(createPreferred())} else { setRoute('editor'); await ensureRuntime(); } });
   bind('import-project', () => $<HTMLInputElement>('project-input').click());
   $<HTMLInputElement>('project-input').onchange = () => { void run(async () => {
-    const input = $<HTMLInputElement>('project-input'), file = input.files?.[0]; input.value = ''; if (!file) return;
+    const input = $<HTMLInputElement>('project-input'), files=Array.from(input.files??[]),file = files[0]; input.value = ''; if (!file) return;
+    if(/\.zip$/i.test(file.name)){
+      const {restoreBackup}=await import('./backupRestore.js');
+      const warnings:string[]=[];let restored:string[]=[];
+      const count=await restoreBackup(store,files,{restored:ids=>restored=ids,warn:m=>warnings.push(m)});
+      if(count!==undefined){
+        await refreshSavedWorks();
+        if(restored.length===1)await recovery.openWork(restored[0]!);
+        notice(['恢复作品 '+count,...warnings].join(' · '),!!warnings.length);
+      }
+      return;
+    }
+    if(files.length!==1)throw Error('请选择一个工程或一套 ZIP 分包');
     pendingImport = file;
     if(opened&&workspace.document.dirty)await app.saveDraft();
     if (await app.pick(true)) { void workspace.runtime?.setSoundAudible(false); workspace.onOpen?.(); await openPromise; }
@@ -903,7 +981,7 @@ async function start() {
   }
   $('pass-enabled').addEventListener('checked-change', () => { void run(async () => { if (app.state.activePass === 'common') return; workspace.setEnabled(app.state.activePass, $<HYCheckbox>('pass-enabled').checked); await compile(); }); });
   if (!sharedUI) { bind('play-pause', () => app.dispatch({ type: 'preview.play', value: !app.state.playing })); bind('reset-time', () => app.dispatch({ type: 'preview.reset' })); bind('step-frame', () => app.dispatch({ type: 'preview.step' })); }
-  bind('reset-camera', () => workspace.runtime?.resetCamera());
+  bind('reset-camera', () => {workspace.runtime?.resetCamera();workspace.runtime?.sceneEdited()});
   bind('fullscreen', () => document.fullscreenElement ? document.exitFullscreen() : $('viewport').requestFullscreen());
   bind('capture', async () => { const result = await (await ensureRuntime()).readImage(); const url = imageDataUrl(result, result.width); const a = document.createElement('a'); a.href = url; a.download = `${basename()}.png`; a.click(); });
   for (const kind of ['image', 'video'] as const) $<HTMLInputElement>(kind === 'video' ? 'video-input' : 'texture-input').onchange = () => { void run(async () => {
@@ -943,6 +1021,19 @@ async function start() {
     parameters: () => { void run(productTools.parameters); },
     hya: () => { void run(() => creationTools.engineExport(true)); },
     project: () => { void run(() => { sharedUI?.controller.flushEdits(); exportProject(); }); },
+    full:()=>void run(async()=>{
+      sharedUI?.controller.flushEdits();
+      const snapshot=workspace.document.serialize(),name=basename();
+      const {fullBackup}=await import('./backupPack.js');
+      const parts=await fullBackup(snapshot,workspace.runtime);
+      if(parts.length===1){download(parts[0]!,name+'.zip','application/zip');return}
+      const {productDialog,action}=await import('./toolDialog.js');
+      const panel=productDialog('完整工程 · 请下载全部分包，导入时一起选择');
+      parts.forEach((part,i)=>{
+        const title=name+'-'+(i+1)+'.zip';
+        panel.body.append(action(title,()=>download(part,title,'application/zip')));
+      });
+    }),
     engine: () => { void run(() => creationTools.engineExport()); },
     glsl: () => { void run(showShadertoyExport); },
     image: () => productTools.sharing('png'),
@@ -951,7 +1042,7 @@ async function start() {
   });
   window.addEventListener('keydown', event => { if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') { if(route!=='editor')return;event.preventDefault();void run(save); } });
   window.addEventListener('beforeunload', event => { if(opened&&workspace.document.dirty)void app.saveDraft().catch(()=>{});if (hasUnsavedChanges()) { event.preventDefault(); event.returnValue = ''; } });
-  window.addEventListener('pagehide', () => { const closing=opened&&workspace.document.dirty?app.saveDraft():app.whenWritesSettled().then(()=>false);disposed = true;if(draftTimer)clearTimeout(draftTimer); if (autoTimer) clearTimeout(autoTimer); document.removeEventListener('visibilitychange', resumeThumbnails);saveIndicatorOff();localeOff();tabs.dispose();disposeCommands();workbench.dispose();productTools.dispose();library.dispose();disposeSettings();uploadCube.dispose(); channelPicker.dispose();sharedUI?.dispose(); notifications.remove();toasts.remove(); disposeUI(); tutorial.dispose(); practice.dispose(); wgslPreview.destroy(); generatedPreview.destroy(); shadertoyPreview.destroy(); glslEditor.destroy(); editor.destroy();void closing.catch(()=>{}).finally(async()=>{await workspace.dispose();await store.close();}); }, { once: true });
+  window.addEventListener('pagehide', () => { const closing=opened&&workspace.document.dirty?app.saveDraft():app.whenWritesSettled().then(()=>false);disposed = true;if(draftTimer)clearTimeout(draftTimer); if (autoTimer) clearTimeout(autoTimer); document.removeEventListener('visibilitychange', resumeThumbnails);saveIndicatorOff();localeOff();tabs.dispose();window.removeEventListener('shaderlab-snippet',collectSnippet);disposeCommands();workbench.dispose();productTools.dispose();library.dispose();disposeSettings();uploadCube.dispose(); channelPicker.dispose();sharedUI?.dispose(); notifications.remove();toasts.remove(); disposeUI(); tutorial.dispose(); practice.dispose(); wgslPreview.destroy(); generatedPreview.destroy(); shadertoyPreview.destroy(); glslEditor.destroy(); editor.destroy();void closing.catch(()=>{}).finally(async()=>{await workspace.dispose();await store.close();}); }, { once: true });
   window.haiyueEditorHost?.onSaveAndClose(async () => { const session=app.state.session;try { await save(); return session===app.state.session&&!workspace.document.dirty; } catch { return false; } });
   try { await refreshSavedWorks(); } catch (error) { notice(`无法读取 Gallery：${String(error)}。原有数据保留，可导入工程继续创作。`, true); }
   let recoveredDrafts = 0;
@@ -968,6 +1059,7 @@ async function start() {
   if(opened||location.hash.slice(1)!==initialRoute)return;
   if(initialRoute.startsWith('view/'))await showReadOnly(initialRoute.slice(5));
   else if (initialRoute === 'editor') {
+    if(await tabs.resume())return;
     let latest:Awaited<ReturnType<typeof store.loadWork>>=null;
     if(saved[0])try{latest=await store.loadWork(saved[0].project.id);}catch(error){notice(String(error),true);}
     if(!opened&&location.hash.slice(1)===initialRoute){

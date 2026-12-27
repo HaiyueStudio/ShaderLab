@@ -105,7 +105,7 @@ export function createRecoveryUI(ports:Ports){
         if(view.root.open){view.root.close();await history()}
       }),button('从此版本创建分支',async()=>{
         const copy={...project,id:crypto.randomUUID(),name:(project.name+' · '+(entry.label||'分支')).slice(0,60),updatedAt:new Date().toISOString()}
-        await store.archive.saveChecked(copy,null);await ports.refresh();view.root.close()
+        await store.copyWork(owner.id,copy);await ports.refresh();view.root.close()
       }))
       for(const [scope,title] of [['pass',L('仅恢复此页','Restore pass')],['parameters',L('仅恢复参数与预设','Restore parameters')],['channels',L('仅恢复此页通道','Restore channels')]] as const){
         preview.append(button(title,async()=>{

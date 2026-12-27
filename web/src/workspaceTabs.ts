@@ -1,8 +1,18 @@
+import { icon } from './icons.js';
+import type { GalleryStore } from './storage.js';
 import type { ShaderApplication } from '../../shared/dist/application/application.js';
 import { codeTabs, type CodeId, type ShaderProject } from './model.js';
 import type { CodeEditor } from './codeEditor.js';
 import { action, productElement as el } from './toolDialog.js';
-type Tab = { project: Readonly<ShaderProject>; base: string | null; dirty: boolean; pass: CodeId };
+type Tab = {
+  id: string;
+  name: string;
+  pinned: boolean;
+  project?: Readonly<ShaderProject>;
+  base: string | null;
+  dirty: boolean;
+  pass: CodeId;
+};
 const panels: Record<string, string> = {
   'parameters-dialog': 'parameters-button',
   'material-panel': 'material-button',
@@ -12,11 +22,12 @@ const panels: Record<string, string> = {
 export function workspaceTabs(
   app: ShaderApplication,
   editor: CodeEditor,
-  open: (p: ShaderProject, fork?: boolean, base?: string | null) => Promise<void>,
+  open: (p: ShaderProject, fork?: boolean, base?: string | null, draft?: boolean) => Promise<void>,
   base: () => string | null,
   select: (id: CodeId) => void,
   launch: (id: string) => unknown,
   create: () => void,
+  store: GalleryStore,
 ) {
   const tabs = new Map<string, Tab>(),
     closed: Tab[] = [];
@@ -25,7 +36,32 @@ export function workspaceTabs(
   split.before(strip);
   let current = '',
     switching = false;
+  const key = 'shaderlab.workspace.tabs.v1';
+  let previous = '',
+    drag = '';
+  try {
+    const state = JSON.parse(sessionStorage.getItem(key) ?? localStorage.getItem(key) ?? 'null');
+    if (Array.isArray(state?.tabs)) {
+      for (const { id, name, pass, pinned, dirty } of state.tabs.slice(0, 48)) {
+        if (typeof id === 'string' && typeof name === 'string')
+          tabs.set(id, { id, name, pass, pinned: !!pinned, dirty: !!dirty, base: null });
+      }
+      if (tabs.has(state.active)) previous = state.active;
+    }
+  } catch {}
+  function persist() {
+    if (!current || document.body.classList.contains('readonly-player')) return;
+    try {
+      const data = JSON.stringify({
+        active: current,
+        tabs: [...tabs.values()].map(({ id, name, dirty, pass, pinned }) => ({ id, name, dirty, pass, pinned })),
+      });
+      sessionStorage.setItem(key, data);
+      localStorage.setItem(key, data);
+    } catch {}
+  }
   const remember = () => {
+    persist();
     if (!current) return;
     const key = 'shaderlab.workspace.' + current;
     try {
@@ -43,27 +79,105 @@ export function workspaceTabs(
     } catch {}
   };
   const switchTo = async (tab: Tab) => {
-    if (switching || tab.project.id === current) return;
+    if (!tab || switching || tab.id === current) return false;
     switching = true;
     try {
       remember();
-      await open(structuredClone(tab.project), false, tab.base);
-      if (tab.dirty) app.markModified();
-      if (codeTabs(tab.project).includes(tab.pass)) select(tab.pass);
+      let project = tab.project,
+        dirty = tab.dirty,
+        pass = tab.pass,
+        version = tab.base;
+      if (!project) {
+        const draft = dirty ? await store.archive.restoreDraft(tab.id) : null;
+        const work = draft ?? (await store.loadWork(tab.id));
+        if (!work) {
+          tabs.delete(tab.id);
+          draw();
+          return false;
+        }
+        project = work.project;
+        version = work.base;
+        dirty = !!draft;
+        if (draft) pass = draft.pass;
+      }
+      await open(structuredClone(project), false, version, dirty);
+      if (dirty) app.markModified();
+      if (codeTabs(project).includes(pass)) select(pass);
+      return true;
     } finally {
       switching = false;
     }
   };
+  async function resume() {
+    if (current || !previous) return false;
+    const t = tabs.get(previous);
+    previous = '';
+    if (t && (await switchTo(t))) return true;
+    // The active tab can reference a discarded draft. Prefer another restorable tab.
+    for (const candidate of tabs.values()) {
+      if (await switchTo(candidate)) return true;
+    }
+    return false;
+  }
+  function reorder(ids: string[]) {
+    const entries = ids
+      .map((id) => tabs.get(id)!)
+      .filter(Boolean)
+      .sort((a, b) => Number(b.pinned) - Number(a.pinned));
+    tabs.clear();
+    for (const t of entries) tabs.set(t.id, t);
+    draw();
+  }
+  function closeOthers() {
+    for (const [id, t] of tabs)
+      if (id !== current && !t.pinned) {
+        closed.unshift(t);
+        tabs.delete(id);
+      }
+    closed.length = Math.min(8, closed.length);
+    draw();
+  }
   function draw() {
-    strip.hidden = tabs.size <= 1 && !closed.length;
+    persist();
+    strip.hidden = tabs.size <= 1 && !closed.length && !tabs.get(current)?.pinned;
     strip.replaceChildren();
     for (const [id, t] of tabs) {
-      const b = action((t.dirty ? '● ' : '') + t.project.name, () => switchTo(tabs.get(id)!));
+      const b = action((t.dirty ? '● ' : '') + t.name, () => switchTo(tabs.get(id)!));
       b.setAttribute('aria-pressed', String(id === current));
-      const x = action('×', async () => {
+      b.draggable = true;
+      b.dataset.work = id;
+      b.title = '拖动排序 · Alt + [ / ] 切换 · Alt + Shift + T 重新打开';
+      b.ondragstart = (e) => {
+        drag = id;
+        e.dataTransfer!.setData('application/x-shaderlab-tab', id);
+      };
+      b.ondragend = () => (drag = '');
+      b.ondragover = (e) => {
+        if (drag && tabs.get(drag)?.pinned === t.pinned) e.preventDefault();
+      };
+      b.ondrop = (e) => {
+        e.preventDefault();
+        const ids = [...tabs.keys()],
+          at = ids.indexOf(drag);
+        if (at === -1 || tabs.get(drag)?.pinned !== t.pinned) return;
+        const to = ids.indexOf(id);
+        ids.splice(at, 1);
+        ids.splice(to, 0, drag);
+        drag = '';
+        reorder(ids);
+      };
+      const pin = action('', () => {
+        const tab = tabs.get(id)!;
+        tab.pinned = !tab.pinned;
+        reorder([...tabs.keys()]);
+      });
+      pin.append(icon('star', 13));
+      pin.ariaLabel = pin.title = (t.pinned ? '取消固定 ' : '固定 ') + t.name;
+      pin.setAttribute('aria-pressed', String(t.pinned));
+      const x = action('', async () => {
         const old = tabs.get(id)!;
         if (id === current) {
-          const next = Array.from(tabs.values()).find((v) => v.project.id !== id);
+          const next = Array.from(tabs.values()).find((v) => v.id !== id);
           if (!next || switching) return;
           await switchTo(next);
           if (current === id) return;
@@ -73,17 +187,18 @@ export function workspaceTabs(
         tabs.delete(id);
         draw();
       });
-      x.ariaLabel = '关闭 ' + t.project.name;
-      x.hidden = tabs.size === 1;
-      strip.append(b, x);
+      x.append(icon('close', 13));
+      x.ariaLabel = '关闭 ' + t.name;
+      x.hidden = tabs.size === 1 || t.pinned;
+      strip.append(pin, b, x);
     }
-    strip.append(action('＋', create));
+    strip.append(action('新建', create));
+    if (tabs.size > 1) strip.append(action('关闭其他', closeOthers));
     if (closed.length)
       strip.append(
         action('重新打开', async () => {
           const tab = closed[0]!;
-          await switchTo(tabs.get(tab.project.id) ?? tab);
-          closed.shift();
+          if (await switchTo(tabs.get(tab.id) ?? tab)) closed.shift();
           draw();
         }),
       );
@@ -93,8 +208,17 @@ export function workspaceTabs(
     const { project, activePass, revision, savedRevision } = app.state;
     const old = tabs.get(current),
       dirty = revision !== savedRevision;
-    tabs.set(current, { project, pass: activePass, dirty, base: base() });
-    if (!old || dirty !== old.dirty || old.project.name !== project.name) draw();
+    tabs.set(current, {
+      id: current,
+      name: project.name,
+      pinned: old?.pinned ?? false,
+      project,
+      pass: activePass,
+      dirty,
+      base: base(),
+    });
+    if (!old || dirty !== old.dirty || old.name !== project.name) draw();
+    else if (old.pass !== activePass) persist();
   }
   let owner = app.state.session;
   const off = app.subscribe(() => {
@@ -110,7 +234,7 @@ export function workspaceTabs(
     sync();
     for (const [id, v] of tabs) {
       if (tabs.size <= 12) break;
-      if (!v.dirty && id !== current) tabs.delete(id);
+      if (!v.dirty && !v.pinned && id !== current) tabs.delete(id);
     }
     draw();
     const session = app.state.session;
@@ -155,15 +279,45 @@ export function workspaceTabs(
     )[name];
     if (id) await pin(id);
   }
+  const shortcuts = (e: KeyboardEvent) => {
+    if (
+      !e.altKey ||
+      e.ctrlKey ||
+      e.metaKey ||
+      app.state.route !== 'editor' ||
+      document.querySelector('dialog:modal') ||
+      switching
+    )
+      return;
+    const ids = [...tabs.keys()],
+      i = ids.indexOf(current);
+    if (i < 0) return;
+    if (e.shiftKey && e.code === 'KeyT' && closed.length) {
+      e.preventDefault();
+      const t = closed[0]!;
+      void switchTo(tabs.get(t.id) ?? t).then((ok) => {
+        if (ok) {
+          closed.shift();
+          draw();
+        }
+      });
+    } else if (e.code === 'BracketLeft' || e.code === 'BracketRight') {
+      e.preventDefault();
+      void switchTo(tabs.get(ids[(i + (e.code === 'BracketLeft' ? -1 : 1) + ids.length) % ids.length]!)!);
+    }
+  };
+  window.addEventListener('keydown', shortcuts, true);
   window.addEventListener('pagehide', remember);
   return {
     opened,
+    resume,
     remember,
     sync,
     layout,
     dispose: () => {
       remember();
       off();
+      window.removeEventListener('keydown', shortcuts, true);
       window.removeEventListener('pagehide', remember);
     },
   };

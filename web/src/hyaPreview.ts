@@ -15,15 +15,16 @@ export async function previewHya(
   readGyro: () => readonly [number, number, number],
   cover: HTMLCanvasElement,
   difference: (percent: number) => void,
-  cadence?:(fps:number)=>void,
-  compare?:(t:number,mouse:number[],gyro:readonly [number,number,number])=>void,
+  cadence?: (fps: number) => void,
+  compare?: (t: number, mouse: number[], gyro: readonly [number, number, number]) => void,
+  manual = false,
 ) {
   const doc = parseAnimation(bytes.slice().buffer, createAnimationShaderParseOptions());
-  let motion=readGyro()
+  let motion = readGyro();
   const effect = new AnimationShaderEffect(
     doc.nodes[0]!.components![0] as AnimationShaderEffectComponent,
     doc.resources.filter((r) => r.type === 'image'),
-    { device, signal, readGyro:()=>motion },
+    { device, signal, readGyro: () => motion },
   );
   try {
     await effect.ready;
@@ -55,7 +56,7 @@ export async function previewHya(
       },
       { once: true },
     );
-    let mouse=[0,0,0,0]
+    let mouse = [0, 0, 0, 0];
     let downX = 0,
       downY = 0;
     const pointer = (e: PointerEvent) => {
@@ -70,7 +71,7 @@ export async function previewHya(
         downX = -Math.abs(downX);
         downY = -Math.abs(downY);
       }
-      mouse=[x/canvas.width,y/canvas.height,downX/canvas.width,downY/canvas.height]
+      mouse = [x / canvas.width, y / canvas.height, downX / canvas.width, downY / canvas.height];
       effect.setMouse(x, y, downX, downY);
     };
     for (const event of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel'] as const)
@@ -80,21 +81,26 @@ export async function previewHya(
     const probe = sample.getContext('2d', { willReadFrequently: true })!;
     const groups = new WeakMap<GPUTexture, GPUBindGroup>();
     let first: Uint8ClampedArray | undefined,
-      previousTime = 0, checked = false;
-    let sampleTime=performance.now(),samples=0
-    const tick = () => {
-      const now=performance.now()
-      if(++samples&&now-sampleTime>=800){
-        cadence?.(samples*1000/(now-sampleTime))
-        sampleTime=now;samples=0
+      previousTime = 0,
+      checked = false;
+    let sampleTime = performance.now(),
+      samples = 0;
+    const tick = (forced?: number) => {
+      const now = performance.now();
+      if (++samples && now - sampleTime >= 800) {
+        cadence?.((samples * 1000) / (now - sampleTime));
+        sampleTime = now;
+        samples = 0;
       }
       if (signal.aborted) return;
-      const t = first ? (performance.now() - start) / 1000 : 0;
+      const t = forced ?? (first ? (performance.now() - start) / 1000 : 0);
       const checkEnd = !checked && doc.endBehavior === 'loop' && t >= doc.duration;
       const at = checkEnd ? Math.max(previousTime, doc.duration - 1 / (doc.frameRate ?? 60)) : t;
       previousTime = at;
-      const clock=doc.endBehavior==='loop'?at%doc.duration:doc.endBehavior==='hold'?Math.min(t,doc.duration):t
-      motion=readGyro();effect.apply(clock)
+      const clock =
+        doc.endBehavior === 'loop' ? at % doc.duration : doc.endBehavior === 'hold' ? Math.min(t, doc.duration) : t;
+      motion = readGyro();
+      effect.apply(clock);
       const texture = effect.texture!;
       const group =
         groups.get(texture) ??
@@ -116,7 +122,7 @@ export async function previewHya(
       pass.draw(3);
       pass.end();
       device.queue.submit([encoder.finish()]);
-      compare?.(clock,mouse,motion)
+      compare?.(clock, mouse, motion);
       if (!first) {
         cover.width = canvas.width;
         cover.height = canvas.height;
@@ -132,8 +138,19 @@ export async function previewHya(
         difference((100 * error) / (255 * end.length));
         checked = true;
       }
-      if (doc.endBehavior !== 'hold' || t < doc.duration) frame = requestAnimationFrame(tick);
+      if (!manual && (doc.endBehavior !== 'hold' || t < doc.duration)) frame = requestAnimationFrame(() => tick());
     };
+    if (manual)
+      return (time: number, values: number[]) => {
+        mouse = values;
+        effect.setMouse(
+          mouse[0]! * canvas.width,
+          mouse[1]! * canvas.height,
+          mouse[2]! * canvas.width,
+          mouse[3]! * canvas.height,
+        );
+        tick(time);
+      };
     tick();
   } catch (error) {
     effect.destroy();

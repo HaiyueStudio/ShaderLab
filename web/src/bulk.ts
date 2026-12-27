@@ -1,6 +1,6 @@
 import { action, productDialog, productElement as el, input, type ProductPorts } from './toolDialog.js';
 import type { GalleryStore } from './storage.js';
-import { FrameArchive } from '../../shared/dist/domain/sharing.js';
+import { BatchZip } from './batchZip.js';
 import { duplicateProject } from '../../shared/dist/domain/library.js';
 export async function organize(store: GalleryStore, refresh: () => Promise<void>, download: ProductPorts['download']) {
   const { works } = await store.listSummaries(),
@@ -19,15 +19,14 @@ export async function organize(store: GalleryStore, refresh: () => Promise<void>
   const run = async (mode: string) => {
     const selected = checks.filter((v) => v.field.checked);
     if (busy || !selected.length) return;
-    const zip = new FrameArchive(),
+    const zip = new BatchZip(),
       dest = folder.field.value.trim(),
       labels = tags.field.value
         .split(/[,，]/)
         .map((v) => v.trim())
         .filter(Boolean);
     busy = true;
-    let count = 0,
-      bytes = 0;
+    let count = 0;
     try {
       for (const item of selected) {
         if (!view.root.open) return;
@@ -36,16 +35,14 @@ export async function organize(store: GalleryStore, refresh: () => Promise<void>
         const { project, thumbnail } = work;
         if (mode === 'zip') {
           const data = new TextEncoder().encode(JSON.stringify(project));
-          bytes += data.length;
-          if (bytes > 128 * 1024 ** 2) throw Error('ZIP 超过 128 MiB，请分批导出');
           zip.add(
             'projects/' + (count + 1) + '-' + project.name.replace(/[^一-鿿\w -]/g, '_').slice(0, 55) + '.hyshader',
             data,
           );
         } else if (mode === 'copy')
-          await store.archive.saveChecked(
+          await store.copyWork(
+            project.id,
             duplicateProject(project, crypto.randomUUID(), new Date().toISOString()),
-            null,
             thumbnail,
           );
         else {
@@ -57,7 +54,7 @@ export async function organize(store: GalleryStore, refresh: () => Promise<void>
         view.error.textContent = ++count + ' / ' + selected.length;
         if (mode !== 'zip') item.field.checked = false;
       }
-      if (mode === 'zip') download(zip.finish(), 'ShaderLab-works.zip', 'application/zip');
+      if (mode === 'zip') zip.save(view.body,download,'ShaderLab-works');
     } finally {
       busy = false;
       if (mode !== 'zip') await refresh();

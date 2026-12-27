@@ -4,6 +4,7 @@ import {inputPanel} from './inputPanel.js';
 import {materialPanel} from './materialPanel.js';
 import {sharing as showMedia} from './mediaExport.js';
 import {inspection} from './inspectionPanel.js';
+import {visible,sliderPosition,sliderValue,displayOptions} from './parameterDisplay.js';
 import {parameterControls,timeline} from './timeline.js';
 import { icon, withIcon } from './icons.js';
 import {localizeText} from '../../shared/dist/views/i18n.js';
@@ -37,12 +38,32 @@ export function installProductTools(p:ProductPorts){
     else p.runtime()?.setParameters(values);
     p.changed();view.error.textContent='';}catch(e){view.error.textContent=String(e);}};
   const draw=()=>{view.body.replaceChildren(productElement('p',L('在代码中用 iParams[槽位].x 读取数值和开关，.rgb 读取颜色。调整立即生效，无需重新编译。','Read iParams[slot].x for numbers and switches, .rgb for colors. Adjustments update without compilation.'),'muted'));
+   const current=p.app.state.project.parameters??[];
+   const reveal=input('显示隐藏参数','','checkbox');
+   if(current.some(v=>v.visibleIf)){
+     reveal.field.checked=view.root.dataset.reveal==='yes';
+     reveal.field.onchange=()=>{view.root.dataset.reveal=reveal.field.checked?'yes':'no';draw()};
+     view.body.append(reveal.row);
+   }
    const appendCard=parameterControls(view.body,p,values=>{update(values);draw();});
-   for(const param of p.app.state.project.parameters??[]){const card=productElement('section','','parameter-card'),title=input(L('名称','Name'),param.name);title.field.maxLength=60;title.field.onchange=()=>{update((p.app.state.project.parameters??[]).map(v=>v.slot===param.slot?{...v,name:title.field.value}:v));};card.append(title.row,productElement('code',`iParams[${param.slot}]${param.kind==='color'?'.rgb':'.x'}`));
-    const value=input(L('值','Value'),String(param.value),param.kind==='float'?'range':param.kind==='color'?'color':'checkbox');value.field.dataset.slot=String(param.slot);value.field.checked=param.value===true;if(param.kind==='float'){value.field.min=String(param.min);value.field.max=String(param.max);value.field.step=String(param.step);value.field.value=String(param.value);}const output=productElement('output',String(param.value));value.row.append(output);value.field.oninput=()=>{const next:ParameterValue=param.kind==='float'?Number(value.field.value):param.kind==='bool'?value.field.checked:value.field.value;update((p.app.state.project.parameters??[]).map(v=>v.slot===param.slot?{...v,value:next}:v));output.textContent=String(next);if(param.kind==='color')view.body.querySelector('[data-gradient="'+param.slot+'"]')?.dispatchEvent(new Event('palette'));};if(param.control?.type!=='enum')card.append(value.row);
+   for(const param of current){
+     if(!reveal.field.checked&&!visible(param,current))continue;
+     const card=productElement('section','','parameter-card'),title=input(L('名称','Name'),param.name);title.field.maxLength=60;title.field.onchange=()=>{update((p.app.state.project.parameters??[]).map(v=>v.slot===param.slot?{...v,name:title.field.value}:v));};card.append(title.row,productElement('code',`iParams[${param.slot}]${param.kind==='color'?'.rgb':'.x'}`));
+    const value=input(L('值','Value'),String(param.value),param.kind==='float'?'range':param.kind==='color'?'color':'checkbox');value.field.dataset.slot=String(param.slot);value.field.checked=param.value===true;if(param.kind==='float'){value.field.min=String(param.mapping?0:param.min);
+     value.field.max=String(param.mapping?10000:param.max);
+     value.field.step=String(param.mapping?1:param.step);
+     value.field.value=String(sliderPosition(param,Number(param.value)));}
+     const format=(n:ParameterValue)=>String(n)+(param.unit?' '+param.unit:'');
+     const output=productElement('output',format(param.value));value.row.append(output);value.field.oninput=()=>{const next:ParameterValue=param.kind==='float'?sliderValue(param,Number(value.field.value)):param.kind==='bool'?value.field.checked:value.field.value;update((p.app.state.project.parameters??[]).map(v=>v.slot===param.slot?{...v,value:next}:v));output.textContent=format(next);if(param.kind==='bool'&&current.some(v=>v.visibleIf?.slot===param.slot))draw();if(param.kind==='color')view.body.querySelector('[data-gradient="'+param.slot+'"]')?.dispatchEvent(new Event('palette'));};if(param.control?.type!=='enum')card.append(value.row);
     widget(card,param,p,update);
+    displayOptions(card,param,current,next=>{
+      update((p.app.state.project.parameters??[]).map(q=>q.slot===param.slot?{...next,name:q.name,value:q.value}:q));draw();
+    });
     if(param.kind==='float'&&param.control?.type!=='enum'){const range=productElement('div','','product-row');for(const key of ['min','max','step'] as const){const f=input(key,String(param[key]),'number');f.field.onchange=()=>{const n=Number(f.field.value),next={...(p.app.state.project.parameters??[]).find(v=>v.slot===param.slot)!,[key]:n};next.value=Math.max(next.min!,Math.min(next.max!,Number(next.value)));next.initial=Math.max(next.min!,Math.min(next.max!,Number(next.initial)));const presets=(p.app.state.project.parameterPresets??[]).map(v=>({...v,values:{...v.values,...(Object.hasOwn(v.values,String(param.slot))?{[param.slot]:Math.max(next.min!,Math.min(next.max!,Number(v.values[String(param.slot)])))}:{})}}));update((p.app.state.project.parameters??[]).map(v=>v.slot===param.slot?next:v),presets);draw();};range.append(f.row);}card.append(range);}
-    card.append(action(L('设为默认','Set as default'),()=>{update((p.app.state.project.parameters??[]).map(v=>v.slot===param.slot?{...v,initial:v.value}:v));draw();}),action(L('重置','Reset'),()=>{update((p.app.state.project.parameters??[]).map(v=>v.slot===param.slot?{...v,value:v.initial}:v));draw();}),action(L('移除','Remove'),()=>{const presets=(p.app.state.project.parameterPresets??[]).map(v=>({...v,values:Object.fromEntries(Object.entries(v.values).filter(([slot])=>slot!==String(param.slot)))}));update((p.app.state.project.parameters??[]).filter(v=>v.slot!==param.slot).map(v=>{if(!v.control?.slots.includes(param.slot))return v;const {control,...rest}=v;return rest}),presets);draw();}));appendCard(card,param);
+    card.append(action(L('设为默认','Set as default'),()=>{update((p.app.state.project.parameters??[]).map(v=>v.slot===param.slot?{...v,initial:v.value}:v));draw();}),action(L('重置','Reset'),()=>{update((p.app.state.project.parameters??[]).map(v=>v.slot===param.slot?{...v,value:v.initial}:v));draw();}),action(L('移除','Remove'),()=>{const presets=(p.app.state.project.parameterPresets??[]).map(v=>({...v,values:Object.fromEntries(Object.entries(v.values).filter(([slot])=>slot!==String(param.slot)))}));update((p.app.state.project.parameters??[]).filter(v=>v.slot!==param.slot).map(v=>{if(v.visibleIf?.slot===param.slot||v.driver?.slot===param.slot){
+       v={...v};if(v.visibleIf?.slot===param.slot)delete v.visibleIf;if(v.driver?.slot===param.slot)delete v.driver;
+    }
+    if(!v.control?.slots.includes(param.slot))return v;const {control,...rest}=v;return rest}),presets);draw();}));appendCard(card,param);
    }
    addControls(view.body,p,update,draw);
    const add=productElement('div','','product-row');for(const kind of ['float','color','bool'] as const)add.append(withIcon(action(L({float:'滑块',color:'颜色',bool:'开关'}[kind],{float:'Slider',color:'Color',bool:'Switch'}[kind]),()=>{const values=[...p.app.state.project.parameters??[]];values.push(nextParameter(values,kind));update(values);draw();}),'plus'));view.body.append(add,productElement('h3',L('预设','Presets')));

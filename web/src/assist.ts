@@ -157,6 +157,7 @@ class Swatch extends WidgetType {
     input.className = 'shader-color';
     input.value = this.value;
     input.ariaLabel = this.value;
+    input.title = this.value + ' · 编辑 RGB，保留透明度';
     input.onchange = () => {
       const to = this.start + this.text.length;
       if (view.state.doc.sliceString(this.start, to) !== this.text) return;
@@ -165,38 +166,57 @@ class Swatch extends WidgetType {
         : input.value
             .slice(1)
             .match(/../g)!
-            .map((v) => (parseInt(v, 16) / 255).toFixed(4))
+            .map(
+              (v, i) =>
+                (parseInt(v, 16) / 255).toFixed(4) + (this.text.split(',')[i]!.trim().match(/[fh]$/)?.[0] ?? ''),
+            )
             .join(', ');
       view.dispatch({ changes: { from: this.start, to, insert }, userEvent: 'input.color' });
     };
     return input;
   }
 }
+export function literalColors(doc: string) {
+  const source = mask(doc),
+    marks: { start: number; text: string; value: string }[] = [];
+  const number = String.raw`(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?[fh]?`;
+  const re = new RegExp(
+    String.raw`\b(?:vec[34](?:[fh]|\s*<\s*f(?:16|32)\s*>)?|(?:float|half)[34])\s*\(\s*(${number}\s*,\s*${number}\s*,\s*${number})(?=\s*[,)])`,
+    'g',
+  );
+  for (const m of source.matchAll(re)) {
+    const text = m[1]!,
+      start = m.index + m[0].indexOf(text);
+    if (doc.slice(start, start + text.length) !== text) continue;
+    const values = text.split(',').map((x) => parseFloat(x));
+    if (values.some((x) => x > 1)) continue;
+    marks.push({
+      text,
+      start,
+      value:
+        '#' +
+        values
+          .map((x) =>
+            Math.round(x * 255)
+              .toString(16)
+              .padStart(2, '0'),
+          )
+          .join(''),
+    });
+  }
+  for (const m of doc.matchAll(/#[\da-fA-F]{6}\b/g)) marks.push({ start: m.index, text: m[0], value: m[0] });
+  return marks;
+}
 function swatches(view: EditorView) {
   const marks = [];
-  for (const { from, to } of view.visibleRanges) {
-    const doc = view.state.doc.sliceString(from, to);
-    for (const m of doc.matchAll(
-      /#([\da-fA-F]{6})\b|\b(?:vec[34]f?|float[34])\s*\(\s*((?:[01]?\.\d+|[01])\s*,\s*(?:[01]?\.\d+|[01])\s*,\s*(?:[01]?\.\d+|[01]))(?=\s*[,)$])/g,
-    )) {
-      const text = m[2] ?? m[0],
-        start = from + m.index! + m[0].indexOf(text);
-      const value = m[2]
-        ? '#' +
-          text
-            .split(',')
-            .map((x) =>
-              Math.round(+x * 255)
-                .toString(16)
-                .padStart(2, '0'),
-            )
-            .join('')
-        : text;
-      if (value.length === 7)
-        marks.push(Decoration.widget({ widget: new Swatch(start, value, text), side: -1 }).range(start));
+  if (!view.state.readOnly)
+    for (const { from, to } of view.visibleRanges) {
+      for (const m of literalColors(view.state.doc.sliceString(from, to))) {
+        const start = from + m.start;
+        marks.push(Decoration.widget({ widget: new Swatch(start, m.value, m.text), side: -1 }).range(start));
+      }
     }
-  }
-  return Decoration.set(marks);
+  return Decoration.set(marks, true);
 }
 export const colorWidgets = ViewPlugin.fromClass(
   class {

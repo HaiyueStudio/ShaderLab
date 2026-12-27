@@ -1,3 +1,4 @@
+import { sliderPosition } from './parameterDisplay.js';
 import {
   withControl,
   type ShaderParameter,
@@ -27,28 +28,45 @@ export function dock(root: HTMLDialogElement, p: ProductPorts) {
     pinned.textContent = root.classList.contains('studio-docked') ? L('浮层', 'Float') : L('停靠', 'Dock');
   });
   close.after(pinned);
-  const title=root.querySelector('header')!;
-  const key='shaderlab.dock.'+root.id;
-  let start:number[]|undefined;
-  const fit=(x:number,y:number)=>{
-   root.style.left=Math.max(0,Math.min(innerWidth-root.offsetWidth,x))+'px';
-   root.style.top=Math.max(0,Math.min(innerHeight-55,y))+'px';
-   root.style.right='auto'
-  }
-  title.addEventListener('pointerdown',(e)=>{
-    if(!root.classList.contains('studio-docked')||(e.target as Element).closest('button'))return;
-    const r=root.getBoundingClientRect();start=[e.clientX-r.x,e.clientY-r.y];title.setPointerCapture(e.pointerId)
+  const title = root.querySelector('header')!;
+  const key = 'shaderlab.dock.' + root.id;
+  let start: number[] | undefined;
+  const fit = (x: number, y: number) => {
+    root.style.left = Math.max(0, Math.min(innerWidth - root.offsetWidth, x)) + 'px';
+    root.style.top = Math.max(0, Math.min(innerHeight - 55, y)) + 'px';
+    root.style.right = 'auto';
+  };
+  title.addEventListener('pointerdown', (e) => {
+    if (!root.classList.contains('studio-docked') || (e.target as Element).closest('button')) return;
+    const r = root.getBoundingClientRect();
+    start = [e.clientX - r.x, e.clientY - r.y];
+    title.setPointerCapture(e.pointerId);
   });
-  title.addEventListener('pointermove',e=>{if(start)fit(e.clientX-start[0]!,e.clientY-start[1]!)});
-  title.addEventListener('lostpointercapture',()=>{start=undefined});
-  root.addEventListener('pointerup',()=>{if(root.classList.contains('studio-docked'))try{
-   const r=root.getBoundingClientRect();localStorage.setItem(key,JSON.stringify([r.x,r.y,r.width,r.height]))
-  }catch{}});
-  pinned.addEventListener('click',()=>queueMicrotask(()=>{
-    if(root.classList.contains('studio-docked')){
-      try{const [x,y,w,h]=JSON.parse(localStorage.getItem(key)??'null');root.style.width=w+'px';root.style.height=h+'px';fit(x,y)}catch{}
-    }else root.removeAttribute('style')
-  }));
+  title.addEventListener('pointermove', (e) => {
+    if (start) fit(e.clientX - start[0]!, e.clientY - start[1]!);
+  });
+  title.addEventListener('lostpointercapture', () => {
+    start = undefined;
+  });
+  root.addEventListener('pointerup', () => {
+    if (root.classList.contains('studio-docked'))
+      try {
+        const r = root.getBoundingClientRect();
+        localStorage.setItem(key, JSON.stringify([r.x, r.y, r.width, r.height]));
+      } catch {}
+  });
+  pinned.addEventListener('click', () =>
+    queueMicrotask(() => {
+      if (root.classList.contains('studio-docked')) {
+        try {
+          const [x, y, w, h] = JSON.parse(localStorage.getItem(key) ?? 'null');
+          root.style.width = w + 'px';
+          root.style.height = h + 'px';
+          fit(x, y);
+        } catch {}
+      } else root.removeAttribute('style');
+    }),
+  );
   (close as HTMLElement).style.order = '1';
   const off = p.app.subscribe(() => {
     if (p.app.state.session !== owner || p.app.state.route !== 'editor') root.close();
@@ -85,9 +103,10 @@ export function widget(card: HTMLElement, param: ShaderParameter, p: ProductPort
     for (const [slot, value] of next) {
       const field = card.closest('dialog')?.querySelector<HTMLInputElement>('[data-slot="' + slot + '"]');
       if (field) {
-        field.value = String(value);
+        const target = values().find((v) => v.slot === slot);
+        field.value = String(target && typeof value === 'number' ? sliderPosition(target, value) : value);
         const out = field.parentElement?.querySelector('output');
-        if (out) out.textContent = String(value);
+        if (out) out.textContent = String(value) + (target?.unit ? ' ' + target.unit : '');
       }
     }
   };

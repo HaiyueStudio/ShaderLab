@@ -51,7 +51,10 @@ export function studioExtra<T>(key: string, value?: T): Promise<T | undefined> {
 export function deleteStudioExtras(id: string) {
   return transaction('readwrite', (store) => {
     store.delete('scene:' + id);
+    store.delete('scene-draft:' + id);
     store.delete('input:' + id);
+    for (const prefix of ['png-queue:', 'png-queue-source:', 'media-queue:', 'media-queue-source:'])
+      store.delete(prefix + id);
     return () => undefined;
   });
 }
@@ -68,4 +71,65 @@ export function restoreStudioExtra(key: string, value: unknown) {
       return () => undefined;
     }),
   );
+}
+
+export async function copyStudioExtras(from: string, to: string, scene?: unknown, track?: unknown) {
+  const [saved, input] = await Promise.all([
+    scene ?? studioExtra('scene:' + from),
+    track ?? studioExtra('input:' + from),
+  ]);
+  return transaction('readwrite', (store) => {
+    if (saved) store.add(saved, 'scene:' + to);
+    if (input) store.add(input, 'input:' + to);
+    return () => undefined;
+  });
+}
+export function commitScene(id: string, snapshot: unknown) {
+  return withStudioLock(id, () =>
+    transaction('readwrite', (store) => {
+      store.put(snapshot, 'scene:' + id);
+      store.delete('scene-draft:' + id);
+      return () => undefined;
+    }),
+  );
+}
+
+// Keep pending jobs and their immutable source in one IndexedDB transaction.
+// A version guard prevents a stale window replacing another window's queue.
+export function loadQueue<J, S>(id: string, key: string) {
+  return withStudioLock(id, () =>
+    transaction('readonly', (store) => {
+      const list = store.get(key),
+        snapshot = store.get(key.replace(':', '-source:'));
+      return () => ({
+        jobs: list.result?.jobs as J[] | undefined,
+        version: list.result?.version as string | undefined,
+        source: snapshot.result as S | undefined,
+      });
+    }),
+  );
+}
+export function saveQueue(id: string, key: string, version: string | undefined, jobs: unknown[], source: unknown) {
+  return withStudioLock(id, async () => {
+    const next = jobs.length ? crypto.randomUUID() : undefined;
+    const changed = await transaction('readwrite', (store) => {
+      const read = store.get(key);
+      const snapshot = key.replace(':', '-source:');
+      let ok = false;
+      read.onsuccess = () => {
+        if (read.result?.version !== version) return;
+        if (jobs.length) {
+          if (!read.result) store.put(source, snapshot);
+          store.put({ version: next, jobs }, key);
+        } else {
+          store.delete(key);
+          store.delete(snapshot);
+        }
+        ok = true;
+      };
+      return () => ok;
+    });
+    if (!changed) throw Error('其他窗口已调整队列，请重新打开面板');
+    return next;
+  });
 }

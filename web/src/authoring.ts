@@ -237,5 +237,26 @@ export function quickFixes(doc: string, lang: ShaderLanguage) {
       add(at, at, n === 4 ? ', 1.0' : ', 0.0', '补全向量分量');
     }
   }
+  if (lang === 'wgsl') {
+    for (const m of src.matchAll(
+      /\b(?:let|var|const)\s+\w+\s*:\s*(f32|i32|u32)\s*=\s*(-?(?:\d+\.?\d*|\.\d+)[fiu]?)\s*;/g,
+    )) {
+      const value = m[2]!,
+        type = m[1]!,
+        at = m.index + m[0].lastIndexOf(value);
+      if ((type === 'f32' ? /[iu]$/ : /[.f]/).test(value))
+        add(at, at + value.length, type + '(' + value + ')', '显式转换为 ' + type);
+    }
+    for (const m of src.matchAll(
+      /\b(?:let|var|const)\s+\w+\s*:\s*vec([234])f\s*=\s*(vec([234])f)\s*\(([^()]+)\)\s*;/g,
+    )) {
+      const args = m[4]!.split(','),
+        target = 'vec' + m[1] + 'f';
+      if (m[1] !== m[3] && (args.length === +m[1]! || args.length === 1)) {
+        const at = m.index + m[0].lastIndexOf(m[2]!);
+        add(at, at + m[2]!.length, target, '匹配声明类型 ' + target);
+      }
+    }
+  }
   return fixes;
 }

@@ -532,3 +532,15 @@ body:has(#tutorial-drawer[open]) {overflow:hidden}
 #hya-export>.recovery-error:not(:empty) {position:sticky;bottom:0;background:#101922;padding:12px 20px;z-index:2}
 #hya-export .hya-export-settings .product-field:has(input[type=checkbox]) {flex-direction:row;align-items:center;justify-content:flex-start}
 #hya-export .hya-export-settings input[type=checkbox] {order:-1}
+
+.cm-editor .cm-content.scrubbing,.cm-editor .cm-content.scrubbing *{cursor:ew-resize!important;user-select:none}
+.work-tabs [data-work]{max-width:180px}
+
+.node-viewport{position:relative}.pass-mini{display:block;width:160px;max-width:100%;border-radius:6px;background:#091420;cursor:crosshair}.pass-marquee{position:absolute;pointer-events:none;background:#50d1ec30;outline:1px solid #50d1ec;z-index:4}.pass-node:has([data-pick]:checked){outline:2px solid #43edca}
+#inspection-dialog pre button{white-space:normal;text-align:left;display:block;margin-bottom:4px;max-width:100%}
+
+.course-stages textarea{width:100%;min-height:170px;resize:vertical;background:#08121d;color:#bcebe3;border:1px solid #2d485e;border-radius:8px;padding:12px;font:13px/1.6 Consolas,monospace;box-sizing:border-box}
+.course-stages details{padding:10px 0;border-bottom:1px solid #253d50}.course-stages button,.lesson-notebook button{margin:4px}
+.course-stages pre,.lesson-notebook pre{white-space:pre-wrap;overflow-wrap:anywhere}
+
+.pixel-surface{position:relative;justify-self:center;overflow:hidden;margin:auto}.pixel-surface .inspection-image{display:block;height:auto}.probe-pins{pointer-events:none;position:absolute;inset:0}.probe-pins span{position:absolute;transform:translate(-50%,-50%);width:20px;height:20px;line-height:19px;text-align:center;font:600 12px/19px monospace;border-radius:50%;background:#081019ba;border:1px solid currentColor;box-shadow:0 0 0 1px #07101e}

@@ -25,7 +25,7 @@ export class ShaderApplication {
   private sourceHistory=new SourceHistory();
   private past:Readonly<ShaderProject>[]=[];
   private future:Readonly<ShaderProject>[]=[];
-  private lastEdit:{pass:CodeId;time:number}|undefined;
+  private lastEdit:{pass:CodeId;time:number;group:boolean|number}|undefined;
   private replaying=false;
   canUndoProject(){return !!this.past.length;}
   canRedoProject(){return !!this.future.length;}
@@ -57,7 +57,8 @@ export class ShaderApplication {
   get disposed() { return this.dead; }
   canUndoSource(pass=this.current.activePass){return this.sourceHistory.canUndo(pass);}
   canRedoSource(pass=this.current.activePass){return this.sourceHistory.canRedo(pass);}
-  markModified(){this.savedProject=undefined;this.lastDraft=undefined;this.update({savedRevision:0});}
+  private draftGeneration=0;
+  markModified(){this.draftGeneration++;this.savedProject=undefined;this.lastDraft=undefined;this.update({savedRevision:0});}
   /** Mirror a committed library change without marking any source edits as saved. */
   syncFavorite(id: string, favorite: boolean) {
     if (this.dead || this.current.project.id !== id) return;
@@ -135,15 +136,15 @@ export class ShaderApplication {
     this.current = { ...this.current, ...patch };
     for (const listener of [...this.listeners]) { if (this.dead) break; if (this.listeners.has(listener)) listener(); }
   }
-  private edit(project: ShaderProject,pass?:CodeId,group=false) {
+  private edit(project: ShaderProject,pass?:CodeId,group:boolean|number=false) {
     // Project branches are immutable between revisions. Avoid copying binary asset strings per keystroke.
     if(!this.replaying){
       const time=Date.parse(this.environment.clock.nowISO());
-      if(!group||!pass||this.lastEdit?.pass!==pass||time-this.lastEdit.time>600){
+      if(!group||!pass||this.lastEdit?.pass!==pass||this.lastEdit.group!==group||(group===true&&time-this.lastEdit.time>600)){
         this.past.push(this.current.project);
         if(this.past.length>60)this.past.shift();
       }
-      this.lastEdit=pass?{pass,time}:undefined;this.future=[];
+      this.lastEdit=pass?{pass,time,group}:undefined;this.future=[];
     }
     this.assertLive(); this.compileRequest?.abort(); this.openRequest?.abort();
     this.update({ project, revision: this.current.revision + 1,draft:{status:'idle'},
@@ -164,7 +165,7 @@ export class ShaderApplication {
     if (!this.dead && revision === this.current.revision)
       this.update({ compile: { ...this.current.compile, status: 'ready', acceptedRevision: revision } });
   }
-  setSource(pass: CodeId, source: string, language: ShaderLanguage,group=false) {
+  setSource(pass: CodeId, source: string, language: ShaderLanguage,group:boolean|number=false) {
     this.assertLive();
     if (!['common', 'sound', ...PASS_IDS].includes(pass)) throw new Error('Pass 不存在。');
     if (typeof source !== 'string' || source.length > LIMITS.code) throw new Error('单个 Pass 代码不能超过 100 KB。');
@@ -374,7 +375,10 @@ export class ShaderApplication {
   private async writeDraft(projects: ShaderServices['projects'], snapshot: ShaderProject, context: ShaderRequest) {
     // Recheck inside the queue: a previous write may have completed while waiting.
     if (this.hasDraft(context)) return;
+    // Edits to external scene assets can invalidate a draft without changing the source revision.
+    const generation = this.draftGeneration;
     await projects.saveDraft(snapshot,context);
+    if (generation !== this.draftGeneration) return;
     const {session,revision,activePass} = context;
     this.lastDraft = {session,revision,activePass};
   }

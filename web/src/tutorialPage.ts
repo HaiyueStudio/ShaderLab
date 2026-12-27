@@ -1,3 +1,4 @@
+import { stagePanel } from './courseStages.js';
 import { courses, courseProject } from './guidedProjects.js';
 import { notebook } from './lessonNotebook.js';
 import { icon, withIcon } from './icons.js';
@@ -214,27 +215,13 @@ export class TutorialPage {
     guides.append(element('summary', '', '项目实战 · 9 个项目'), labButton);
     courses.forEach(([title, ids, steps], i) => {
       const guide = element('details'),
-        tasks = element('ol'),
+        tasks = element('div', 'course-stages'),
         open = element('button', 'secondary', '在工作台打开项目');
       open.onclick = () => this.open(courseProject(i));
       guide.append(element('summary', '', title), tasks);
-      steps.split('|').forEach((step, j) => {
-        const row = element('li'),
-          box = element('input'),
-          key = 'shaderlab.tutorial.guide.' + i + '.' + j;
-        box.type = 'checkbox';
-        box.ariaLabel = step;
-        try {
-          box.checked = localStorage.getItem(key) === '1';
-        } catch {}
-        box.onchange = () => {
-          try {
-            localStorage.setItem(key, box.checked ? '1' : '0');
-          } catch {}
-        };
-        row.append(box, step);
-        tasks.append(row);
-      });
+      guide.ontoggle=()=>{
+        if(guide.open&&!tasks.childElementCount)steps.split('|').forEach((_,j)=>tasks.append(stagePanel(i,j,this.open)));
+      };
       for (const id of ids.split(' ')) guide.append(this.link(id, findTutorial(id).title), ' · ');
       guide.append(open);
       guides.append(guide);

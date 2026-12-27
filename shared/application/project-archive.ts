@@ -92,7 +92,7 @@ export class ProjectArchive {
     await this.saveChecked(project,undefined,thumbnail);
   }
   /** Compare and publish in one transaction, even when timestamps coincide. */
-  async saveChecked(project:ShaderProject,expected:SaveBase|undefined,thumbnail?:string,owner?:string){
+  async saveChecked(project:ShaderProject,expected:SaveBase|undefined,thumbnail?:string,owner?:string,scene=false){
     let version='';
     await this.edit(project,async(_tx,r,s)=>{
       if (r.draft && (same(r.draft.snapshot,s) ||
@@ -103,7 +103,7 @@ export class ProjectArchive {
       }
       const changed=!r.saved||!same(r.saved,s);
       if(changed) this.version(r,s,'saved','image');
-      version=r.saveToken=changed ? this.environment.ids.next() : token(r)!;
+      version=r.saveToken=changed||scene ? this.environment.ids.next() : token(r)!;
       r.saved=s;
       if(cameraFacing(project)) r.thumbnail='';
       else if(thumbnail!==undefined) r.thumbnail=thumbnail;
@@ -142,9 +142,9 @@ export class ProjectArchive {
       if(typeof meta.createdAt==='string'&&Number.isFinite(Date.parse(meta.createdAt)))v.createdAt=meta.createdAt
     }
   });}
-  async draft(project:ShaderProject,pass:CodeId='image',owner?:string,base?:SaveBase){await this.edit(project,async(_tx,r,s)=>{
+  async draft(project:ShaderProject,pass:CodeId='image',owner?:string,base?:SaveBase,scene=false){await this.edit(project,async(_tx,r,s)=>{
     if(r.draft&&Date.parse(r.draft.snapshot.project.updatedAt)>Date.parse(s.project.updatedAt)){if(!same(r.draft.snapshot,s))this.version(r,s,'draft-checkpoint',pass);return;}
-    if(r.saved&&same(r.saved,s)){if(!owner||!r.draft?.owner||r.draft.owner===owner)delete r.draft;return;}
+    if(!scene&&r.saved&&same(r.saved,s)){if(!owner||!r.draft?.owner||r.draft.owner===owner)delete r.draft;return;}
     if(r.draft&&owner&&owner!==r.draft.owner&&!same(r.draft.snapshot,s))this.version(r,r.draft.snapshot,'draft-checkpoint',r.draft.pass);
     r.draft={base:base===undefined?token(r):base,snapshot:s,pass,at:this.environment.clock.nowISO(),...(owner?{owner}:{})};
   });}

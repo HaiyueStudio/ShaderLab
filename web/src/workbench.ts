@@ -8,6 +8,7 @@ export function installWorkbench(options: {
   parameters(): void;
   hya(): void;
   project(): void;
+  full():void;
   engine(): void;
   glsl(): void;
   image(): void;
@@ -58,6 +59,7 @@ export function installWorkbench(options: {
   for (const [id, label, detail, action] of [
     ['hya', '导出 HYA 素材', 'Shader · 参数 · 纹理', options.hya],
     ['project', '工程文件', '.hyshader', options.project],
+    ['full','完整工程','ZIP · 场景 · 输入录制',options.full],
     ['engine', '引擎组件', 'ZIP', options.engine],
     ['glsl', '导出到 Shadertoy', 'GLSL', options.glsl],
     ['image', '保存 PNG 图像', 'PNG', options.image],
@@ -77,6 +79,9 @@ export function installWorkbench(options: {
   const compile = document.getElementById('compile') as HTMLButtonElement;
   codeActions.insertBefore(settings, compile);
   const compiler = popover(settings, 'workbench-compiler', '编译选项');
+  const tips=document.createElement('small');tips.className='muted';
+  tips.textContent='Alt + 拖动数字调值，按住 Shift 精调 · Alt + [ / ] 切换作品 · Alt + Shift + T 重新打开';
+  compiler.append(tips);
   compiler.append(document.getElementById('detect-language')!, document.getElementById('auto-run')!);
   compile.classList.remove('editor-action-icon'); compile.classList.add('run-button');
   const runIcon = icon('play', 15);

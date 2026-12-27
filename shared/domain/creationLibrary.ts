@@ -5,7 +5,7 @@ import {cloneValue,utf8Length} from './values.js';
 export const CREATION_KINDS=['function','template','preset'] as const;
 export type CreationKind=typeof CREATION_KINDS[number];
 interface Base {id:string;name:string;description:string;tags:string[];favorite:boolean;updatedAt:string}
-export type CreationItem=Base & ({kind:'function';sources:Partial<Record<ShaderLanguage,string>>}|{kind:'template';project:ShaderProject}|{kind:'preset';parameters:ShaderParameter[]});
+export type CreationItem=Base & ({kind:'function';sources:Partial<Record<ShaderLanguage,string>>;snippet?:{inline:boolean;helpers:string;parameters:ShaderParameter[]}}|{kind:'template';project:ShaderProject}|{kind:'preset';parameters:ShaderParameter[]});
 export const MAX_CREATIONS = 200;
 export interface CreationBundle {format:'haiyue-shader-library';version:1;items:CreationItem[];builtinFavorites?:string[]}
 export function validateCreation(value:unknown):CreationItem {
@@ -17,6 +17,11 @@ export function validateCreation(value:unknown):CreationItem {
  if(p.kind==='template')validateProject(p.project);
  else if(p.kind==='preset'){validateParameters(p.parameters,undefined);assert(p.parameters.length>0,'没有可保存的参数 / No parameters to save');}
  else if(p.kind==='function'){
+  if(p.snippet!==undefined){
+   const s=p.snippet;
+   assert(s&&typeof s.inline==='boolean'&&typeof s.helpers==='string'&&s.helpers.length<=100000&&!/\bmain(?:Image|Sound)\s*\(/.test(s.helpers)&&Array.isArray(s.parameters),'片段依赖无效');
+   validateParameters(s.parameters,undefined);
+  }
   assert(p.sources&&typeof p.sources==='object'&&!Array.isArray(p.sources)&&Object.keys(p.sources).length>0,'函数源码为空 / Empty function');
   for(const [lang,source] of Object.entries(p.sources))assert((SHADER_LANGUAGES as readonly string[]).includes(lang)&&typeof source==='string'&&source.trim()&&source.length<=100000&&!/\bmain(?:Image|Sound)\s*\(/.test(source),'只保存辅助函数，且每种语言不能超过 100 KB / Save helper functions only, up to 100 KB per language');
  }else throw Error('素材类型无效 / Invalid asset kind');

@@ -1,4 +1,4 @@
-import { pendingRestores } from '../dist/restoreJournal.js';
+import { abandonRestore, restoreTasks, pendingRestores } from '../dist/restoreJournal.js';
 import { ProjectArchive } from '../../shared/dist/application/project-archive.js';
 import { parseScene } from '../dist/sceneSnapshot.js';
 import test from 'node:test';
@@ -224,4 +224,27 @@ test('invalid optional scenes do not discard unrelated projects or recordings', 
   assert.ok(warnings[0].includes(p.name) && warnings[0].includes('UV'));
   assert.equal(extras.length, 2);
   assert.equal(extras[1][1].saved.version, 1);
+});
+
+test('abandonment is generation checked and optionally moves only new IDs to trash', async (t) => {
+  accept(t);
+  for (const trash of [true, false]) {
+    const store = memoryStore(),
+      p = courseProject(1);
+    const zip = part(0, true, { 'projects/1-test.hyshader': p, 'studio/1/input.json': { id: p.id, track: [] } });
+    await assert.rejects(
+      restoreBackup(store, [zip], {
+        writeExtra: async () => {
+          throw Error('stop');
+        },
+      }),
+    );
+    const [task] = await restoreTasks(store);
+    assert.equal(task.progress, '1 / 2');
+    assert.equal(task.next, 'studio/1/input.json');
+    await assert.rejects(abandonRestore(store, task.digest, 'stale', trash));
+    await abandonRestore(store, task.digest, task.run, trash);
+    assert.equal(Boolean(store.records[0].deletedAt), trash);
+    assert.deepEqual(await pendingRestores(store), []);
+  }
 });

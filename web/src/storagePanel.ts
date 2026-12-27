@@ -1,8 +1,8 @@
-import { pendingRestores } from './restoreJournal.js';
+import { restoreTasks, abandonRestore } from './restoreJournal.js';
 import { studioExtra } from './studioExtras.js';
 import type { GalleryStore } from './storage.js';
 import { button, dialog } from './recovery.js';
-import { FrameArchive } from '../../shared/dist/domain/sharing.js';
+import { backupPack } from './backupPack.js';
 import { LEARNING_STORAGE } from '../../shared/dist/domain/learning.js';
 import { localizeText as L } from '../../shared/dist/views/i18n.js';
 
@@ -43,6 +43,7 @@ export async function storagePanel(store: GalleryStore, refresh: () => Promise<v
   restore.multiple = true;
   restore.hidden = true;
   body.append(restore);
+  let expected: string | undefined;
   restore.onchange = async () => {
     const files = Array.from(restore.files ?? []);
     restore.value = '';
@@ -54,6 +55,7 @@ export async function storagePanel(store: GalleryStore, refresh: () => Promise<v
       const { restoreBackup } = await import('./backupRestore.js');
       const skipped: string[] = [];
       const count = await restoreBackup(store, files, {
+        ...(expected ? { digest: expected } : {}),
         progress: (message) => {
           error.textContent = message;
         },
@@ -68,6 +70,7 @@ export async function storagePanel(store: GalleryStore, refresh: () => Promise<v
     } catch (e) {
       error.textContent = String(e);
       await refresh().catch(() => {});
+      await draw().catch(() => {});
     } finally {
       busy = false;
       controls.inert = false;
@@ -110,10 +113,7 @@ export async function storagePanel(store: GalleryStore, refresh: () => Promise<v
     warnings.textContent = report.unreadable.length
       ? L('以下损坏记录不会被清理 ', 'Skipping damaged records ') + report.unreadable.join(', ')
       : '';
-    const resumes = await pendingRestores(store);
-    if (resumes.length)
-      warnings.textContent +=
-        L(' 有未完成的恢复，重新选择原分包可继续 · ', ' Select the original ZIPs to resume · ') + resumes.join(', ');
+    const resumes = await restoreTasks(store);
     if (pending.length)
       warnings.textContent +=
         ' ' +
@@ -156,40 +156,61 @@ export async function storagePanel(store: GalleryStore, refresh: () => Promise<v
     };
     controls.replaceChildren(
       action('storage-backup', L('批量备份', 'Back up all'), backup),
-      action('storage-restore', L('恢复备份 ZIP', 'Restore backup ZIP'), async () => restore.click()),
+      action('storage-restore', L('恢复备份 ZIP', 'Restore backup ZIP'), async () => {
+        expected = undefined;
+        restore.click();
+      }),
       action('storage-history', L('清理历史', 'Clear history'), () => clean('history'), !history),
       action('storage-trash', L('清空回收站', 'Empty trash'), () => clean('trash'), !trash.length),
     );
+    for (const task of resumes) {
+      const row = document.createElement('details'),
+        title = document.createElement('summary'),
+        text = document.createElement('p');
+      title.textContent =
+        '恢复任务 · ' +
+        task.progress +
+        ' · ' +
+        task.count +
+        ' 个作品 · ' +
+        (task.created ? new Date(task.created).toLocaleString() : task.digest.slice(0, 8));
+      text.textContent = (task.files ?? []).join('、') + (task.next ? ' · 下一项 ' + task.next : '');
+      const abandon = async (trash: boolean) => {
+        if (
+          !confirm(
+            (trash ? '将本次恢复的副本（含后续编辑）移入回收站并放弃进度？' : '保留已恢复的内容并放弃进度？') +
+              ' 素材库和学习记录保留。',
+          )
+        )
+          return;
+        await abandonRestore(store, task.digest, task.run, trash);
+        await refresh();
+        await draw();
+      };
+      row.append(
+        title,
+        text,
+        action('resume-' + task.run, '继续恢复', async () => {
+          expected = task.digest;
+          restore.click();
+        }),
+        action('forget-' + task.run, '放弃进度', () => abandon(false)),
+        action('trash-' + task.run, '清理副本', () => abandon(true)),
+      );
+      controls.append(row);
+    }
   }
   async function backup() {
     clearLinks();
-    const encoder = new TextEncoder();
-    const parts: Blob[] = [];
-    let zip = new FrameArchive(),
-      count = 0,
-      bytes = 0,
-      files = 0;
-    const batch = crypto.randomUUID();
-    const finish = (last = false) => {
-      if (!count) return;
-      zip.add('shaderlab-part.json', encoder.encode(JSON.stringify({ batch, index: parts.length, last })));
-      parts.push(new Blob([zip.finish()], { type: 'application/zip' }));
-      zip = new FrameArchive();
-      count = bytes = 0;
-    };
-    const add = (name: string, text: string | Uint8Array) => {
-      if (!root.open) throw Error('Backup cancelled');
-      const data = typeof text === 'string' ? encoder.encode(text) : text;
-      if (count >= 290 || bytes + data.length > 96 * 1024 * 1024) finish();
-      zip.add(name, data);
-      count++;
-      bytes += data.length;
-    };
+    let files = 0;
+    const { parts, add, studio, finish } = backupPack(() => root.open);
     packs.textContent = L('正在整理备份…', 'Preparing backup…');
     try {
-      const ids = new Set<string>();
+      const ids = new Set<string>(),
+        draftIds = new Set<string>();
       const skipped = await store.archive.backup((group, p, meta, draftPass) => {
         ids.add(p.id);
+        if (group.endsWith('drafts')) draftIds.add(p.id);
         const name = p.name.replace(/[^一-鿿\w -]/g, '_').slice(0, 55);
         add(group + '/' + ++files + '-' + name + '.hyshader', JSON.stringify(p));
         if (draftPass) add('draft-meta/' + files + '.json', JSON.stringify({ pass: draftPass }));
@@ -211,21 +232,11 @@ export async function storagePanel(store: GalleryStore, refresh: () => Promise<v
           'scene:' + id,
         );
         const track = await attachment('input:' + id);
-        if (scene) {
-          if (scene.model) add(path + 'model.glb', new Uint8Array(scene.model));
-          if (scene.sky instanceof ArrayBuffer) add(path + 'environment.hdr', new Uint8Array(scene.sky));
-          add(
-            path + 'scene.json',
-            JSON.stringify({ id, settings: scene.saved, sky: typeof scene.sky === 'string' ? scene.sky : undefined }),
-          );
+        studio(path, id, scene, track);
+        if (draftIds.has(id)) {
+          const draft = await attachment<NonNullable<typeof scene>>('scene-draft:' + id);
+          if (draft) studio(path + 'draft/', id, draft, undefined);
         }
-        if (track)
-          add(
-            path + 'input.json',
-            JSON.stringify({ id, track }, (_, v) =>
-              ArrayBuffer.isView(v) ? Array.from(new Uint8Array(v.buffer, v.byteOffset, v.byteLength)) : v,
-            ),
-          );
       }
       const assets = await store.creations.inspect();
       skipped.push(...assets.unreadable);

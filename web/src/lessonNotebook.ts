@@ -1,15 +1,28 @@
+import {markdown,recommendChapter} from './learningTools.js';
 import { TUTORIAL_CHAPTERS, type TutorialChapter } from './tutorialContent.js';
 import { element as el, type createTutorialLab } from './tutorialLab.js';
 import type { LessonState } from './tutorialSession.js';
 import { concepts, lessonChallenge } from './lessonChallenge.js';
 import { passOf } from './model.js';
-type Book = { note: string; star: boolean; checks?: boolean; snaps: { time: string; state: LessonState }[] };
+import { practiceForChapter } from '../../shared/dist/domain/learning.js';
+import { parsePracticeRecords, PRACTICE_STORAGE } from '../../shared/dist/domain/practice.js';
+export type Book = {
+  failed?: boolean;
+  clips?: { time: string; code: string; pass: string }[];
+  note: string;
+  star: boolean;
+  checks?: boolean;
+  snaps: { time: string; state: LessonState }[];
+};
 const key = (id: string) => 'shaderlab.tutorial.notes.' + id;
 function read(id: string): Book {
   try {
     const data = JSON.parse(localStorage.getItem(key(id)) ?? 'null');
     if (
       typeof data?.note === 'string' &&
+      (!data.clips ||
+        (Array.isArray(data.clips) &&
+          data.clips.every((c: any) => typeof c?.code === 'string' && typeof c.pass === 'string'))) &&
       Array.isArray(data.snaps) &&
       data.snaps.every((s: any) => s?.state && typeof s.time === 'string')
     )
@@ -46,11 +59,13 @@ export function notebook(
   blank.ariaLabel = '补全空缺代码';
   blank.placeholder = '填入 ____ 的内容';
   blank.autocomplete = 'off';
+  const diff = el('div', 'lesson-diff');
   let checking = false;
   const check = async () => {
     if (checking) return;
     checking = true;
     try {
+      diff.replaceChildren();
       const current = lesson.project();
       const before = JSON.stringify(current);
       const cancelled = () => !root.isConnected;
@@ -66,10 +81,13 @@ export function notebook(
         return;
       }
       status.textContent = (result.ok ? '目标已匹配 · ' : '请继续调整 · ') + result.message;
+      if (!result.ok) (await import('./lessonCheck.js')).displayGrade(diff, result);
+      book.failed = !result.ok;
       if (result.ok) {
         book.checks = true;
-        persist();
       }
+      persist();
+      recommend();
     } catch (e) {
       if (root.isConnected) status.textContent = '检查未完成 · ' + String(e);
     } finally {
@@ -91,6 +109,7 @@ export function notebook(
     }),
     btn('检查当前代码', check),
     status,
+    diff,
   );
   const links = el('nav', 'product-row');
   const source = chapter.formula + ' ' + chapter.detail + ' ' + challenge.prompt;
@@ -153,8 +172,111 @@ export function notebook(
       grid.append(a);
     }
   };
+  const library = el('details'),
+    results = el('div'),
+    query = el('input');
+  query.type = 'search';
+  query.placeholder = '搜索所有章节、笔记与收藏代码';
+  query.ariaLabel = query.placeholder;
+  const entries = () => TUTORIAL_CHAPTERS.map((c) => ({ chapter: c, book: c.id === chapter.id ? book : read(c.id) }));
+  const search = () => {
+    const q = query.value.trim().toLowerCase();
+    results.replaceChildren();
+    for (const item of entries()) {
+      const data = item.book,
+        clips = data.clips ?? [];
+      if (!data.note && !data.star && !clips.length) continue;
+      if (![item.chapter.title, data.note, ...clips.map((x) => x.code)].join('\n').toLowerCase().includes(q)) continue;
+      const panel = el('details'),
+        title = el('summary', '', item.chapter.title + ' · ' + clips.length + ' 段代码');
+      panel.append(title, link(item.chapter.id, '进入本章'), el('pre', '', data.note));
+      clips.forEach((clip, i) => {
+        panel.append(
+          el('small', '', clip.pass + ' · ' + clip.time),
+          el('pre', '', clip.code),
+          btn('复制代码', () => {
+            void navigator.clipboard.writeText(clip.code).catch(() => (error.textContent = '请手动复制代码'));
+          }),
+        );
+        if (data === book)
+          panel.append(
+            btn('移除收藏', () => {
+              book.clips!.splice(i, 1);
+              persist();
+              search();
+            }),
+          );
+      });
+      results.append(panel);
+    }
+    if (!results.childElementCount) results.textContent = '没有匹配的笔记或收藏。';
+  };
+  query.oninput = search;
+  library.ontoggle = () => {
+    if (library.open) search();
+  };
+  library.append(
+    el('summary', '', '跨章节笔记和代码收藏'),
+    query,
+    btn('导出 Markdown', () => {
+      const text = markdown(entries());
+      const a = el('a');
+      a.href = URL.createObjectURL(new Blob([text], { type: 'text/markdown;charset=utf-8' }));
+      a.download = 'ShaderLab-notes.md';
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    }),
+    results,
+  );
+  const collect = btn('收藏当前实验代码', () => {
+    const code = passOf(lesson.project(), challenge.pass).code;
+    const clips = (book.clips ??= []);
+    if (clips.some((v) => v.code === code)) {
+      error.textContent = '这段代码已收藏';
+      return;
+    }
+    if (clips.length >= 10) {
+      error.textContent = '每章最多收藏 10 段代码';
+      return;
+    }
+    clips.unshift({ code, time: new Date().toLocaleString(), pass: challenge.pass });
+    persist();
+    library.open = true;
+    query.value = '';
+    search();
+  });
+  const route = el('aside', 'tutorial-change');
+  function recommend() {
+    let records: ReturnType<typeof parsePracticeRecords> = {};
+    try {
+      records = parsePracticeRecords(localStorage.getItem(PRACTICE_STORAGE));
+    } catch {}
+    const suggestion = recommendChapter(
+      entries().map(({ chapter: c, book: b }) => {
+        const record = records[practiceForChapter(c.id) ?? ''];
+        return {
+          id: c.id,
+          title: c.title,
+          learned: learned.has(c.id),
+          passed: !!b.checks,
+          failed: !!b.failed,
+          attempts: record?.attempts ?? 0,
+          solved: !!record?.passed,
+        };
+      }),
+      chapter.id,
+    );
+    route.replaceChildren(el('strong', '', '推荐下一步'));
+    if (suggestion) route.append(el('p', '', suggestion.reason), link(suggestion.chapter.id, suggestion.chapter.title));
+    else route.append(' 所有章节已完成，试试项目实战。');
+  }
+  recommend();
+  root.addEventListener('progress', recommend);
   root.append(
+    route,
     el('h3', '', '我的实验记录'),
+    collect,
+    library,
     star,
     btn('保存实验快照', () => {
       if (book.snaps.length >= 6) {

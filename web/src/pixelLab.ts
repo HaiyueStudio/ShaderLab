@@ -1,6 +1,7 @@
 import { action, productElement as el, input, select, type ProductPorts } from './toolDialog.js';
 import { localizeText as L } from '../../shared/dist/views/i18n.js';
-import { ShaderRuntime } from './runtime.js';
+import { mask } from './assist.js';
+import { CompileError, ShaderRuntime } from './runtime.js';
 import { languageOf } from './sourceLanguage.js';
 import type { PassId } from './model.js';
 
@@ -77,8 +78,13 @@ export async function pixelLab(
   const expr = input('WGSL · expression', 'uv'),
     type = select('Type', ['f32', 'vec2f', 'vec3f', 'vec4f'], 'vec2f');
   let selectedOffset: number | undefined;
+  let infer = false;
+  type.field.onchange = () => {
+    infer = false;
+  };
   line.field.oninput = () => (selectedOffset = undefined);
   pass.addEventListener('change', () => (selectedOffset = undefined));
+  const style = select('表达式显示', ['原始分量', '灰度 · 长度', '方向 · XY', '法线 · XYZ'], '原始分量');
   const run = async (watch?: string) => {
     p.flush();
     const project = p.app.renderingSnapshot().snapshot,
@@ -93,16 +99,47 @@ export async function pixelLab(
         ? rows.slice(0, at).join('\n').length + (at ? 1 : 0)
         : source.code.lastIndexOf('return'));
     if (offset < 0) throw Error('Missing return');
-    const x = '(' + expr.field.value + ')',
-      color = ['vec4f(vec3f(' + x + '),1.)', 'vec4f(' + x + ',0.,1.)', 'vec4f(' + x + ',1.)', x][
-        type.field.selectedIndex
-      ]!;
-    source.code =
-      source.code.slice(0, offset) +
-      ' if(iFrame >= 0){return ' +
-      (watch ? 'unpack4x8unorm(bitcast<u32>(f32(' + watch + ')))' : color) +
-      ';} ' +
-      source.code.slice(offset);
+    const original = source.code;
+    const inspect = (kind: number) => {
+      const x = '(' + expr.field.value + ')';
+      const raw = [
+        'vec4f(vec3f(f32(' + x + ')),1.)',
+        'vec4f(vec2f(' + x + '),0.,1.)',
+        'vec4f(vec3f(' + x + '),1.)',
+        'vec4f(' + x + ')',
+      ][kind]!;
+      let name = 'labSample';
+      while ((original + project.common).includes(name)) name += 'X';
+      const base = name + 'Value';
+      const color =
+        style.field.selectedIndex === 1
+          ? 'vec4f(vec3f(length(' + base + '.rgb)),1.)'
+          : style.field.selectedIndex === 2
+            ? 'vec4f(0.5 + 0.5 * ' + base + '.xy/max(length(' + base + '.xy),1e-8),0.5,1.)'
+            : style.field.selectedIndex === 3
+              ? 'vec4f(0.5 + 0.5 * ' + base + '.rgb/max(length(' + base + '.rgb),1e-8),1.)'
+              : base;
+      const value = watch ? 'unpack4x8unorm(bitcast<u32>(f32(' + watch + ')))' : raw;
+      const injection = ' {let ' + base + '=' + value + '; ' + name + '=' + (watch ? base : color) + ';} ';
+      const injected = original.slice(0, offset) + injection + original.slice(offset);
+      // Capture a helper's last invocation without changing its return type.
+      const main = /\bfn\s+(mainImage)\s*\(/.exec(mask(injected));
+      if (!main) throw Error('找不到 mainImage');
+      const at = main.index + main[0].indexOf('mainImage');
+      return (
+        injected.slice(0, at) +
+        name +
+        'Entry' +
+        injected.slice(at + 9) +
+        '\nvar<private> ' +
+        name +
+        ':vec4f;\nfn mainImage(coord:vec2f)->vec4f{let result=' +
+        name +
+        'Entry(coord);return ' +
+        name +
+        ';}'
+      );
+    };
     if (project.passes.some((v) => v.enabled && v.channels.some((c) => c.kind === 'camera' || c.kind === 'video')))
       throw Error('Live media not supported');
     project.sound.enabled = false;
@@ -113,7 +150,22 @@ export async function pixelLab(
       temp.setVisible(false);
       temp.input.frozen = structuredClone(r.input.last);
       temp.setExportSize({ width: r.status().width, height: r.status().height });
-      temp.commit(await temp.prepare(project));
+      const initial = type.field.selectedIndex;
+      const options = infer && !watch ? [initial, ...[0, 1, 2, 3].filter((i) => i !== initial)] : [initial];
+      for (const kind of options) {
+        if (!host.isConnected) return;
+        source.code = inspect(kind);
+        try {
+          temp.commit(await temp.prepare(project));
+          if (!watch) {
+            type.field.selectedIndex = kind;
+            infer = false;
+          }
+          break;
+        } catch (error) {
+          if (!(error instanceof CompileError) || kind === options.at(-1)) throw error;
+        }
+      }
       await temp.seek(Math.min(r.status().time, 3600), 60, () => !host.isConnected);
       if (!host.isConnected) return;
       const out = await temp.readImage(id, true);
@@ -121,6 +173,7 @@ export async function pixelLab(
         const i = 4 * (Math.floor(pickY * out.height) * out.width + Math.floor(pickX * out.width));
         return new DataView(out.pixels.buffer, out.pixels.byteOffset + i, 4).getFloat32(0, true);
       }
+      image.dataset.expression = expr.field.value;
       image.width = out.width;
       image.height = out.height;
       image
@@ -134,7 +187,7 @@ export async function pixelLab(
             Math.floor(((e.clientX - rect.left) * out.width) / rect.width));
         label.textContent = JSON.stringify(Array.from((out.raw ?? out.pixels).slice(index, index + 4)));
       };
-      redraw();
+      image.dispatchEvent(new Event('pixels-updated'));
     } finally {
       await temp.dispose();
     }
@@ -181,7 +234,8 @@ export async function pixelLab(
             : Math.max(src.lastIndexOf(';', selected.at), src.lastIndexOf('{', selected.at));
         if (at >= 0) selectedOffset = at + 1;
       }
-      const value = binding?.dataType?.replace(/vec([234])$/, 'vec$1f');
+      const value = binding?.dataType?.replace(/vec([234])(?:\s*<\s*f32\s*>)?$/, 'vec$1f');
+      infer = !!binding && !value;
       type.field.value = value && ['f32', 'vec2f', 'vec3f', 'vec4f'].includes(value) ? value : 'f32';
     }
   }
@@ -200,11 +254,14 @@ export async function pixelLab(
     delta,
     expr.row,
     type.row,
+    style.row,
     line.row,
     debug,
+    el('small', '按像素读取该变量最后一次执行时的值。分支未执行时为零。'),
     watch.row,
     evaluate,
     label,
   );
-  if (selectedOffset !== undefined && host.isConnected) debug.click();
+  style.field.onchange = () => debug.click();
+  return selectedOffset !== undefined ? debug : undefined;
 }

@@ -6,6 +6,7 @@ import { pixelLab } from './pixelLab.js';
 import { graphPanel } from './passGraph.js';
 import { inspectPixel, passDependencies } from '../../shared/dist/domain/inspection.js';
 import type { PassId } from './model.js';
+import { devices, highlight } from './diagnosticTools.js';
 export async function inspection(p: ProductPorts) {
   const session = () => p.app.state.session;
   const r = p.runtime();
@@ -27,10 +28,12 @@ export async function inspection(p: ProductPorts) {
   image.width = image.height = 0;
   const channels = select(
     L('颜色通道', 'Channels'),
-    ['RGBA', 'R', 'G', 'B', 'A', 'NaN / Inf', '< 0', '> 1', 'UV', 'Normal', 'Depth · R', 'SDF · R'],
+    ['RGBA', 'R', 'G', 'B', 'A', 'NaN / Inf', '< 0', '> 1', 'UV', 'Normal', 'Depth · R', 'SDF · R', '异常总览'],
     'RGBA',
   );
-  const points: number[][] = [],
+  const device = select('模拟分辨率 · 快照', devices, devices[0]!);
+  const legend = productElement('output');
+  const points: { x: number; y: number; values: number[][] }[] = [],
     probes = productElement('pre'),
     plot = productElement('canvas'),
     trend: number[] = [];
@@ -45,9 +48,52 @@ export async function inspection(p: ProductPorts) {
       (k, v) => (k === 'keyboard' ? undefined : v),
     );
 
+  const surface = productElement('div', '', 'pixel-surface'),
+    pins = productElement('div', '', 'probe-pins');
+  surface.append(image, pins);
+  const palette = ['#ff865e', '#68f599', '#669fff', '#e5b7ff', '#ffd950', '#fff'];
+  const placePins = () => {
+    surface.style.width = 'min(100%, ' + Math.max(1, (400 * image.width) / image.height) + 'px)';
+    pins.replaceChildren(
+      ...points.map(({ x, y }, i) => {
+        const mark = productElement('span', String(i + 1));
+        mark.style.cssText = 'left:' + x * 100 + '%;top:' + y * 100 + '%;color:' + palette[i];
+        return mark;
+      }),
+    );
+  };
+  image.addEventListener('pixels-updated', placePins);
+  const traces = productElement('div');
+  const probeChannel = select('探针曲线 · 2 Hz', ['R', 'G', 'B', 'A'], 'R');
+  function chart() {
+    traces.replaceChildren();
+    const lists = points.map((pt) => pt.values.map((v) => v[probeChannel.field.selectedIndex]!));
+    const values = lists.flat().filter(Number.isFinite),
+      min = Math.min(0, ...values),
+      max = Math.max(1, ...values);
+    if (!lists.length) return;
+    const c = productElement('canvas', '', 'studio-chart');
+    c.width = 500;
+    c.height = 104;
+    const g = c.getContext('2d')!;
+    g.font = '13px monospace';
+    lists.forEach((list, i) => {
+      g.fillStyle = g.strokeStyle = palette[i]!;
+      g.fillText('#' + (i + 1), i * 80 + 10, 14);
+      g.beginPath();
+      list.forEach((v, k) => {
+        if (Number.isFinite(v)) g.lineTo(4 + k * 4.9, 100 - ((v - min) / (max - min)) * 78);
+      });
+      g.stroke();
+    });
+    traces.append(
+      c,
+      productElement('small', min.toPrecision(4) + ' … ' + max.toPrecision(4) + ' · 最近 100 次实时采样'),
+    );
+  }
+  probeChannel.field.onchange = chart;
   type Frame = Awaited<ReturnType<ShaderRuntime['readImage']>>;
-  const frames: { n: number; pixels: Frame }[] = [],
-    colors: number[][] = [];
+  const frames: { n: number; pixels: Frame }[] = [];
   const rec = input('记录历史快照 · 2 Hz', '', 'checkbox'),
     freeze = input('冻结时间、鼠标和陀螺仪', '', 'checkbox'),
     history = input('回看 · 0 为实时', '0', 'range'),
@@ -67,11 +113,14 @@ export async function inspection(p: ProductPorts) {
   }
   history.field.max = '0';
   history.field.oninput = () => void update().catch((e) => (view.error.textContent = String(e)));
+  function tempFormat(project: ReturnType<typeof p.app.snapshot>, id: PassId) {
+    const pass = project.passes.find((v) => v.id === id);
+    if (pass?.target?.format === 'rgba8unorm') pass.target.format = 'rgba16float';
+  }
   const scan = action('重放前 120 帧 · 查找首个 NaN / Inf', async () => {
     const id = pass.field.value as PassId,
       project = p.app.renderingSnapshot().snapshot;
-    if (id === 'image' || project.passes.find((v) => v.id === id)?.target?.format === 'rgba8unorm')
-      throw Error('请选择浮点 Buffer');
+    tempFormat(project, id);
     if (project.passes.some((v) => v.enabled && v.channels.some((c) => c.kind === 'camera' || c.kind === 'video')))
       throw Error('不支持实时媒体');
     const temp = new ShaderRuntime(productElement('canvas'), 'manual'),
@@ -79,6 +128,7 @@ export async function inspection(p: ProductPorts) {
     project.sound.enabled = false;
     project.preview.mode = 'canvas';
     try {
+      temp.inspectFloat = true;
       await temp.initialize();
       temp.setVisible(false);
       temp.input.frozen = structuredClone(r.input.last);
@@ -108,11 +158,47 @@ export async function inspection(p: ProductPorts) {
       await temp.dispose();
     }
   });
+  const snapshot = async (id: PassId, token: number) => {
+    const project = p.app.renderingSnapshot().snapshot;
+    if (project.passes.some((v) => v.enabled && v.channels.some((c) => c.kind === 'camera' || c.kind === 'video')))
+      throw Error('模拟和截断前检测不支持实时媒体');
+    tempFormat(project, id);
+    project.sound.enabled = false;
+    project.preview.mode = 'canvas';
+    const temp = new ShaderRuntime(productElement('canvas'), 'manual');
+    const cancel = () => !view.root.open || owner !== session() || token !== serial;
+    const size = device.field.value.match(/(\d+)×(\d+)/);
+    try {
+      temp.inspectFloat = true;
+      await temp.initialize();
+      temp.setVisible(false);
+      temp.input.frozen = structuredClone(r.input.last);
+      temp.setExportSize(
+        size ? { width: +size[1]!, height: +size[2]! } : { width: r.status().width, height: r.status().height },
+      );
+      temp.commit(await temp.prepare(project));
+      await temp.seek(Math.min(3600, r.status().time), 60, cancel);
+      if (!cancel()) return await temp.readImage(id, true);
+    } finally {
+      await temp.dispose();
+    }
+  };
+  const replay = () => {
+    const id = pass.field.value,
+      channel = channels.field.selectedIndex;
+    return (
+      !!device.field.selectedIndex ||
+      ([5, 6, 7, 12].includes(channel) &&
+        (id === 'image' || p.app.state.project.passes.find((v) => v.id === id)?.target?.format === 'rgba8unorm'))
+    );
+  };
   const update = async () => {
     if (owner !== session()) return;
     const token = ++serial,
       past = frames[frames.length - Number(history.field.value)],
-      pixels = past?.pixels ?? (await r.readImage(pass.field.value as PassId, true));
+      id = pass.field.value as PassId,
+      pixels = past?.pixels ?? (replay() ? await snapshot(id, token) : await r.readImage(id, true));
+    if (!pixels) return;
     if (!view.root.isConnected || token !== serial) return;
     if (!past && rec.field.checked) {
       const bytes = pixels.pixels.byteLength + (pixels.raw?.byteLength ?? 0);
@@ -127,15 +213,28 @@ export async function inspection(p: ProductPorts) {
       history.field.title = frames.length ? '' : '单帧超过 32 MiB';
     }
     history.row.dataset.frame = String(past?.n ?? r.status().frame);
-    const point = points.at(-1);
-    if (point) {
-      const i = 4 * (Math.floor(point[1]! * pixels.height) * pixels.width + Math.floor(point[0]! * pixels.width));
-      colors.push(Array.from(pixels.pixels.slice(i, i + 4)));
-      if (colors.length > 100) colors.shift();
-    }
+    if (!past)
+      for (const point of points) {
+        const at = 4 * (Math.floor(point.y * pixels.height) * pixels.width + Math.floor(point.x * pixels.width));
+        point.values.push(
+          pixels.raw
+            ? Array.from(pixels.raw.slice(at, at + 4))
+            : Array.from(pixels.pixels.slice(at, at + 4), (v) => v / 255),
+        );
+        if (point.values.length > 100) point.values.shift();
+      }
+    chart();
     const display = new Uint8ClampedArray(pixels.pixels),
       channel = channels.field.selectedIndex;
-    if (channel)
+    legend.textContent = replay() ? '独立浮点快照 · ' + pixels.width + '×' + pixels.height + ' · 点击刷新更新 ' : '';
+    if ([5, 6, 7, 12].includes(channel)) {
+      if (!pixels.raw) throw Error('当前帧缺少浮点数据');
+      legend.textContent += highlight(
+        pixels.raw,
+        display,
+        channel === 5 ? 3 : channel === 6 ? 4 : channel === 7 ? 8 : 0,
+      );
+    } else if (channel)
       for (let i = 0; i < display.length; i += 4) {
         if (channel >= 8) {
           const val = (j: number) => pixels.raw?.[i + j] ?? display[i + j]! / 255,
@@ -149,21 +248,6 @@ export async function inspection(p: ProductPorts) {
                   ? [x, x, x]
                   : [Math.max(0, x) * 5, Math.exp(-Math.abs(x) * 200), Math.max(0, -x) * 5];
           display.set([...values.map((v) => v * 255), 255], i);
-        } else if (channel >= 5) {
-          if (
-            pixels.raw &&
-            [0, 1, 2, 3].some((k) => {
-              const x = pixels.raw![i + k]!;
-              return channel === 5 ? !Number.isFinite(x) : channel === 6 ? x < 0 : x > 1;
-            })
-          )
-            display.set([255, 0, 128, 255], i);
-          else {
-            display[i] = display[i]! / 4;
-            display[i + 1] = display[i + 1]! / 4;
-            display[i + 2] = display[i + 2]! / 4;
-            display[i + 3] = 255;
-          }
         } else {
           const n = display[i + channel - 1]!;
           display[i] = display[i + 1] = display[i + 2] = n;
@@ -172,12 +256,13 @@ export async function inspection(p: ProductPorts) {
       }
     image.width = pixels.width;
     image.height = pixels.height;
+    delete image.dataset.expression;
     image.dataset.ready = 'true';
     image.getContext('2d')!.putImageData(new ImageData(display, pixels.width, pixels.height), 0, 0);
     image.dispatchEvent(new Event('pixels-updated'));
     const refresh = () => {
       probes.textContent = points
-        .map(([x, y], i) => '#' + (i + 1) + ' ' + JSON.stringify(inspectPixel(pixels, x!, y!)))
+        .map(({ x, y }, i) => '#' + (i + 1) + ' ' + JSON.stringify(inspectPixel(pixels, x!, y!)))
         .join('\n');
     };
     refresh();
@@ -186,8 +271,9 @@ export async function inspection(p: ProductPorts) {
       const x = (event.clientX - rect.left) / rect.width,
         y = (event.clientY - rect.top) / rect.height;
       if (points.length === 6) points.shift();
-      colors.length = 0;
-      points.push([x, y]);
+      points.push({ x: Math.min(0.999999, Math.max(0, x)), y: Math.min(0.999999, Math.max(0, y)), values: [] });
+      placePins();
+      chart();
       refresh();
       info.textContent =
         samples() +
@@ -199,12 +285,16 @@ export async function inspection(p: ProductPorts) {
         );
     };
   };
-  channels.field.onchange = pass.field.onchange = () => {
-    frames.length = colors.length = 0;
-    history.field.max = history.field.value = '0';
-    r.viewed = pass.field.value as PassId;
-    void update().catch((e) => (view.error.textContent = String(e)));
-  };
+  device.field.onchange =
+    channels.field.onchange =
+    pass.field.onchange =
+      () => {
+        frames.length = 0;
+        for (const point of points) point.values = [];
+        history.field.max = history.field.value = '0';
+        r.viewed = pass.field.value as PassId;
+        void update().catch((e) => (view.error.textContent = String(e)));
+      };
   r.profiler.enabled = true;
   graph.textContent = passDependencies(p.app.state.project)
     .map(
@@ -221,7 +311,7 @@ export async function inspection(p: ProductPorts) {
     .join('\n\n');
   const tick = () => {
     if (!view.root.open || owner !== session() || r !== p.runtime() || document.hidden) return;
-    if ((points.length || rec.field.checked) && !+history.field.value && !reading && r.status().playing) {
+    if (!replay() && (points.length || rec.field.checked) && !+history.field.value && !reading && r.status().playing) {
       reading = true;
       void update()
         .catch((e) => (view.error.textContent = String(e)))
@@ -237,12 +327,6 @@ export async function inspection(p: ProductPorts) {
     g.beginPath();
     trend.forEach((v, i) => g.lineTo(i * 5, 70 - (v / max) * 55));
     g.stroke();
-    ['#ff635e', '#71f994', '#638aff', '#fff'].forEach((color, j) => {
-      g.strokeStyle = color;
-      g.beginPath();
-      colors.forEach((a, i) => g.lineTo(i * 5, 70 - (55 * a[j]!) / 255));
-      g.stroke();
-    });
     g.fillStyle = '#bbe1f0';
     g.fillText('Σ ' + total.toFixed(2) + ' ms  ·  peak ' + Math.max(...trend).toFixed(2) + ' ms', 8, 13);
     timing.textContent =
@@ -280,6 +364,8 @@ export async function inspection(p: ProductPorts) {
   view.body.append(
     pass.row,
     channels.row,
+    device.row,
+    legend,
     action(L('刷新画面', 'Refresh pixels'), update),
     productElement(
       'p',
@@ -289,11 +375,15 @@ export async function inspection(p: ProductPorts) {
       ),
       'muted',
     ),
-    image,
+    surface,
     info,
     probes,
+    probeChannel.row,
+    traces,
     action('清空采样点', () => {
-      colors.length = points.length = 0;
+      points.length = 0;
+      placePins();
+      chart();
       probes.textContent = info.textContent = '';
     }),
     plot,
@@ -307,8 +397,9 @@ export async function inspection(p: ProductPorts) {
     productElement('h3', L('通道依赖', 'Channel dependencies')),
     graph,
   );
-  await pixelLab(p, r, pass.field, image, view.body);
+  const debug = await pixelLab(p, r, pass.field, image, view.body);
   graphPanel(p, r, view, pass.field);
   tick();
   await update();
+  if (view.root.open) debug?.click();
 }

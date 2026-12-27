@@ -1,3 +1,4 @@
+import { expression, slope } from './curveMath.js';
 import { action, productDialog, productElement as el, input } from './toolDialog.js';
 import { TutorialPlayer } from './tutorialPlayer.js';
 import { createProject, passOf } from './model.js';
@@ -65,12 +66,12 @@ export const functions: Record<string, Example> = {
     (x, k) => Math.abs(k * Math.cos(x * k * 20)),
   ],
 };
-export function functionProject(name: string, k: number) {
+export function functionProject(name: string, k: number, custom?: string) {
   const p = createProject('Lab · ' + name);
   p.parameters = [{ slot: 0, kind: 'float', name: 'K', value: k, initial: 0.5, min: 0.01, max: 1, step: 0.01 }];
   passOf(p, 'image').code =
     'fn mainImage(fragCoord:vec2f)->vec4f {\n let x=fragCoord.x/iResolution.x;\n let k=iParams[0].x;\n let y=' +
-    functions[name]![1] +
+    (custom ?? functions[name]![1]) +
     ';\n return vec4f(vec3f(0.14,0.86,0.8)*y,1.0);\n}';
   return p;
 }
@@ -91,25 +92,100 @@ export function functionLab(query = '') {
   slider.field.step = '.01';
   slider.field.value = '.5';
   let active = search.field.value || 'smoothstep';
-  const project = () => functionProject(active, +slider.field.value);
+  const custom = input('自定义表达式 · x ∈ [0,1]，k 为滑块', ''),
+    diff = input('显示数值导数', '', 'checkbox'),
+    legend = el('small'),
+    problem = el('small', '', 'recovery-error');
+  custom.field.placeholder = 'sin(x * 6.28) * k + 0.5';
+  custom.field.maxLength = 220;
+  const overlays: { label: string; at: Example[3]; k: number }[] = [];
+  let parsed: ReturnType<typeof expression> | undefined;
+  const project = () => functionProject(active, +slider.field.value, parsed?.wgsl);
   const player = new TutorialPlayer(project, (msg) => (status.textContent = msg));
   player.canvas.style.cssText = 'position:static;width:100%;height:90px;display:block';
   curve.width = 480;
   curve.height = 140;
   curve.className = 'studio-chart';
-  v.body.append(search.row, list, info, code, slider.row, curve, player.canvas, status, hint, links);
+  v.body.append(
+    search.row,
+    list,
+    info,
+    custom.row,
+    problem,
+    code,
+    slider.row,
+    curve,
+    legend,
+    diff.row,
+    action('叠加当前曲线', () => {
+      if (problem.textContent) return;
+      if (overlays.length === 3) overlays.shift();
+      overlays.push({ label: parsed?.wgsl ?? active, at: parsed?.at ?? functions[active]![3], k: +slider.field.value });
+      draw();
+    }),
+    action('清空叠加', () => {
+      overlays.length = 0;
+      draw();
+    }),
+    player.canvas,
+    status,
+    hint,
+    links,
+  );
   const draw = () => {
     const [formula, expr, mistake, f] = functions[active]!;
-    info.textContent = formula;
-    code.textContent = 'let y = ' + expr + ';  // k = ' + slider.field.value;
+    try {
+      parsed = custom.field.value.trim() ? expression(custom.field.value) : undefined;
+      problem.textContent = '';
+    } catch (e) {
+      problem.textContent = String(e);
+      return;
+    }
+    const k = +slider.field.value;
+    info.textContent = parsed ? '支持四则运算、sin、cos、pow、abs、fract、mix、smoothstep 等标量函数' : formula;
+    code.textContent = 'let y = ' + (parsed?.wgsl ?? expr) + ';  // k = ' + slider.field.value;
     const g = curve.getContext('2d')!;
     g.clearRect(0, 0, 480, 140);
-    g.strokeStyle = '#6ee7d3';
-    g.lineWidth = 2;
-    g.beginPath();
-    for (let i = 0; i < 480; i++) g.lineTo(i, 135 - 130 * f(i / 480, +slider.field.value));
-    g.stroke();
-    hint.textContent = mistake;
+    const lines = [{ label: parsed?.wgsl ?? active, at: parsed?.at ?? f, k }, ...overlays];
+    const colors = ['#6ee7d3', '#ffc56b', '#c990ff', '#65a2fc'];
+    const plot = lines.map((t) => Array.from({ length: 480 }, (_, i) => t.at(i / 479, t.k)));
+    const finite = plot.flat().filter(Number.isFinite),
+      low = Math.min(0, ...finite),
+      high = Math.max(1, ...finite);
+    legend.replaceChildren();
+    lines.forEach((t, j) => {
+      const line = el('span', t.label + ' (k=' + t.k + ')  ');
+      line.style.color = colors[j]!;
+      legend.append(line);
+      const trace = (data: number[], lo: number, hi: number) => {
+        g.strokeStyle = colors[j]!;
+        g.lineWidth = 1.8;
+        g.beginPath();
+        let start = true;
+        data.forEach((v, i) => {
+          if (!Number.isFinite(v)) {
+            start = true;
+            return;
+          }
+          const y = 134 - (126 * (v - lo)) / (hi - lo);
+          if (start) g.moveTo(i, y);
+          else g.lineTo(i, y);
+          start = false;
+        });
+        g.stroke();
+      };
+      trace(plot[j]!, low, high);
+      if (diff.field.checked) {
+        const d = Array.from({ length: 480 }, (_, i) => slope(t.at, i / 479, t.k)),
+          lim = Math.max(0.001, ...d.filter(Number.isFinite).map(Math.abs));
+        g.setLineDash([4, 3]);
+        trace(d, -lim, lim);
+        g.setLineDash([]);
+        line.append('导数 ±' + lim.toPrecision(3) + ' ');
+      }
+    });
+    if (diff.field.checked) legend.append('虚线为数值导数，零在中线，跳变处的尖峰不代表可导。');
+    hint.textContent = parsed ? '实线范围 ' + low.toPrecision(3) + ' … ' + high.toPrecision(3) : mistake;
     const id = concepts[active]!,
       practice = practiceForChapter(id);
     const link = (text: string, hash: string) =>
@@ -121,7 +197,7 @@ export function functionLab(query = '') {
       link('相关教程', 'tutorial/' + id),
       link('前往练习', practice ? 'practice/' + practice : 'practice'),
     );
-    player.render(project(), active);
+    player.render(project(), parsed?.wgsl ?? active);
   };
   const filter = () => {
     const matches = Object.keys(functions).filter((n) =>
@@ -130,6 +206,7 @@ export function functionLab(query = '') {
     list.replaceChildren(
       ...matches.map((n) =>
         action(n, () => {
+          custom.field.value = '';
           active = n;
           draw();
         }),
@@ -141,6 +218,13 @@ export function functionLab(query = '') {
       draw();
     }
   };
+  let pending: ReturnType<typeof setTimeout> | undefined;
+  custom.field.oninput = () => {
+    clearTimeout(pending);
+    pending = setTimeout(draw, 250);
+  };
+  diff.field.onchange = draw;
+  v.root.addEventListener('close', () => clearTimeout(pending), { once: true });
   search.field.oninput = filter;
   slider.field.oninput = draw;
   v.root.addEventListener('close', () => player.dispose(), { once: true });

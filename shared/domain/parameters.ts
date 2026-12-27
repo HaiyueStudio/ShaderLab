@@ -2,7 +2,7 @@
 export type ParameterValue = number | boolean | string;
 export type ControlKind='vec2'|'vec3'|'vec4'|'angle'|'direction'|'enum'|'gradient';
 export type Ease='linear'|'smooth'|'in'|'out'|'hold'|'bezier';
-export interface ShaderParameter { repeat?:"cycle"|"mirror";driver?:{slot:number;gain:number;bias:number}; control?:{type:ControlKind;slots:number[];labels?:string[]}; slot:number; name:string; kind:'float'|'color'|'bool'; value:ParameterValue; initial:ParameterValue; min?:number; max?:number; step?:number; group?:string; keys?:{time:number;value:ParameterValue;ease?:Ease;curve?:[number,number,number,number]}[] }
+export interface ShaderParameter { unit?:string; mapping?:"square"|"sqrt"; visibleIf?:{slot:number;value:boolean}; repeat?:"cycle"|"mirror";driver?:{slot:number;gain:number;bias:number}; control?:{type:ControlKind;slots:number[];labels?:string[]}; slot:number; name:string; kind:'float'|'color'|'bool'; value:ParameterValue; initial:ParameterValue; min?:number; max?:number; step?:number; group?:string; keys?:{time:number;value:ParameterValue;ease?:Ease;curve?:[number,number,number,number]}[] }
 export interface ParameterPreset { name:string; values:Record<string,ParameterValue> }
 export const PARAMETER_SLOTS=8, FRAME_FLOATS=68, FRAME_BYTES=FRAME_FLOATS*4;
 export function validateParameters(parameters:unknown,presets:unknown){
@@ -15,6 +15,10 @@ export function validateParameters(parameters:unknown,presets:unknown){
   assert(['float','color','bool'].includes(p.kind),'参数类型无效。');
   if(p.kind==='float')assert([p.min,p.max,p.step].every(v=>typeof v==='number'&&Number.isFinite(v))&&p.min!<p.max!&&p.step!>0,'参数范围无效。');
   assert(p.group===undefined||typeof p.group==='string'&&p.group.length<=60,'参数分组无效');
+  assert(p.unit===undefined||(p.kind==='float'&&typeof p.unit==='string'&&p.unit.length<=16),'参数单位无效');
+  assert(p.mapping===undefined||(p.kind==='float'&&['square','sqrt'].includes(p.mapping)),'参数映射无效');
+  const condition=p.visibleIf;
+  assert(condition===undefined||(condition&&typeof condition.value==='boolean'&&p.kind!=='bool'&&(parameters as ShaderParameter[]).some(q=>q?.kind==='bool'&&q.slot===condition.slot)),'显示条件须引用开关');
   assert(p.repeat===undefined||p.repeat==='cycle'||p.repeat==='mirror','无效循环模式')
   const d=p.driver
   assert(d===undefined||(d&&p.kind==='float'&&[d.bias,d.gain].every(n=>Number.isFinite(n)&&Number.isFinite(Math.fround(n)))&&(parameters as ShaderParameter[]).some(v=>v?.slot===d.slot&&v.kind==='float'&&!v.driver)),'驱动源须为未被驱动的数值参数')

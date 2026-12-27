@@ -1,4 +1,4 @@
-import {dock} from './controlWidgets.js';
+import { dock } from './controlWidgets.js';
 import { action, input, productDialog, select, type ProductPorts } from './toolDialog.js';
 import { localizeText as L } from '../../shared/dist/views/i18n.js';
 import { extraMesh, readMesh, defaults, type Transform } from './meshTools.js';
@@ -7,7 +7,15 @@ export function materialPanel(p: ProductPorts) {
   const r = p.runtime();
   if (!r) throw Error(L('请先运行作品', 'Run first'));
   const view = productDialog(L('画面与材质', 'Canvas & material'));
-  view.root.id = 'material-panel';dock(view.root,p);
+  view.root.id = 'material-panel';
+  dock(view.root, p);
+  const owner = p.app.state.session;
+  const changed = () => {
+    if (owner === p.app.state.session) r.sceneEdited();
+  };
+  view.body.addEventListener('change', (event) => {
+    if ((event.target as HTMLInputElement).type !== 'file') changed();
+  });
   const show = () => {
     if (p.app.state.project.preview.mode !== 'scene')
       p.app.dispatch({ type: 'preview.mode', mode: 'scene', mesh: p.app.state.project.preview.mesh });
@@ -45,6 +53,7 @@ export function materialPanel(p: ProductPorts) {
       show();
       r.chooseMesh('GLB', mesh);
       r.modelData = bytes;
+      changed();
     } catch (e) {
       view.error.textContent = String(e);
     }
@@ -70,7 +79,10 @@ export function materialPanel(p: ProductPorts) {
     upload.row,
     kind.row,
     rotate.row,
-    action(L('重置相机', 'Reset camera'), () => r.resetCamera()),
+    action(L('重置相机', 'Reset camera'), () => {
+      r.resetCamera();
+      changed();
+    }),
   );
   const maps = document.createElement('fieldset');
   maps.hidden = kind.field.value !== 'PBR Multi';
@@ -104,6 +116,7 @@ export function materialPanel(p: ProductPorts) {
       if (!view.root.open) return;
       show();
       r.applySky(buffer);
+      changed();
       sky.field.value = 'HDR';
       env.field.value = '1';
       if (!kind.field.value.startsWith('PBR')) {
@@ -175,12 +188,14 @@ export function materialPanel(p: ProductPorts) {
         show();
         settings[key] *= -1;
         r.transform(settings);
+        changed();
         view.root.close();
       }),
     );
   view.body.append(
     action(L('重置 UV', 'Reset UV'), () => {
       r.transform(defaults);
+      changed();
       view.root.close();
     }),
     sky.row,
@@ -188,10 +203,12 @@ export function materialPanel(p: ProductPorts) {
     env.row,
     action(L('移除 HDR', 'Remove HDR'), () => {
       r.applySky();
+      changed();
       sky.field.value = 'None';
       env.field.value = '0';
     }),
     action(L('在本机记住相机与材质', 'Remember camera and material locally'), async () => {
+      if (owner !== p.app.state.session || r.projectId !== p.app.state.project.id) throw Error('请先编译当前作品');
       await r.saveScene(p.app.state.project.id);
       view.error.textContent = L('已在本机保存设置与场景文件。', 'Scene settings and files saved locally.');
     }),
@@ -219,16 +236,19 @@ export function materialPanel(p: ProductPorts) {
     action(L('记录相机起点', 'Mark camera start'), () => {
       start = r.viewpoint();
       r.path = undefined;
+      changed();
     }),
     action(L('以当前视角为终点并播放', 'Animate to this view'), () => {
       const period = duration.field.valueAsNumber;
       if (!Number.isFinite(period) || period < 0.1 || period > 3600) throw Error('0.1–3600 s');
       show();
       r.path = { start, end: r.viewpoint(), duration: period };
+      changed();
       p.app.dispatch({ type: 'preview.play', value: true });
     }),
     action(L('停止相机动画', 'Stop camera animation'), () => {
       r.path = undefined;
+      changed();
     }),
   );
   const shot = action(L('场景截图', 'Scene PNG'), async () => {

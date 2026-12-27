@@ -76,7 +76,17 @@ export function parameterControls(host: HTMLElement, ports: ProductPorts, apply:
     if (p.group) {
       if (!groups.has(p.group)) {
         const d = el('details');
+        const k = 'shaderlab.group.' + ports.app.state.project.id + '.' + p.group;
         d.open = true;
+        try {
+          d.open = localStorage.getItem(k) !== 'closed';
+        } catch {}
+        d.ontoggle = () => {
+          if (d.isConnected)
+            try {
+              localStorage.setItem(k, d.open ? 'open' : 'closed');
+            } catch {}
+        };
         d.append(el('summary', p.group));
         groups.set(p.group, d);
         host.append(d);

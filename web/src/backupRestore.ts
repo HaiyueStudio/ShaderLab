@@ -60,6 +60,8 @@ type Options = {
   progress?: (message: string) => void;
   warn?: (message: string) => void;
   writeExtra?: typeof restoreStudioExtra;
+  digest?: string;
+  restored?: (ids: string[]) => void;
 };
 
 // Retain slices of the source Files, never the decoded ZIPs or their projects.
@@ -146,7 +148,7 @@ async function projectStep(entry: ProjectFile, all: Files): Promise<RestoreStep>
       p.id = ids.get(entry.id)!;
       const pass = codeTabs(p).find((id) => id === meta?.pass) ?? 'image';
       if (group === 'projects') return (archive) => archive.save(p);
-      if (group === 'drafts') return (archive) => archive.draft(p, pass);
+      if (group === 'drafts') return (archive) => archive.draft(p, pass, undefined, undefined, true);
       const reason = ['before-conversion', 'before-restore', 'draft-checkpoint', 'saved'].includes(meta?.reason)
         ? meta.reason
         : 'before-restore';
@@ -184,7 +186,7 @@ function attachmentStep(
     label: name,
     async prepare(ids) {
       const item = await json(all.get(name)!);
-      const value = kind === 'scene' ? await sceneData(all, path, item, info, false) : parseTrack(item);
+      const value = kind !== 'input' ? await sceneData(all, path, item, info, false) : parseTrack(item);
       await write(kind + ':' + ids.get(id), value);
     },
   };
@@ -195,9 +197,11 @@ export async function restoreBackup(
   options: Options = {},
 ) {
   const { all, identity } = await indexBackup(parts, options.progress);
+  if (options.digest && identity !== options.digest) throw Error('所选文件与恢复任务不一致');
   const projects: ProjectFile[] = [],
     info = new Map<string, ProjectInfo>(),
     trash = new Set<string>();
+  const drafts = new Map<string, ProjectInfo>();
   const names = [...all.keys()].sort(),
     steps: RestoreStep[] = [],
     warnings: string[] = [];
@@ -209,6 +213,8 @@ export async function restoreBackup(
       group = m[2]!;
     projects.push({ file, name, group, order: +m[3]!, id: p.id });
     if (m[1]) trash.add(p.id);
+    if (group === 'drafts')
+      drafts.set(p.id, { name: p.name, passes: p.passes.filter((x) => x.enabled).map((x) => x.id) });
     if (!info.has(p.id) || group === 'projects')
       info.set(p.id, { name: p.name, passes: p.passes.filter((x) => x.enabled).map((x) => x.id) });
   }
@@ -232,7 +238,7 @@ export async function restoreBackup(
     });
   }
   for (const name of names) {
-    const m = /^(studio\/\d+\/)(input|scene)\.json$/.exec(name);
+    const m = /^(studio\/\d+\/(?:draft\/)?)(input|scene)\.json$/.exec(name);
     if (!m) continue;
     const file = all.get(name)!;
     let item;
@@ -243,7 +249,8 @@ export async function restoreBackup(
       warnings.push(name + ' 已跳过场景 · ' + String(e));
       continue;
     }
-    const project = info.get(item?.id);
+    const draft = m[1]!.endsWith('draft/');
+    const project = (draft ? drafts : info).get(item?.id);
     if (!project) {
       if (m[2] !== 'scene') throw Error('缺少关联工程，请选择所有分包');
       warnings.push(name + ' 已跳过场景 · 缺少关联工程');
@@ -258,7 +265,17 @@ export async function restoreBackup(
         continue;
       }
     } else parseTrack(item);
-    steps.push(attachmentStep(all, name, m[1]!, m[2]!, item.id, project, options.writeExtra ?? restoreStudioExtra));
+    steps.push(
+      attachmentStep(
+        all,
+        name,
+        m[1]!,
+        draft ? 'scene-draft' : m[2]!,
+        item.id,
+        project,
+        options.writeExtra ?? restoreStudioExtra,
+      ),
+    );
   }
   const learning = all.get('learning.json');
   if (learning) {
@@ -294,5 +311,7 @@ export async function restoreBackup(
       ...warnings,
     ].join('\n'),
     options.progress,
+    parts.map((p) => p.name),
+    options.restored,
   );
 }

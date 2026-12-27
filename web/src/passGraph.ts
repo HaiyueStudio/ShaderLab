@@ -5,7 +5,8 @@ import type { ShaderRuntime } from './runtime.js';
 import type { PassTiming } from '../../shared/dist/domain/inspection.js';
 import type { BufferPreview } from './bufferPreviews.js';
 
-const baseline = new WeakMap<ShaderRuntime, PassTiming[]>();
+import { adviceList, mapGraph, regression } from './diagnosticTools.js';
+const baselines = new WeakMap<ShaderRuntime, Map<string, PassTiming[]>>();
 export function graphPanel(
   p: ProductPorts,
   r: ShaderRuntime,
@@ -28,9 +29,9 @@ export function graphPanel(
   const selected = new Set<BufferId>(),
     positions = new Map<PassId, [number, number]>();
   const zoom = input('节点缩放', '1', 'range');
-  zoom.field.min = '.5';
+  zoom.field.min = '.1';
   zoom.field.max = '1.8';
-  zoom.field.step = '.1';
+  zoom.field.step = '.01';
   zoom.field.value = '1';
   const viewport = el('div', '', 'node-viewport');
   viewport.append(graph);
@@ -68,22 +69,9 @@ export function graphPanel(
     await p.compile();
     draw();
   });
-  const assess = () => {
-    const notes: string[] = [];
-    for (const { id, code } of p.app.state.project.passes.filter((x) => x.enabled)) {
-      const seen = new Set<string>();
-      for (const m of code.matchAll(/\b(?:channel[0-3]|textureSample\w*)\s*\([^;\n)]*\)/g)) {
-        const expr = m[0].replace(/\s/g, '');
-        if (seen.has(expr)) notes.push(id + ' · 可能重复采样 ' + expr.slice(0, 65));
-        seen.add(expr);
-      }
-      for (const m of code.matchAll(/\bfor\s*\([^;]*;[^;]*?<\s*(\d+)/g))
-        if (+m[1]! >= 64) notes.push(id + ' · 检查循环上界 ' + m[1]);
-      for (const m of code.matchAll(/\blet\s+(\w+)\b/g))
-        if (code.indexOf(m[1]!, m.index! + m[0].length) < 0) notes.push(id + ' · 检查未使用变量 ' + m[1]);
-    }
-    advice.textContent = [...new Set(notes)].slice(0, 12).join('\n');
-  };
+  const assess = () => adviceList(p, view.root, advice);
+  const regressionPanel = regression(p, r);
+  const minimap = mapGraph(viewport, graph, zoom.field);
   assess();
   const adaptive = input(L('自适应分辨率（调整时重置反馈）', 'Adaptive resolution (resets feedback)'), '', 'checkbox');
   adaptive.field.checked = r.adaptive;
@@ -92,6 +80,7 @@ export function graphPanel(
   const labels = new Map<PassId, HTMLElement>();
   const tick = () => {
     if (!active()) return;
+    regressionPanel.refresh();
     fps.push(r.status().fps);
     if (fps.length > 90) fps.shift();
     context.clearRect(0, 0, 360, 60);
@@ -148,11 +137,12 @@ export function graphPanel(
           (targets.reduce((sum, t) => sum + t.bytes, 0) / 1048576).toFixed(2) +
           ' MiB';
     }
+    const base = baselines.get(r)?.get(r.profileKey);
     const timings = r.profiler.timings,
       total = timings.reduce((n, t) => n + t.milliseconds, 0);
     for (const t of timings) {
       const label = labels.get(t.pass),
-        before = baseline.get(r)?.find((v) => v.pass === t.pass && v.kind === t.kind);
+        before = base?.find((v) => v.pass === t.pass && v.kind === t.kind);
       if (label)
         label.textContent =
           t.milliseconds.toFixed(2) +
@@ -167,6 +157,7 @@ export function graphPanel(
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   svg.classList.add('pass-wires');
   const wires = () => {
+    minimap.draw();
     svg.replaceChildren();
     const origin = graph.getBoundingClientRect();
     for (const slot of graph.querySelectorAll<HTMLElement>('[data-from]')) {
@@ -240,8 +231,8 @@ export function graphPanel(
       handle.onpointermove = (e) => {
         if (drag) {
           positions.set(id, [
-            drag[2]! + (e.clientX - drag[0]!) / +zoom.field.value,
-            drag[3]! + (e.clientY - drag[1]!) / +zoom.field.value,
+            Math.max(-card.offsetLeft, drag[2]! + (e.clientX - drag[0]!) / +zoom.field.value),
+            Math.max(-card.offsetTop, drag[3]! + (e.clientY - drag[1]!) / +zoom.field.value),
           ]);
           move();
         }
@@ -268,6 +259,7 @@ export function graphPanel(
           r.reset();
         };
         const pick = input('复制组', '', 'checkbox');
+        pick.field.dataset.pick = '';
         pick.field.checked = selected.has(id);
         pick.field.onchange = () => {
           if (pick.field.checked) selected.add(id);
@@ -357,7 +349,13 @@ export function graphPanel(
   draw();
   tick();
   const compare = action(L('记录当前耗时基准', 'Capture timings'), () => {
-    baseline.set(r, r.profiler.timings.slice());
+    if (!r.profiler.timings.length) throw Error('请等待本次采样完成');
+    const saved = baselines.get(r) ?? new Map<string, PassTiming[]>();
+    const key = r.profileKey;
+    saved.delete(key);
+    saved.set(key, r.profiler.timings.slice());
+    if (saved.size > 32) saved.delete(saved.keys().next().value!);
+    baselines.set(r, saved);
     tick();
   });
   const benchmark = action(L('测试多种分辨率', 'Benchmark resolutions'), async () => {
@@ -431,6 +429,7 @@ export function graphPanel(
     history,
     adaptive.row,
     compare,
+    regressionPanel.host,
     benchmark,
     report,
     sampling,
@@ -448,6 +447,8 @@ export function graphPanel(
     zoom.row,
     reset,
     duplicate,
+    minimap.fit,
+    minimap.mini,
     viewport,
   );
   view.root.addEventListener(

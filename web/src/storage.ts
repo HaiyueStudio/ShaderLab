@@ -1,4 +1,4 @@
-import { deleteStudioExtras, withStudioLock } from './studioExtras.js';
+import { copyStudioExtras, deleteStudioExtras, withStudioLock } from './studioExtras.js';
 import type { ShaderProject, CodeId } from './model.js';
 import { ProjectArchive, type VersionReason } from '../../shared/dist/application/project-archive.js';
 import type { ArchiveTransaction } from '../../shared/dist/ports/archive.js';
@@ -178,13 +178,24 @@ export class GalleryStore {
     await this.ready();
     await this.archive.save(project, thumbnail);
   }
+  async copyWork(from: string, copy: ShaderProject, thumbnail?: string, scene?: unknown, track?: unknown) {
+    await this.ready();
+    if (from === copy.id) throw Error('副本需要独立 ID');
+    await copyStudioExtras(from, copy.id, scene, track);
+    try {
+      return await this.archive.saveChecked(copy, null, thumbnail);
+    } catch (error) {
+      await deleteStudioExtras(copy.id);
+      throw error;
+    }
+  }
   async delete(id: string) {
     await this.ready();
     await this.archive.remove(id);
   }
-  async draft(project: ShaderProject, pass: CodeId, owner?: string, base?: string | null) {
+  async draft(project: ShaderProject, pass: CodeId, owner?: string, base?: string | null, scene = false) {
     await this.ready();
-    await this.archive.draft(project, pass, owner, base);
+    await this.archive.draft(project, pass, owner, base, scene);
   }
   async checkpoint(project: ShaderProject, reason: VersionReason, pass: CodeId) {
     await this.ready();

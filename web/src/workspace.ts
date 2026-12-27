@@ -95,7 +95,7 @@ export class ShaderWorkspace {
   async compile() { const compiled = await this.application.compile(); this.onCompiled?.(); return compiled; }
   preview(mode: PreviewMode, mesh: PreviewMesh) {
     this.application.dispatch({ type: 'preview.mode', mode, mesh });
-    this.runtime?.setMode(mode); this.runtime?.setMesh(mesh);
+    this.runtime?.selectPreview(mode,mesh);
   }
   private registerOperations() {
     const empty = { type: 'object', properties: {} } as const;

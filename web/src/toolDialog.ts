@@ -83,7 +83,7 @@ export interface ProductPorts {
   open(project: ShaderProject): Promise<void>;
   selectedCode?():{text:string;line:number;at:number};
   find?(): void;
-  selectPass?(id: PassId): void;
+  selectPass?(id: PassId,offset?:number): void;
   creations?(): unknown;
   engineExport?(): unknown;
 }
