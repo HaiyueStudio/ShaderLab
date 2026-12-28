@@ -2,53 +2,8 @@ import { transformKeys } from './keyOperations.js';
 import type { ShaderParameter } from '../../shared/dist/domain/parameters.js';
 import { productElement as el, action, input } from './toolDialog.js';
 
-export function animatedValue(p: ShaderParameter, t: number) {
-  const keys = p.keys ?? [];
-  if (!keys.length) return p.value;
-  if (p.repeat && keys.length > 1) {
-    const a = keys[0]!.time,
-      duration = keys.at(-1)!.time - a;
-    const phase = Math.max(0, (t - a) / duration);
-    t = a + duration * (p.repeat === 'mirror' ? 1 - Math.abs((phase % 2) - 1) : phase % 1);
-  }
-  const i = keys.findIndex((k) => k.time > t);
-  if (i < 0) return keys.at(-1)!.value;
-  if (!i) return keys[0]!.value;
-  const a = keys[i - 1]!,
-    b = keys[i]!;
-  if (p.kind === 'bool' || p.control?.type === 'enum' || a.ease === 'hold') return a.value;
-  let x = (t - a.time) / (b.time - a.time);
-  if (a.ease === 'smooth') x = x * x * (3 - 2 * x);
-  else if (a.ease === 'in') x *= x;
-  else if (a.ease === 'out') x *= 2 - x;
-  else if (a.ease === 'bezier') {
-    const [u, v, w, h] = a.curve ?? [0.25, 0.1, 0.75, 0.9];
-    let lo = 0,
-      hi = 1,
-      s = x;
-    const cubic = (m: number, n: number) => 3 * (1 - s) * (1 - s) * s * m + 3 * (1 - s) * s * s * n + s * s * s;
-    if (x > 0)
-      for (let j = 0; j < 12; j++) {
-        s = (lo + hi) * 0.5;
-        if (cubic(u, w) < x) lo = s;
-        else hi = s;
-      }
-    x = cubic(v, h);
-  }
-  const mix = (a: number, b: number) => a + (b - a) * x;
-  if (p.kind === 'color')
-    return (
-      '#' +
-      [1, 3, 5]
-        .map((c) =>
-          Math.round(mix(parseInt(String(a.value).slice(c, c + 2), 16), parseInt(String(b.value).slice(c, c + 2), 16)))
-            .toString(16)
-            .padStart(2, '0'),
-        )
-        .join('')
-    );
-  return mix(Number(a.value), Number(b.value));
-}
+import { animatedValue } from './keyOperations.js';
+export { animatedValue };
 export function curveBoard(
   parent: HTMLElement,
   get: () => readonly ShaderParameter[],

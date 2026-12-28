@@ -1,3 +1,5 @@
+import { TextDecoder as NativeDecoder } from '@nativescript/canvas';
+if (!globalThis.TextDecoder) Object.defineProperty(globalThis, 'TextDecoder', { value: NativeDecoder, configurable: true });
 import clone from 'core-js-pure/actual/structured-clone';
 import { isAndroid } from '@nativescript/core';
 if (!globalThis.structuredClone)

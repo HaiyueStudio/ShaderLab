@@ -36,58 +36,8 @@ export const signatures: Record<string, string> = {
   iMouse: 'iMouse.xy · cursor | zw · press origin',
   iResolution: 'iResolution.xy · width, height (px)',
 };
-// Preserve source offsets, including inside nested WGSL block comments.
-export function mask(code: string) {
-  const token = /\/\/[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\/\*/g;
-  const delimiter = /\/\*|\*\//g;
-  const parts: string[] = [];
-  let start = 0;
-  for (let hit; (hit = token.exec(code));) {
-    if (hit[0] === '/*') {
-      delimiter.lastIndex = token.lastIndex;
-      let depth = 1;
-      while (depth) {
-        const edge = delimiter.exec(code);
-        if (!edge) break;
-        depth += edge[0] === '/*' ? 1 : -1;
-      }
-      token.lastIndex = depth ? code.length : delimiter.lastIndex;
-    }
-    parts.push(code.slice(start, hit.index), code.slice(hit.index, token.lastIndex).replace(/[^\n]/g, ' '));
-    start = token.lastIndex;
-  }
-  return parts.join('') + code.slice(start);
-}
-export function symbols(code: string) {
-  const source = mask(code),
-    out: { label: string; at: number; detail: string; type: string }[] = [];
-  const pattern =
-    /\b(fn|function|struct|const(?!\s+\w+\s+\w+)|var|let|override|void|(?:bool|int|uint|float|double|half)(?:[234](?:x[234])?)?|[biud]?vec[234][fiuh]?|mat[234](?:x[234][fh]?)?|[fiu]32|f16)\s+(?:<[^>\n]+>\s*)?([A-Za-z_]\w*)|([a-zA-Z_]\w*)\s*:\s*(?:vec[234]\w*|[fiu]32|bool|number)\b/g;
-  for (const m of source.matchAll(pattern)) {
-    const label = m[2] ?? m[3]!,
-      at = m.index! + (m[2] ? m[0].lastIndexOf(label) : 0),
-      detail = source
-        .slice(m.index!)
-        .split(/[;{\n]/, 1)[0]!
-        .trim()
-        .slice(0, 150);
-    out.push({
-      label,
-      at,
-      detail,
-      type:
-        m[1] === 'struct'
-          ? 'class'
-          : source
-                .slice(at + label.length)
-                .trimStart()
-                .startsWith('(')
-            ? 'function'
-            : 'variable',
-    });
-  }
-  return out;
-}
+import { mask, symbols } from "./projectAnalysis.js";
+export { mask, symbols };
 export function suggestions(
   doc: string,
   language: ShaderLanguage,

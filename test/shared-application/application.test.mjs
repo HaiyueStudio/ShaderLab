@@ -280,3 +280,21 @@ test('out-of-band favorites survive project undo and redo',()=>{
  assert.ok(app.replayProject(true))
  assert.equal(app.state.project.library.favorite,false)
 })
+
+test('newly recorded inputs during a save keep the same source revision dirty',async()=>{
+ const f=fixture(),pending=deferred();
+ f.setSave(async()=>{await pending.promise;return 'saved'});
+ const save=f.app.save();await tick();f.app.markModified();pending.resolve();
+ assert.equal(await save,true);assert.equal(selectors.dirty(f.app.state),true);
+ assert.equal(await f.app.save(),true);assert.equal(selectors.dirty(f.app.state),false);
+});
+test('restoring a scene leaves the checkpoint preview unchanged',async()=>{
+ const {restorePart}=await import('../../shared/dist/domain/restore.js');
+ const f=fixture(),before=f.app.snapshot(),saved=f.app.snapshot();
+ const original=structuredClone(before.preview);
+ saved.preview={mode:'scene',mesh:'box',scale:.5};
+ const result=restorePart(before,saved,'image','scene');
+ assert.deepEqual(result.preview,saved.preview);
+ assert.deepEqual(before.preview,original);
+ assert.notEqual(result.preview,saved.preview);
+});

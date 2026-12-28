@@ -5,11 +5,13 @@ export function restorePart(
   current: Readonly<ShaderProject>,
   saved: ShaderProject,
   id: CodeId,
-  scope: 'timeline' | 'pass' | 'parameters' | 'channels',
+  scope: 'timeline' | 'pass' | 'parameters' | 'channels' | 'scene',
 ) {
   const next = cloneValue(current) as ShaderProject;
   saved = cloneValue(saved);
-  if(scope==='timeline'){
+  if(scope==='scene'){
+    next.preview=saved.preview;
+  } else if(scope==='timeline'){
     next.markers=saved.markers??[];
     for(const p of next.parameters??[]){
       const track=saved.parameters?.find(v=>v.slot===p.slot&&v.kind===p.kind);

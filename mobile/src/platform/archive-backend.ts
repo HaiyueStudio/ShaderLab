@@ -1,4 +1,4 @@
-import { File, Folder, path, isAndroid } from '@nativescript/core';
+import { File, Folder, path, isAndroid, getFileAccess } from '@nativescript/core';
 import type { ArchiveBackend, ArchiveTransaction } from '../../../shared/dist/ports/archive.js';
 
 type Slot = 'json' | 'slot';
@@ -92,6 +92,7 @@ export class NativeArchiveBackend implements ArchiveBackend {
           if (!slot) return undefined;
           const file = this.file(key, slot);
           if (!File.exists(file)) throw Error('归档文件缺失。');
+          if(key.startsWith('binary:'))return getFileAccess().readBufferAsync(file);
           return JSON.parse(await File.fromPath(file).readText());
         },
         set: async (key, value) => {
@@ -119,7 +120,14 @@ export class NativeArchiveBackend implements ArchiveBackend {
           const slot = previous === 'slot' ? 'json' : 'slot';
           const file = this.file(key, slot);
           staged.push(file);
-          await this.replace(file, JSON.stringify(writes.get(key)));
+          const value=writes.get(key);
+          if(key.startsWith('binary:')){
+            if(!(value instanceof ArrayBuffer))throw Error('无效二进制附件');
+            // The slot is invisible until the index commit. Verify the native
+            // writer finished before publishing the project and its references.
+            await getFileAccess().writeBufferAsync(file,value);
+            if(File.fromPath(file).size!==value.byteLength)throw Error('附件写入不完整');
+          }else await this.replace(file, JSON.stringify(value));
           index.set(key, slot);
         }
         await this.replace(manifest, JSON.stringify([...index]));

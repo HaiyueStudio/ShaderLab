@@ -1,3 +1,5 @@
+import {sceneUV} from '../../web/src/scenePointer.js';
+import {channelSamplers,mipGenerator,sampledCode} from '../../web/src/sampling.js';
 import {targetSpec} from '../../shared/dist/domain/bufferSpec.js';
 import {animationSignature} from '../../shared/dist/domain/automation.js';
 import { NO_GYRO, usesGyro, writeGyro } from '../../shared/dist/domain/gyroscope.js';
@@ -6,7 +8,10 @@ import {decodeReadback} from '../../shared/dist/domain/inspection.js';
 import {orientPreviewSphere} from '../../shared/dist/domain/previewGeometry.js';
 import {PassProfiler} from '../../web/src/gpuProfiler.js';
 import {FRAME_BYTES,FRAME_FLOATS,parameterData,type ShaderParameter} from '../../shared/dist/domain/parameters.js';
-import { HaiyueEngine, Entity, Camera3D, CartesianTransform3D, SphericalTransform3D, OrbitControl, BasicMaterial, Mesh3D, createSphere3D, createBox3D } from '@haiyue/engine';
+import type {NativeStudio} from './studio';
+import {readMesh,transformed,defaults} from '../../web/src/meshTools.js';
+import {environmentMap} from '../../web/src/environment.js';
+import { EnvironmentLight,PbrMaterial,HaiyueEngine, Entity, Camera3D, CartesianTransform3D, SphericalTransform3D, OrbitControl, BasicMaterial, Mesh3D, createSphere3D, createBox3D } from '@haiyue/engine';
 import { createTorus3D } from '@haiyue/engine/geometry';
 import { NativeVideo } from './video';
 import { openCamera } from './camera';
@@ -31,6 +36,7 @@ type Texture = {
     height: number;
 };
 type Pipeline = {
+    samplers: GPUBindGroupEntry[];
     pass: ShaderPass;
     pipeline: GPURenderPipeline;
     layout: GPUBindGroupLayout;
@@ -38,7 +44,7 @@ type Pipeline = {
     uniform: GPUBuffer;
     group: GPUBindGroup;
 };
-type PipelineCache = { code: string; common: string; dimensions: string; layout: GPUBindGroupLayout; pipeline: GPURenderPipeline; diagnostics: ShaderDiagnostic[] };
+type PipelineCache = { samplers: GPUBindGroupEntry[]; code: string; common: string; dimensions: string; layout: GPUBindGroupLayout; pipeline: GPURenderPipeline; diagnostics: ShaderDiagnostic[] };
 type InputBinding = { views: GPUTextureView[]; group: GPUBindGroup };
 export type Prepared = {
     gyro: boolean;
@@ -63,13 +69,67 @@ export interface EmbeddedShaderPreview {
     output(texture:GPUTexture):void;
 }
 export class NativeShaderRuntime {
+  studio?:NativeStudio;
+  private gestureBuffer?:GPUBuffer;
+  private gestureData=new Float32Array(4);
+  private lighting?:EnvironmentLight;
+  private pbr?:PbrMaterial;
+  private sky?:GPUTexture;
+  private skySource?:ArrayBuffer;
+  private shape?:ReturnType<typeof readMesh>;
+  private modelSource?:ArrayBuffer;
+  syncView(){
+    const s=this.studio;if(!s||this.mode!=='scene')return;
+    const {radius,theta,phi}=this.camera;
+    if(s.camera.radius!==radius||s.camera.theta!==theta||s.camera.phi!==phi){s.camera={radius,theta,phi};return true}
+  }
+  applyStudio(){
+    const s=this.studio;if(!s||!this.mesh)return;
+    const {radius,theta,phi}=s.camera;
+    const shape=s.model===this.modelSource?this.shape:s.model?readMesh(s.model):undefined;
+    if(this.skySource!==s.sky){
+      const prev=this.sky;
+      this.sky=s.sky?environmentMap(this.device,new Uint8Array(s.sky)):undefined;
+      this.skySource=s.sky;
+      if(prev)this.releaseAfterGpu(()=>prev.destroy());
+    }
+    this.shape=shape;this.modelSource=s.model;
+    this.camera.set(radius,theta,phi);
+    if(this.sky&&!this.lighting){
+      this.lighting=new EnvironmentLight({intensity:0});
+      this.scene.add(new Entity('Environment').addComponent(this.lighting));
+      this.pbr=new PbrMaterial({metallic:0,roughness:.6});
+    }
+    if(this.lighting){
+      this.lighting.diffuseTexture=this.lighting.specularTexture=this.sky??null;
+      this.lighting.intensity=this.sky?s.intensity:0;
+    }
+    this.mesh.material=this.sky?this.pbr!:this.material;
+    // Mesh switches do not require recompiling the shader graph.
+    this.setMode(this.mode,this.selectedMesh);
+    this.dirty=true;
+  }
   private parametersData=new Float32Array(32);
   setParameters(parameters:readonly ShaderParameter[]=[]){this.parametersData=parameterData(parameters);if(this.active)this.active.project.parameters=JSON.parse(JSON.stringify(parameters));this.dirty=true;this.requestFrame();}
     profiler!:PassProfiler;
   private offscreenRendering=false;
   private exportSize:{width:number;height:number}|undefined;
   setExportSize(size:{width:number;height:number}|undefined){this.exportSize=size;this.dirty=true;}
-  renderExportFrame(index:number,fps:number){this.setPlaying(false);this.offscreenRendering=true;try{if(index===0)this.reset();this.stepPending=true;this.render(1/fps);}finally{this.offscreenRendering=false;}}
+  seek(seconds:number,fps=30){
+    this.setPlaying(false);this.reset();this.resize()
+    this.time=seconds;this.frame=Math.round(seconds*fps)
+    this.offscreenRendering=true
+    try{this.render(0)}finally{this.offscreenRendering=false;this.requestFrame()}
+  }
+  renderExportFrame(index:number,fps:number){
+    if(index===0||index!==this.frame)this.reset();
+    this.drawOffscreen(index===0?0:1/fps,index);
+  }
+  renderLiveFrame(fps:number){this.drawOffscreen(1/fps);}
+  private drawOffscreen(delta:number,index?:number){
+    this.setPlaying(false);this.offscreenRendering=true;
+    try{this.stepPending=true;this.render(delta,index);}finally{this.offscreenRendering=false;}
+  }
     private pendingGpuWork=0;
     get hasPendingGpuWork(){return this.pendingGpuWork>0;}
     private active?: Prepared;
@@ -93,6 +153,7 @@ export class NativeShaderRuntime {
     private dirty = true;
     private stepPending = false;
     private sampler!: GPUSampler;
+    private mips?:ReturnType<typeof mipGenerator>;
     private frameLayout!: GPUBindGroupLayout;
     private emptyLayout!: GPUBindGroupLayout;
     private emptyGroup!: GPUBindGroup;
@@ -110,6 +171,11 @@ export class NativeShaderRuntime {
     private keys!: Texture;
     readonly keyboard = new KeyboardState();
     private mouse = [0, 0, 0, 0];
+    private lens!:Camera3D;
+    private hold?:ReturnType<typeof setTimeout>;
+    private pendingHit?:{x:number;y:number;uv:[number,number]};
+    private pressPending=false;
+    private releaseAfterFrame=false;
     private touchId: number | null = null;
     private camera = new SphericalTransform3D({ radius: 3.6, theta: .45, phi: 1.25 });
     private material = new BasicMaterial({ blending: 'none' });
@@ -124,6 +190,7 @@ export class NativeShaderRuntime {
     private dead = false;
     playing = true;
     mode: PreviewMode = 'canvas';
+    private selectedMesh: PreviewMesh = 'sphere';
     viewed: PassId = 'image';
     readonly bufferFormat: 'rgba32float' | 'rgba16float';
     onFrame?: () => void;
@@ -154,10 +221,24 @@ export class NativeShaderRuntime {
     private get device() { return this.engine.device; }
     private subscribed = false;
     private readonly onUpdate = ({detail}:{detail:{delta:number}}) => this.render(detail.delta / 1000);
+    private watchPass?:PassId;
+    private detached=false;
+    async isolated<T>(project:ShaderProject,run:(r:NativeShaderRuntime)=>Promise<T>,watchPass?:PassId){
+      const r=new NativeShaderRuntime(this.engine,this.requestFrame,this.orbitTarget,this.hlsl,undefined,this.wgsl);
+      this.pendingGpuWork++;this.requestFrame();
+      try{
+        r.detached=true;r.watchPass=watchPass;r.playing=false;r.captureVisible=false;
+        if(!await r.initialize()||this.dead)throw Error('预览已关闭');
+        await r.compile(project);
+        if(this.dead)throw Error('预览已关闭');
+        return await run(r);
+      }finally{r.dispose();this.pendingGpuWork--;this.requestFrame();}
+    }
     async initialize() {
         if (this.dead) return false;
         const d = this.device;
-    this.profiler=new PassProfiler(d,false); // Native bridge timestamp sampling is opt-in only after device qualification.
+        const createGestureBuffer=()=>d.createBuffer({size:16,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
+        this.profiler=new PassProfiler(d,false); // Native bridge timestamp sampling is opt-in only after device qualification.
         this.sampler = d.createSampler({ minFilter: 'linear', magFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat' });
         this.frameLayout = d.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', minBindingSize: FRAME_BYTES } }] });
         this.emptyLayout = d.createBindGroupLayout({ entries: [] });
@@ -168,15 +249,17 @@ export class NativeShaderRuntime {
         for (let z = 0; z < 6; z++)
             d.queue.writeTexture({ texture: this.cube.texture, origin: [0, 0, z] }, new Uint8Array([0, 0, 0, 255]), {}, [1, 1]);
         this.keys = this.texture(256, 3, 'rgba8unorm');
+        if(this.detached){this.gestureBuffer=createGestureBuffer();return true;}
         const module = d.createShaderModule({ code: PRESENT });
         const presenter = await d.createRenderPipelineAsync({ layout: 'auto', vertex: { module, entryPoint: 'hy_vertex' }, fragment: { module, entryPoint: 'hy_present', targets: [{ format: this.engine.format }] }, primitive: { topology: 'triangle-list' } }).catch(error=>{
             if (this.dead) return null;
             throw error;
         });
         if (this.dead || !presenter) return false;
+        this.gestureBuffer=createGestureBuffer();
         this.presenter = presenter;
         this.presentSize = d.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-        const camera = new Entity('ShaderLab camera').addComponent(this.camera).addComponent(new Camera3D({ near: .05, far: 100, fov: Math.PI / 4 }));
+        const camera = new Entity('ShaderLab camera').addComponent(this.camera).addComponent(this.lens=new Camera3D({ near: .05, far: 100, fov: Math.PI / 4 }));
         this.scene = this.engine.createScene({ camera, render3D: { toneMapping: 'none' }, render2D: false, gui: false, view: { clearColor: this.engine.clearColor } });
         this.mesh = new Mesh3D(this.geometry.sphere, this.material);
         this.scene.add(new Entity('ShaderLab material').addComponent(new CartesianTransform3D()).addComponent(this.mesh));
@@ -185,14 +268,28 @@ export class NativeShaderRuntime {
         this.subscribed = true;
         return true;
     }
-    private texture(width: number, height: number, format: GPUTextureFormat, cube = false): Texture {
+    private texture(width: number, height: number, format: GPUTextureFormat, cube = false, mip=false): Texture {
         // Only BasicMaterial samples the sRGB view. The shader and Canvas use the raw view.
         const display = format === 'rgba8unorm-srgb';
-        const texture = this.device.createTexture({ size: [width, height, cube ? 6 : 1], format, viewFormats: display ? ['rgba8unorm'] : [],
+        const texture = this.device.createTexture({ size: [width, height, cube ? 6 : 1], mipLevelCount:mip?1+Math.floor(Math.log2(Math.max(width,height))):1, format, viewFormats: display ? ['rgba8unorm'] : [],
             usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC });
         return { texture, view: texture.createView({ format: display ? 'rgba8unorm' : format, dimension: cube ? 'cube' : '2d' }), width, height };
     }
-    private async image(source: string): Promise<{
+    async uploadImages(sources:string[], mip=false){
+        let result:Texture|undefined;
+        try{
+          for(const [z,url] of sources.entries()){
+            const image=await this.image(url);
+            result??=this.texture(image.width,image.height,'rgba8unorm',sources.length===6,mip);
+            if(result.width!==image.width||result.height!==image.height)throw Error('立方贴图尺寸不一致');
+            this.device.queue.writeTexture({texture:result.texture,origin:[0,0,z]},image.pixels,{bytesPerRow:image.width*4},[image.width,image.height]);
+            if(result.texture.mipLevelCount>1)(this.mips??=mipGenerator(this.device))(result.texture,z);
+          }
+          if(!result)throw Error('缺少图片');
+          return {...result,cube:sources.length===6,owned:true};
+        }catch(e){result?.texture.destroy();throw e;}
+    }
+    async image(source: string): Promise<{
         width: number;
         height: number;
         pixels: Uint8Array;
@@ -249,23 +346,27 @@ export class NativeShaderRuntime {
                 next.diagnostics.push(...binding.diagnostics);
                 if (binding.diagnostics.some(d => d.severity === 'error'))
                     continue;
-                const targetFormat=targetSpec(pass,1,1,this.bufferFormat).format;
+                const targetFormat=pass.id===this.watchPass?this.bufferFormat:targetSpec(pass,1,1,this.bufferFormat).format;
                 if (targetFormat==='rgba16float' && pass.target?.format!=='rgba16float')
                     next.diagnostics.push({ pass: pass.id, severity: 'warning', line: 1, column: 1, message: '设备未启用 32 位浮点过滤，反馈使用 16 位格式。依赖高精度历史数据的效果可能不同。' });
                 // Resolution changes need new targets, not another shader module
                 // or pipeline. Keep only the latest successful variant per pass.
-                const dimensionsKey = JSON.stringify([binding.dimensions,targetFormat,animationSignature(snapshot.parameters)]), cached = this.pipelineCache.get(pass.id);
+                const dimensionsKey = JSON.stringify([binding.dimensions,targetFormat,pass.sampling,animationSignature(snapshot.parameters)]), cached = this.pipelineCache.get(pass.id);
                 if (cached && cached.code === pass.code && cached.common === snapshot.common && cached.dimensions === dimensionsKey) {
                     next.diagnostics.push(...cached.diagnostics.map(d => ({ ...d })));
                     const uniform = this.device.createBuffer({ size: FRAME_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-                    next.passes.push({ pass, pipeline: cached.pipeline, layout: cached.layout, dimensions: binding.dimensions, uniform, group: this.device.createBindGroup({ layout: this.frameLayout, entries: [{ binding: 0, resource: { buffer: uniform } }] }) });
+                    next.passes.push({ pass, samplers:cached.samplers, pipeline: cached.pipeline, layout: cached.layout, dimensions: binding.dimensions, uniform, group: this.device.createBindGroup({ layout: this.frameLayout, entries: [{ binding: 0, resource: { buffer: uniform } }] }) });
                     continue;
                 }
                 const diagnosticStart = next.diagnostics.length;
-                const layout = this.device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } }, ...binding.dimensions.map((viewDimension, i) => ({ binding: i + 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' as const, viewDimension } }))] });
-                const wrapped = wrapShader(pass, snapshot.common, snapshot.parameters);
+                const nativeModule=pass.code.startsWith('// @haiyue-hlsl-module');
+                const custom=!nativeModule&&pass.sampling?.some(Boolean);
+                if(nativeModule&&pass.sampling?.some(Boolean))next.diagnostics.push({pass:pass.id,line:1,column:1,severity:'warning',message:'HLSL / Slang · 使用默认纹理采样'});
+                const samplers=custom?channelSamplers(this.device,pass):[];
+                const layout = this.device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } }, ...binding.dimensions.map((viewDimension, i) => ({ binding: i + 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' as const, viewDimension } })),...samplers.map(({binding})=>({binding,visibility:GPUShaderStage.FRAGMENT,sampler:{type:'filtering' as const}})),{binding:9,visibility:GPUShaderStage.FRAGMENT,buffer:{type:"uniform",minBindingSize:16}}] });
+                const wrapped = wrapShader(pass, snapshot.common, snapshot.parameters,0,"native");
                 this.device.pushErrorScope('validation');
-                const module = this.device.createShaderModule({ label: 'ShaderLab.' + pass.id, code: wrapped.code });
+                const module = this.device.createShaderModule({ label: 'ShaderLab.' + pass.id, code: custom?sampledCode(wrapped.code,pass):wrapped.code });
                 const scope = this.device.popErrorScope();
                 const info = await module.getCompilationInfo(), error = await scope;
                 live();
@@ -278,8 +379,8 @@ export class NativeShaderRuntime {
                     const pipeline = await this.device.createRenderPipelineAsync({ layout: this.device.createPipelineLayout({ bindGroupLayouts: [this.frameLayout, this.emptyLayout, layout] }), vertex: { module, entryPoint: 'hy_vertex' }, fragment: { module, entryPoint: 'hy_fragment', targets: [{ format: targetFormat }] }, primitive: { topology: 'triangle-list' } });
                     live();
                     const uniform = this.device.createBuffer({ size: FRAME_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-                    next.passes.push({ pass, pipeline, layout, dimensions: binding.dimensions, uniform, group: this.device.createBindGroup({ layout: this.frameLayout, entries: [{ binding: 0, resource: { buffer: uniform } }] }) });
-                    if (!this.dead && generation === this.generation) this.pipelineCache.set(pass.id, { code: pass.code, common: snapshot.common, dimensions: dimensionsKey, layout, pipeline, diagnostics: next.diagnostics.slice(diagnosticStart).map(d => ({ ...d })) });
+                    next.passes.push({ pass, samplers, pipeline, layout, dimensions: binding.dimensions, uniform, group: this.device.createBindGroup({ layout: this.frameLayout, entries: [{ binding: 0, resource: { buffer: uniform } }] }) });
+                    if (!this.dead && generation === this.generation) this.pipelineCache.set(pass.id, { samplers, code: pass.code, common: snapshot.common, dimensions: dimensionsKey, layout, pipeline, diagnostics: next.diagnostics.slice(diagnosticStart).map(d => ({ ...d })) });
                 }
                 catch (error) {
                     if(this.dead)throw error;
@@ -291,6 +392,8 @@ export class NativeShaderRuntime {
             const enabled = [...snapshot.passes, snapshot.sound].filter(p => p.enabled), channels = enabled.flatMap(p => p.channels);
             const used = new Set(channels.flatMap(c => c.kind === 'image' || c.kind === 'cubemap' || c.kind === 'video' ? [c.assetId] : []));
             const sources = [...snapshot.assets.filter(a => used.has(a.id)), ...new Set(channels.flatMap(c => c.kind === 'builtin' ? [c.texture] : []))].map(source => typeof source === 'string' ? { id: 'builtin:' + source, dataUrl: path.join(knownFolders.currentApp().path, 'assets', builtinTexture(source).file), kind: 'image' as const } : source);
+            const mipAssets=new Set(snapshot.passes.filter(p=>p.enabled).flatMap(p=>p.channels.flatMap((c,i)=>
+                !p.sampling?.[i]?[]:c.kind==='builtin'?['builtin:'+c.texture]:c.kind==='image'||c.kind==='cubemap'?[c.assetId]:[])));
             for (const source of sources) {
                 if (source.kind === 'video') {
                     const video = new NativeVideo(source.dataUrl, source.id + '-' + generation);
@@ -298,15 +401,10 @@ export class NativeShaderRuntime {
                     this.videoFrame(next, source.id, video, 0);
                     continue;
                 }
-                const faces = source.kind === 'cubemap' ? await Promise.all(CUBE_FACES.map(face => this.image(source.faces[face]))) : [await this.image(source.dataUrl)];
+                const texture=await this.uploadImages(source.kind==='cubemap'?CUBE_FACES.map(face=>source.faces[face]):[source.dataUrl],mipAssets.has(source.id));
+                next.images.set(source.id,texture);
                 live();
-                const first = faces[0]!;
-                if (source.kind === 'cubemap' && first.width !== first.height)
-                    throw Error('立方体贴图需为正方形');
-                const texture = this.texture(first.width, first.height, 'rgba8unorm', source.kind === 'cubemap');
-                next.images.set(source.id, texture);
-                faces.forEach((face, z) => { if (face.width !== first.width || face.height !== first.height)
-                    throw Error('立方体贴图六面尺寸不一致'); this.device.queue.writeTexture({ texture: texture.texture, origin: [0, 0, z] }, face.pixels, { bytesPerRow: face.width * 4 }, [face.width, face.height]); });
+                if(source.kind==='cubemap'&&texture.width!==texture.height)throw Error('立方体贴图需为正方形');
             }
             if (snapshot.sound.enabled) {
                 const inputs = this.inputs(next, snapshot.sound, 0, resolveChannelBindings(snapshot.sound, snapshot.common).dimensions);
@@ -352,7 +450,7 @@ export class NativeShaderRuntime {
         const cached = slots[slot];
         if (cached && inputs.every((input, i) => cached.views[i] === input.view)) return cached.group;
         const views = inputs.map(input => input.view);
-        const group = this.device.createBindGroup({ layout: compiled.layout, entries: [{ binding: 0, resource: this.sampler }, ...views.map((view, i) => ({ binding: i + 1, resource: view }))] });
+        const group = this.device.createBindGroup({ layout: compiled.layout, entries: [{ binding: 0, resource: this.sampler }, ...views.map((view, i) => ({ binding: i + 1, resource: view })),...compiled.samplers,{binding:9,resource:{buffer:this.gestureBuffer!}}] });
         slots[slot] = { views, group };
         return group;
     }
@@ -395,16 +493,16 @@ export class NativeShaderRuntime {
         }
     }
     private resize() { if (!this.active)
-        return; const size = this.exportSize ?? this.embedded?.size() ?? {width:this.engine.width,height:this.engine.height}; const scale = this.exportSize ? 1 : this.active.project.preview.scale; const factor = Math.min(scale, 1280 / Math.max(size.width, size.height), Math.sqrt(786432 / (size.width * size.height))); const width = Math.max(1, Math.floor(size.width * factor)), height = Math.max(1, Math.floor(size.height * factor)); if (width === this.width && height === this.height && this.targets.size)
+        return; const size = this.exportSize ?? this.embedded?.size() ?? {width:this.engine.width,height:this.engine.height}; const scale = this.exportSize ? 1 : this.active.project.preview.scale; const factor = this.detached&&this.exportSize?1:Math.min(scale, 1280 / Math.max(size.width, size.height), Math.sqrt(786432 / (size.width * size.height))); const width = Math.max(1, Math.floor(size.width * factor)), height = Math.max(1, Math.floor(size.height * factor)); if (width === this.width && height === this.height && this.targets.size)
         return; this.clearTargets(); this.width = width; this.height = height;
         for (const {pass} of this.active.passes) {
             const spec=targetSpec(pass,width,height,this.bufferFormat);
-            const format=pass.id==='image'&&!this.embedded?'rgba8unorm-srgb':spec.format;
+            const format=pass.id===this.watchPass?this.bufferFormat:pass.id==='image'&&!this.embedded?'rgba8unorm-srgb':spec.format;
             this.targets.set(pass.id, [this.texture(spec.width,spec.height,format),this.texture(spec.width,spec.height,format)]);
         }
         this.frame = 0; this.time = 0; this.dirty = true;
     }
-    private render(delta: number) {
+    private render(delta: number, exportIndex?: number) {
         if (!this.active || this.dead)
             return;
         this.resize();
@@ -412,9 +510,11 @@ export class NativeShaderRuntime {
         this.stepPending = false;
         let pendingEncoder: GPUCommandEncoder | undefined;
         if (advance || this.dirty) {
-            const dt = advance ? Math.min(.1, Math.max(0, delta)) : 0;
-            if (this.frame > 0)
-                this.time += dt;
+            const dt = exportIndex!==undefined ? delta : advance ? Math.min(.1, Math.max(0, delta)) : 0;
+            if(exportIndex!==undefined) {
+                this.frame=exportIndex;
+                this.time=exportIndex*delta;
+            } else if (this.frame > 0) this.time += dt;
             for (const [id, video] of this.active.videos)
                 this.videoFrame(this.active, id, video, this.time);
             const camera = this.cameraInput.read();
@@ -423,15 +523,23 @@ export class NativeShaderRuntime {
                 finally { camera.release(); }
             }
             const encoder = this.device.createCommandEncoder();
+            const sensor=this.gyro?.read()??NO_GYRO;
+            const sample=this.studio?.sample(this.time,this.mouse.slice(),sensor,this.keyboard,this.offscreenRendering);
             this.uploadKeyboard();
-            const gyro = this.gyro?.read() ?? NO_GYRO;
+            const gyro=sample?.gyro??sensor;
+            if(this.gestureBuffer){
+                const signal=sample?.gesture??[1,0,0];
+                if(signal.some((v,i)=>Math.fround(v)!==this.gestureData[i])){
+                    this.gestureData.set(signal);this.device.queue.writeBuffer(this.gestureBuffer,0,this.gestureData);
+                }
+            }
             const next = 1 - this.current;this.profiler.begin();
             for (const compiled of this.active.passes) {
                 const inputs = this.inputs(this.active, compiled.pass, next, compiled.dimensions), data = this.uniformData;
                 data.fill(0);
                 const out=this.targets.get(compiled.pass.id)![next]!;
                 data.set([out.width,out.height, 1, this.time, dt, this.frame, dt > 0 ? 1 / dt : 0, 44100]);
-                for(let j=0;j<4;j++)data[8+j]=this.mouse[j]!*(j%2?out.height/this.height:out.width/this.width);
+                for(let j=0;j<4;j++)data[8+j]=sample?sample.mouse[j]!*(j%2?out.height:out.width):this.mouse[j]!*(j%2?out.height:out.width);
                 data.set(this.parametersData,36);
                 const date = new Date();
                 data.set([date.getFullYear(), date.getMonth() + 1, date.getDate(), date.getHours() * 3600 + date.getMinutes() * 60 + date.getSeconds() + date.getMilliseconds() / 1000], 12);
@@ -462,13 +570,15 @@ export class NativeShaderRuntime {
             this.current = next;
             this.frame++;
             this.dirty = this.keyboard.endFrame();
+            this.pressPending=false;
+            if(this.releaseAfterFrame){this.releaseMouse();this.invalidateInput();}
         }
         if(this.offscreenRendering){if(pendingEncoder)this.submitCommands(pendingEncoder);const output=this.targets.get('image')?.[this.current];if(output&&this.embedded)this.embedded.output(output.texture);this.onFrame?.();return;}
         const output = this.targets.get(this.viewed)?.[this.current] ?? this.targets.get('image')?.[this.current];
         if (!output) { if (pendingEncoder) this.submitCommands(pendingEncoder); return; }
         if (this.embedded) this.embedded.output(output.texture);
         else if (this.mode === 'scene')
-            this.material.texture = output.texture;
+            {this.material.texture = output.texture;if(this.pbr)this.pbr.baseColorTexture=output.texture;}
         else {
             this.updatePresentSize();
             const group = this.bindOutput(output);
@@ -485,28 +595,88 @@ export class NativeShaderRuntime {
     setMode(mode: PreviewMode, mesh: PreviewMesh = 'sphere') {
         // Embedded preview belongs to its caller's GUI scene. Compiling a shader
         // must not deactivate that scene as the standalone Canvas route does.
-        if(this.embedded){this.mode='canvas';this.requestFrame();return;}
-        this.mode = mode; this.orbit?.dispose(); this.orbit = undefined; this.mesh.geometry = this.geometry[mesh]; this.engine.switchScene(mode === 'scene' ? this.scene : null); if (mode === 'scene')
+        if(this.embedded||this.detached){this.mode='canvas';this.requestFrame();return;}
+        if(this.touchId!==null)this.finishTouch(true);
+        this.mode = mode;
+        this.selectedMesh = mesh;
+        this.orbit?.dispose();
+        this.orbit = undefined;
+        const base=this.shape??this.geometry[mesh],uv=this.studio?.uv;
+        this.mesh.geometry=uv&&Object.keys(defaults).some(k=>defaults[k as keyof typeof defaults]!==uv[k as keyof typeof defaults])
+            ? transformed(base,uv) : base;
+        this.engine.switchScene(mode === 'scene' ? this.scene : null);
+        if (mode === 'scene')
         this.orbit = new OrbitControl(this.orbitTarget, this.camera, { minRadius: 1.8, maxRadius: 12, enablePan: false }); this.requestFrame(); }
     setMSAA(value:boolean) { const samples=value?4:1;this.engine.msaaSamples=samples;this.scene.renderView.sampleCount=samples;this.requestFrame(); }
-    touch(action: string, id: number, x: number, y: number, w: number, h: number) { if (action === 'down' && this.touchId === null) {
-        this.touchId = id;
-        this.mouse = [x / w * this.width, (1 - y / h) * this.height, Math.max(.001, x / w * this.width), Math.max(.001, (1 - y / h) * this.height)];
+    private hit(x:number,y:number,w:number,h:number):[number,number]|undefined {
+        const u=x/w,v=1-y/h;
+        if(this.mode!=='scene')return [Math.max(0,Math.min(1,u)),Math.max(0,Math.min(1,v))];
+        if(this.studio?.uv.wire||u<0||u>1||v<0||v>1)return;
+        const uv=sceneUV(this.mesh.geometry,this.camera,this.lens,this.engine.width/this.engine.height,u,v);
+        if(uv)for(const i of [0,1] as const)if(uv[i]<0||uv[i]>1)uv[i]-=Math.floor(uv[i]);
+        return uv;
     }
-    else if (this.touchId === id) {
-        this.mouse[0] = x / w * this.width;
-        this.mouse[1] = (1 - y / h) * this.height;
-        if (action === 'up' || action === 'cancel') {
-            this.mouse[2] = -Math.abs(this.mouse[2]!);
-            this.mouse[3] = -Math.abs(this.mouse[3]!);
-            this.touchId = null;
+    private press([u,v]:[number,number]){
+        this.pendingHit=undefined;
+        this.mouse=[u,v,Math.max(1e-7,u),Math.max(1e-7,v)];
+        this.pressPending=true;this.releaseAfterFrame=false;
+        this.invalidateInput();
+    }
+    private releaseMouse(){
+        this.pressPending=this.releaseAfterFrame=false;
+        this.mouse[2]=-Math.abs(this.mouse[2]!);
+        this.mouse[3]=-Math.abs(this.mouse[3]!);
+    }
+    private finishTouch(cancel:boolean){
+        if(this.hold!==undefined)clearTimeout(this.hold);
+        this.hold=undefined;
+        if(this.orbit)this.orbit.enableRotate=true;
+        if(!cancel&&this.pendingHit)this.press(this.pendingHit.uv);
+        if(!cancel&&this.pressPending)this.releaseAfterFrame=true;
+        else this.releaseMouse();
+        this.pendingHit=undefined;
+        this.touchId=null;
+        this.invalidateInput();
+    }
+    touch(action:string,id:number,x:number,y:number,w:number,h:number){
+        if(this.studio){
+            this.studio.pointer.update(action,id,x,y);
+            this.invalidateInput();
+            if(action==='up'&&this.syncView())this.studio.changed();
         }
-    } this.dirty = true; this.requestFrame(); }
-    releaseInput() { this.touchId = null; this.mouse[2] = -Math.abs(this.mouse[2]!); this.mouse[3] = -Math.abs(this.mouse[3]!); this.keyboard.release(); this.dirty = true; }
+        if(action==='up'||action==='cancel'){
+            if(this.touchId===id)this.finishTouch(action==='cancel');
+            return;
+        }
+        if(w<=0||h<=0)return;
+        if(action==='down'){
+            if(this.touchId!==null){if(this.orbit)this.finishTouch(true);return;}
+            const uv=this.hit(x,y,w,h);
+            if(!uv)return;
+            this.touchId=id;
+            if(!this.orbit){this.press(uv);return;}
+            // A short tap and a held drag target the material. A quick drag orbits.
+            this.orbit.enableRotate=false;
+            this.pendingHit={x,y,uv};
+            this.hold=setTimeout(()=>{if(this.pendingHit)this.press(this.pendingHit.uv);},180);
+        }else if(this.touchId===id){
+            if(this.pendingHit){
+                if(Math.hypot(x-this.pendingHit.x,y-this.pendingHit.y)>4)this.finishTouch(true);
+                return;
+            }
+            if(this.mouse[2]!<=0)return;
+            const uv=this.hit(x,y,w,h);
+            if(uv)[this.mouse[0],this.mouse[1]]=uv;
+            else this.releaseMouse();
+            this.invalidateInput();
+        }
+    }
+    invalidateInput(){this.dirty=true;this.requestFrame();}
+    releaseInput() { this.studio?.pointer.clear(); this.finishTouch(true); this.keyboard.release(); this.dirty = true; }
     private syncCamera() {
         const enabled = this.playing && this.captureVisible && !this.dead;
         this.cameraInput.configure(this.active ? cameraFacing(this.active.project) : null, enabled);
-        if (enabled && this.active?.gyro && !this.offscreenRendering) {
+        if (enabled && (this.active?.gyro||this.studio?.recording) && !this.offscreenRendering) {
             try { this.gyro ??= startGyroscope(); }
             catch { /* No motion access. The frame keeps its zero vector. */ }
         } else {
@@ -517,7 +687,7 @@ export class NativeShaderRuntime {
     setCaptureVisible(value: boolean) { if(value!==this.captureVisible)this.frameRate.reset();this.captureVisible = value; this.syncCamera(); }
     setPlaying(value: boolean) { if(value!==this.playing)this.frameRate.reset();this.playing = value; this.syncCamera(); this.requestFrame(); }
     step() { this.setPlaying(false); this.stepPending = true; this.requestFrame(); }
-    reset() { this.frameRate.reset();this.frame = 0; this.time = 0; this.keyboard.reset(); this.dirty = true; this.clearTargets(); this.requestFrame(); }
+    reset() { if(this.studio)this.studio.cursor=-1;this.frameRate.reset();this.frame = 0; this.time = 0; this.keyboard.reset(); this.dirty = true; this.clearTargets(); this.requestFrame(); }
     private releaseAfterGpu(release:()=>void) {
         void this.device.queue.onSubmittedWorkDone().then(release,release).catch(error=>console.warn('ShaderLab GPU cleanup:',error));
     }
@@ -530,15 +700,22 @@ export class NativeShaderRuntime {
         throw Error('请启用并编译 Sound'); const p = this.active; p.soundInputs?.splice(0, 4, ...this.inputs(p, p.project.sound, this.current, resolveChannelBindings(p.project.sound, p.project.common).dimensions)); return p.sound!.render(start, count, () => !this.dead && this.active === p); }
     /** A deterministic first frame for practice judging; the host keeps owning presentation. */
     renderStill() { this.setPlaying(false);this.offscreenRendering=true;try{this.reset();this.render(0);}finally{this.offscreenRendering=false;} }
+    async readTexture(texture:GPUTexture){
+        return this.readOutput({width:texture.width,height:texture.height,texture},'rgba8unorm');
+    }
     async readImage(id:PassId='image') {
         const output=this.targets.get(id)?.[this.current];if(!output)throw Error('尚无渲染结果');
-        const format=id==='image'?'rgba8unorm':output.texture.format as 'rgba8unorm'|'rgba16float'|'rgba32float',bytes=format==='rgba32float'?16:format==='rgba16float'?8:4,stride=Math.ceil(output.width*bytes/256)*256;
+        return this.readOutput(output,id==='image'&&id!==this.watchPass?'rgba8unorm':output.texture.format as 'rgba8unorm'|'rgba16float'|'rgba32float');
+    }
+    private async readOutput(output:Pick<Texture,'texture'|'width'|'height'>,format:'rgba8unorm'|'rgba16float'|'rgba32float'){
+        const bytes=format==='rgba32float'?16:format==='rgba16float'?8:4,stride=Math.ceil(output.width*bytes/256)*256;
         const buffer=this.device.createBuffer({size:stride*output.height,usage:GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ});
         this.pendingGpuWork++;this.requestFrame();
-        try{const encoder=this.device.createCommandEncoder();encoder.copyTextureToBuffer({texture:output.texture},{buffer,bytesPerRow:stride},[output.width,output.height]);this.device.queue.submit([encoder.finish()]);await buffer.mapAsync(GPUMapMode.READ);const result=decodeReadback(new Uint8Array(buffer.getMappedRange()),stride,output.width,output.height,format);buffer.unmap();return result;}finally{buffer.destroy();this.pendingGpuWork--;this.requestFrame();}
+        try{const encoder=this.device.createCommandEncoder();encoder.copyTextureToBuffer({texture:output.texture},{buffer,bytesPerRow:stride},[output.width,output.height]);this.device.queue.submit([encoder.finish()]);await buffer.mapAsync(GPUMapMode.READ);const result=decodeReadback(new Uint8Array(buffer.getMappedRange()),stride,output.width,output.height,format,format!=="rgba8unorm");buffer.unmap();return result;}finally{buffer.destroy();this.pendingGpuWork--;this.requestFrame();}
     }
     dispose() {
         if (this.dead) return;
+        if(this.hold!==undefined)clearTimeout(this.hold);
         this.dead = true; ++this.generation; this.orbit?.dispose();
         if(this.subscribed){this.engine.off('update',this.onUpdate);this.subscribed=false;}
         // Host destroys the device immediately after this hook. Do not enqueue
@@ -549,7 +726,7 @@ export class NativeShaderRuntime {
         this.active = undefined; this.pipelineCache.clear();
         this.gyro?.stop(); this.gyro = undefined; this.cameraInput.dispose(); this.cameraTexture?.texture.destroy(); this.cameraTexture = undefined;
         for (const t of [this.black, this.cube, this.keys]) t?.texture.destroy();
-        this.profiler?.dispose();this.presentSize?.destroy(); this.scene?.destroy();
+        this.gestureBuffer?.destroy();this.sky?.destroy();this.profiler?.dispose();this.presentSize?.destroy(); this.scene?.destroy();
         this.onFrame = undefined; this.onCameraError = undefined;
     }
 }

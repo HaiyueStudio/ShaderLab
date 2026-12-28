@@ -54,7 +54,7 @@ test('frame bindings are reused for both feedback slots and invalidated on textu
  const js=ts.transpileModule(readFileSync(new URL('../src/gpu-runtime.ts',import.meta.url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
  vm.runInNewContext(js,{exports,require:name=>name.endsWith('/frame-rate.js')?{FrameRate}:fake});
  const device={features:new Set(),createBindGroup:descriptor=>{const group={descriptor};groups.push(group);return group;}};
- const runtime=new exports.NativeShaderRuntime({device},()=>{},{}),compiled={layout:{}},view=()=>({view:{}});
+ const runtime=new exports.NativeShaderRuntime({device},()=>{},{}),compiled={layout:{},samplers:[]},view=()=>({view:{}});
  const a=[view(),view(),view(),view()],b=[a[0],view(),a[2],a[3]];
  const ga=runtime.bindInputs(compiled,a,0),gb=runtime.bindInputs(compiled,b,1);
  for(let i=0;i<100;i++){assert.equal(runtime.bindInputs(compiled,a,0),ga);assert.equal(runtime.bindInputs(compiled,b,1),gb);}
@@ -82,6 +82,10 @@ test('pipeline reuse preserves warnings, owns uniforms and invalidates source, C
  const js=ts.transpileModule(readFileSync(new URL('../src/gpu-runtime.ts',import.meta.url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
  vm.runInNewContext(js,{exports,require:name=>name.endsWith('/frame-rate.js')?{FrameRate}:fake,GPUShaderStage:{FRAGMENT:1},GPUBufferUsage:{UNIFORM:1,COPY_DST:2}});
  const runtime=new exports.NativeShaderRuntime({device},()=>{},{});
+ const sampling={};
+ vm.runInNewContext(ts.transpileModule(readFileSync(new URL('../../web/src/sampling.ts',import.meta.url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,{exports:sampling,require:()=>fake});
+ Object.assign(fake,sampling);
+ device.createSampler=d=>d;device.createBindGroupLayout=d=>d;
  const first=await runtime.prepare(source);
  await assert.rejects(runtime.prepare(null),/invalid project/);assert.throws(()=>runtime.commit(first),/已失效/);
  first.diagnostics[0].message='caller mutation';
@@ -95,6 +99,30 @@ test('pipeline reuse preserves warnings, owns uniforms and invalidates source, C
  await runtime.prepare(source);assert.equal(pipelines,4);
  fail=true;source.common+=' changed';await assert.rejects(runtime.prepare(source));await assert.rejects(runtime.prepare(source));
  assert.equal(modules,6);assert.equal(pipelines,4);assert.equal(runtime.pipelineCache.size,1);
+ fail=false;
+ const image=source.passes.find(p=>p.id==='image');
+ image.sampling=[{filter:'nearest',wrap:'clamp-to-edge',lod:2}];
+ const sampled=await runtime.prepare(source),pass=sampled.passes[0];
+ assert.equal(pass.samplers[0].resource.magFilter,'nearest');
+ assert.equal(pass.samplers[0].resource.addressModeV,'clamp-to-edge');
+ assert.equal(pass.samplers[0].resource.lodMinClamp,2);
+ assert.deepEqual(Array.from(pass.layout.entries,e=>e.binding),[0,1,2,3,4,5,9]);
+ assert.equal((await runtime.prepare(source)).passes[0].pipeline,pass.pipeline);
+ image.sampling[0].filter='linear';
+ assert.notEqual((await runtime.prepare(source)).passes[0].pipeline,pass.pipeline);
+ const buffer=source.passes.find(p=>p.id!=='image');
+ buffer.enabled=true;buffer.target={format:'rgba8unorm',scale:1};
+ runtime.watchPass=buffer.id;
+ const formats=[];
+ device.createRenderPipelineAsync=async d=>{formats.push(d.fragment.targets[0].format);return {}};
+ runtime.active=await runtime.prepare(source);
+ assert.ok(formats.includes(runtime.bufferFormat));
+ runtime.setExportSize({width:2,height:2});runtime.texture=(w,h,format)=>({texture:{format}});
+ runtime.resize();
+ assert.equal(runtime.targets.get(buffer.id)[0].texture.format,runtime.bufferFormat);
+ runtime.readOutput=async (_,format)=>format;
+ assert.equal(await runtime.readImage(buffer.id),runtime.bufferFormat);
+ runtime.targets.clear();runtime.active=undefined;
  runtime.dispose();assert.equal(runtime.pipelineCache.size,0);
 });
 
@@ -126,4 +154,13 @@ test('embedded preview compilation leaves the caller GUI scene active; standalon
  embedded.setMode('canvas');assert.equal(switches.length,0);assert.equal(requested,1);
  const standalone=new exports.NativeShaderRuntime(engine,()=>{},{});standalone.mesh={};standalone.scene={};
  standalone.setMode('canvas');standalone.setMode('scene');assert.deepEqual(switches,[null,standalone.scene]);
+ // The compiled snapshot can predate a preview-only mesh switch.
+ standalone.active={project:{preview:{mode:'canvas',mesh:'sphere'}}};
+ standalone.studio={camera:{radius:3,theta:1,phi:1}};
+ standalone.camera.set=()=>{};
+ noop.prototype.dispose=()=>{};
+ standalone.setMode('scene','box');
+ standalone.applyStudio();
+ assert.equal(standalone.mode,'scene');
+ assert.equal(standalone.mesh.geometry,standalone.geometry.box);
 });

@@ -3,7 +3,7 @@ const root=resolve(import.meta.dirname,'../..'),out=resolve(root,'mobile/artifac
 // Only the platform IO adapters are replaced. The mobile shader graph, Engine,
 // WGSL compilation, ping-pong textures and readback execute on a real GPU.
 await build({stdin:{resolveDir:root,loader:'ts',contents:
-'import {HaiyueEngine} from "@haiyue/engine";import {NativeShaderRuntime} from "./mobile/src/gpu-runtime";import {createProject,passOf} from "./mobile/src/project.ts";import {examples} from "./web/src/examples.js";import {MobileSession} from "./mobile/src/session.ts";import {preparedPreview} from "./shared/dist/ports/preparedPreview.js";import {createSourceConverter} from "./web/src/sourceConversion.js";const canvas=document.querySelector("canvas");const engine=new HaiyueEngine({canvas,renderProfile:"simple",msaaSamples:1,timestampQuery:false});await engine.init();const runtime=new NativeShaderRuntime(engine,()=>{},canvas,(code,options)=>window.__translateNativeHlsl(code,options),undefined,(code,options)=>window.__translateNativeWgsl(code,options));await runtime.initialize();const session=new MobileSession();session.application.connect({convertSource:createSourceConverter({wgsl:(c,o)=>window.__translateNativeWgsl(c,o),hlsl:(c,o)=>window.__translateNativeHlsl(c,o)}),preview:preparedPreview(()=>({prepare:p=>runtime.prepare(p),commit:p=>runtime.commit(p),release:p=>runtime.releasePrepared(p),play:v=>runtime.setPlaying(v),step:()=>runtime.step(),reset:()=>runtime.reset()}))});Object.assign(window,{nativeGraph:{runtime,engine,session,createProject,passOf,examples,compile:async p=>{session.open(p);if(!await session.application.compile())throw Error(JSON.stringify(session.application.state.compile));}}});'},bundle:true,format:'esm',platform:'browser',target:'es2022',outfile:resolve(out,'test.js'),plugins:[{name:'browser-io-port',setup(b){
+'import {HaiyueEngine} from "@haiyue/engine";import {makeTutorialProject} from "./shared/dist/domain/tutorials/tutorialLabs.js";import {lessonExperiment} from "./web/src/tutorialExperiments.ts";import {cases,errorRatio} from "./web/src/lessonMetrics.ts";import {previewKeys} from "./mobile/src/lesson-input.ts";import {NativeShaderRuntime} from "./mobile/src/gpu-runtime";import {createProject,passOf} from "./mobile/src/project.ts";import {examples} from "./web/src/examples.js";import {MobileSession} from "./mobile/src/session.ts";import {preparedPreview} from "./shared/dist/ports/preparedPreview.js";import {createSourceConverter} from "./web/src/sourceConversion.js";const canvas=document.querySelector("canvas");const engine=new HaiyueEngine({canvas,renderProfile:"simple",msaaSamples:1,timestampQuery:false});await engine.init();const runtime=new NativeShaderRuntime(engine,()=>{},canvas,(code,options)=>window.__translateNativeHlsl(code,options),undefined,(code,options)=>window.__translateNativeWgsl(code,options));await runtime.initialize();const session=new MobileSession();session.application.connect({convertSource:createSourceConverter({wgsl:(c,o)=>window.__translateNativeWgsl(c,o),hlsl:(c,o)=>window.__translateNativeHlsl(c,o)}),preview:preparedPreview(()=>({prepare:p=>runtime.prepare(p),commit:p=>runtime.commit(p),release:p=>runtime.releasePrepared(p),play:v=>runtime.setPlaying(v),step:()=>runtime.step(),reset:()=>runtime.reset()}))});Object.assign(window,{nativeGraph:{runtime,engine,session,makeTutorialProject,lessonExperiment,cases,errorRatio,previewKeys,createProject,passOf,examples,compile:async p=>{session.open(p);if(!await session.application.compile())throw Error(JSON.stringify(session.application.state.compile));}}});'},bundle:true,format:'esm',platform:'browser',target:'es2022',outfile:resolve(out,'test.js'),plugins:[{name:'browser-io-port',setup(b){
  b.onResolve({filter:/^@nativescript\/core$/},()=>({path:'core',namespace:'ports'}));b.onResolve({filter:/^@nativescript\/canvas$/},()=>({path:'canvas',namespace:'ports'}));b.onResolve({filter:/^@haiyue\/native\/engine$/},()=>({path:'native',namespace:'ports'}));b.onResolve({filter:/^\.\/video$/},()=>({path:'video',namespace:'ports'}));b.onResolve({filter:/^\.\/camera$/},()=>({path:'camera',namespace:'ports'}));
  b.onLoad({filter:/.*/,namespace:'ports'},args=>({loader:'js',contents:args.path==='core'?'export const ImageSource={fromBase64Sync(){throw Error("fixture does not use native image bytes")}};export const knownFolders={currentApp:()=>({path:"/mobile/src"})};export const path={join:(...p)=>p.join("/")};':args.path==='canvas'?'export class ImageAsset{async fromFile(url){this.image=new Image();this.image.src=url;await this.image.decode();}get width(){return this.image.width;}get height(){return this.image.height;}}':args.path==='camera'?'export const openCamera=(...args)=>window.__openNativeCamera?window.__openNativeCamera(...args):Promise.reject(Error("Native camera requires a device"));':args.path==='video'?'export class NativeVideo{constructor(){throw Error("Native decoder needs a real device")}}':'export class NativeCanvasTextures{createCanvas2D(w,h){const c=document.createElement("canvas");c.width=w;c.height=h;const context=c.getContext("2d"),draw=context.drawImage.bind(context);context.drawImage=(image,...rest)=>draw(image.image??image,...rest);return c;}readAtlasPixels(c){return new Uint8Array(c.getContext("2d").getImageData(0,0,c.width,c.height).data);}dispose(){}}'}));
 }}]});
@@ -26,6 +26,55 @@ const report=await runEditorBrowserScenario({root,route:'mobile/artifacts/gpu/in
  assert.deepEqual(disposedDuringStart,{initialized:false,allocations:0});
  const compile=async expression=>{await evaluate('(async()=>{await nativeGraph.compile('+expression+');nativeGraph.engine.run();})()');await waitFor(()=>evaluate('nativeGraph.runtime.status().frame>2'),'mobile graph renders');await evaluate('nativeGraph.runtime.setPlaying(false)');};
  await compile('nativeGraph.createProject()');let stats=await evaluate('(async()=>{const r=await nativeGraph.runtime.readImage();return {width:r.width,height:r.height,center:Array.from(r.pixels.slice((Math.floor(r.height/2)*r.width+Math.floor(r.width/2))*4,(Math.floor(r.height/2)*r.width+Math.floor(r.width/2))*4+4))};})()');assert.ok(stats.width>0&&stats.height>0);assert.equal(stats.center[3],255);
+ const nativeSampling=await evaluate('('+(async function(g){
+  const p=g.createProject(),buffer=g.passOf(p,'buffer-a'),image=g.passOf(p,'image');
+  buffer.enabled=true;
+  buffer.target={format:'rgba8unorm',scale:1};
+  buffer.code='fn mainImage(p:vec2f)->vec4f{return select(vec4f(1.,0.,0.,1.),vec4f(0.,0.,1.,1.),p.x>iResolution.x*0.5);}';
+  image.channels[0]={kind:'buffer',pass:'buffer-a'};
+  image.channels[1]={kind:'buffer',pass:'buffer-a'};
+  image.sampling=[{filter:'nearest',wrap:'clamp-to-edge',lod:0},{filter:'nearest',wrap:'repeat',lod:0},null,null];
+  image.code='fn mainImage(p:vec2f)->vec4f{return vec4f(channel0(vec2f(1.25,0.5)).b,channel1(vec2f(1.25,0.5)).r,channel0(vec2f(.49,.5)).r,1.);}';
+  const pixel=await g.runtime.isolated(p,async r=>{
+    r.setExportSize({width:16,height:16});r.renderExportFrame(0,30);
+    return Array.from((await r.readImage()).pixels.slice(0,4));
+  });
+  buffer.code='fn mainImage(p:vec2f)->vec4f{return vec4f(-2.,iTime,iTimeDelta,iFrameRate);}';
+  const frames=await g.runtime.isolated(p,async r=>{
+    r.setExportSize({width:16,height:16});
+    const read=async i=>{r.renderExportFrame(i,30);return Array.from((await r.readImage("buffer-a")).raw.slice(0,4))};
+    const first=await read(0),direct=await read(12);
+    for(let i=0;i<12;i++)r.renderExportFrame(i,30);
+    return {first,direct,sequential:await read(12)};
+  },'buffer-a');
+  return {pixel,...frames};
+ }).toString()+')(nativeGraph)');
+ assert.deepEqual(nativeSampling.pixel,[255,255,255,255]);
+ assert.deepEqual(nativeSampling.first,[-2,0,0,0]);
+ assert.deepEqual(nativeSampling.direct,nativeSampling.sequential);
+ assert.ok(Math.abs(nativeSampling.direct[1]-.4)<.001&&Math.abs(nativeSampling.direct[2]-1/30)<.001);
+ assert.equal(nativeSampling.direct[3],30);
+ const keyboardLessons=await evaluate('('+(async function(g){
+  const results={};
+  for(const id of ['keyboard-held','keyboard-toggle','keyboard-movement']){
+   const initial=g.makeTutorialProject(id,g.createProject), ex=g.lessonExperiment(id);
+   const frames=p=>g.runtime.isolated(p,async r=>{
+    const samples=[];
+    for(const c of g.cases){
+     r.setExportSize(c);
+     for(let i=0;i<=c.n;i++){
+      g.previewKeys(r.keyboard,i);
+      r.renderExportFrame(i,30);
+     }
+     samples.push((await r.readImage(ex.pass)).pixels);
+    }
+    return samples;
+   });
+   results[id]=g.errorRatio(await frames(initial),await frames(ex.apply(initial,ex.rule.target).project));
+  }
+  return results;
+ }).toString()+')(nativeGraph)');
+ for(const [id,distance] of Object.entries(keyboardLessons))assert.ok(distance>.001,id+' grading has no visible signal');
  const samples=await evaluate('nativeGraph.examples().map(e=>({id:e.id,name:e.project.name}))');assert.equal(samples.length,8);
  for(const [index,sample] of samples.entries()){await evaluate('nativeGraph.runtime.setPlaying(true)');await compile('nativeGraph.examples()['+index+'].project');const r=await evaluate('nativeGraph.runtime.status()');assert.ok(r.frame>2,sample.name);const colors=await evaluate('(async()=>{const {pixels}=await nativeGraph.runtime.readImage();const colors=new Set();for(let i=0;i<pixels.length;i+=4)colors.add(pixels[i]+","+pixels[i+1]+","+pixels[i+2]);return colors.size;})()');assert.ok(colors>8,sample.name+' must render visible shader content');}
  const puzzleSwipes=await evaluate('('+(async function(g){
@@ -53,7 +102,7 @@ const report=await runEditorBrowserScenario({root,route:'mobile/artifacts/gpu/in
     touch('move',160.3-dx,90.7-dy);await step();touch('up',160.3-dx,90.7-dy);await step();
     const moved=await read();check(moved.moves===state.moves+1&&moved.empty===next,'A held, reversed or released swipe must only move once');state=moved;
    }
-   // All events arrive before a render: released iMouse still carries the swipe.
+   // All events arrive before a render: the queued press still carries the swipe.
    touch('down',140,90);touch('move',176,90);touch('up',176,90);await step();
    state=await read();check(state.moves===5&&state.empty===14,'A quick swipe between frames must not be lost');
    results.push({scale,format:r.bufferFormat,moves:state.moves,empty:state.empty,status:'passed'});
@@ -144,5 +193,5 @@ const report=await runEditorBrowserScenario({root,route:'mobile/artifacts/gpu/in
  // An invalid replacement keeps the active graph and GPU output.
  const failed=await evaluate('(async()=>{const p=nativeGraph.createProject();nativeGraph.passOf(p,"image").code="fn mainImage(";try{await nativeGraph.runtime.compile(p);return false;}catch{return nativeGraph.runtime.status().ready;}})()');assert.equal(failed,true);
  await evaluate('nativeGraph.runtime.setMode("scene","box");nativeGraph.runtime.setPlaying(true)');await new Promise(r=>setTimeout(r,100));await evaluate('nativeGraph.runtime.setMode("canvas")');
- assertNoBrowserErrors();await evaluate('nativeGraph.session.application.dispose();nativeGraph.runtime.dispose();nativeGraph.engine.destroy()');return{status:'passed',backend:'real browser WebGPU with platform IO test ports',examples:samples,scales,puzzleSwipes,keyboardFrames,cameraFrames,hlsl,checks:['shared application actions compile 100/75/50/25/100/75% on the mobile renderer with correct readback dimensions','all eight shared examples compile and render visible content through the mobile graph','Sliding city native touch moves in all four directions exactly once per swipe, ignores jitter and handles between-frame swipes at 100% and 25% render scales','Common and four-channel bindings use the shared ABI','invalid compile retains active GPU graph','3D material scene switches on the same Engine device']};
+ assertNoBrowserErrors();await evaluate('nativeGraph.session.application.dispose();nativeGraph.runtime.dispose();nativeGraph.engine.destroy()');return{status:'passed',backend:'real browser WebGPU with platform IO test ports',examples:samples,nativeSampling,keyboardLessons,scales,puzzleSwipes,keyboardFrames,cameraFrames,hlsl,checks:['shared application actions compile 100/75/50/25/100/75% on the mobile renderer with correct readback dimensions','all eight shared examples compile and render visible content through the mobile graph','Sliding city native touch moves in all four directions exactly once per swipe, ignores jitter and handles between-frame swipes at 100% and 25% render scales','Common and four-channel bindings use the shared ABI','invalid compile retains active GPU graph','3D material scene switches on the same Engine device']};
 }});writeFileSync(resolve(out,'report.json'),JSON.stringify(report,null,2)+'\n');console.log(report);

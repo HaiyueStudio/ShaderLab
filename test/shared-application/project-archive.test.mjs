@@ -194,3 +194,23 @@ test('pinned versions survive pruning, cleanup and backup metadata serialization
  await f.archive.cleanup([{id:p.id,history:items.map(v=>v.id)}],'history')
  assert.deepEqual((await f.archive.history(p.id)).map(v=>v.label),['anchor'])
 })
+
+test('metadata-only native drafts reuse saved and draft-only binary attachments without IO',async()=>{
+ let ids=0;const counters={reads:0,writes:0},values=new Map();
+ const env={ids:{next:()=>String(++ids)},clock:{nowISO:()=>new Date().toISOString()}};
+ const archive=new ProjectArchive({run:op=>op({
+  get:async k=>{if(k.startsWith('binary:'))counters.reads++;return structuredClone(values.get(k));},
+  set:async(k,v)=>{if(k.startsWith('binary:'))counters.writes++;values.set(k,structuredClone(v));},
+  keys:async()=>Array.from(values.keys()),remove:async k=>values.delete(k)
+ })},env,30,true);
+ const p=createProject('Cache',env),track=new ArrayBuffer(144),model=new ArrayBuffer(4096);
+ const base=await archive.saveChecked(p,null,undefined,'a',false,{saved:{theta:1},track});
+ await archive.draft(p,'image','a',base,false,{saved:{theta:2},track,model});
+ for(let i=0;i<5;i++){
+   p.name='title'+i;
+   await archive.draft(p,'image','a',base,false,{saved:{theta:2},track,model});
+ }
+ assert.deepEqual(counters,{reads:0,writes:2});
+ await archive.saveChecked(p,base,undefined,'a',false,{saved:{theta:3},track,model},null);
+ assert.ok(!await archive.restoreDraft(p.id));
+});

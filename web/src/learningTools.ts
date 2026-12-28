@@ -1,4 +1,4 @@
-import type { Book } from './lessonNotebook.js';
+type Book = {note:string;star:boolean;clips?:{time:string;code:string;pass:string}[]};
 type Progress = {
   id: string;
   title: string;

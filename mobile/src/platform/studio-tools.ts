@@ -1,0 +1,231 @@
+import { duplicateProject } from '../../../shared/dist/domain/library.js';
+import { getFileAccess, File, Dialogs } from '@nativescript/core';
+import { pickFile, dataUrl } from '../files';
+import { inspectProject, compactAssets, references, urls } from '../../../web/src/projectAnalysis.js';
+import { withControl } from '../../../shared/dist/domain/parameters.js';
+import { StudioUI, number, type StudioPorts } from './studio-ui';
+import { delivery, queue } from './delivery';
+import { device } from './device';
+import { modules, debuggerPanel, texturePanel } from './studio-debug';
+import { timeline, recordings } from './timeline';
+import { defaults } from '../studio';
+export function openStudio(p: StudioPorts) {
+  return new StudioUI(p, home);
+}
+function home(u: StudioUI) {
+  u.label(u.app.state.project.name, 'section');
+  u.button('场景、UV 与手势', () => u.show(scene));
+  u.button('复合参数与驱动', () => u.show(controls));
+  u.button('另存为副本（含附件）', async () => {
+    u.r.syncView();
+    const copy = duplicateProject(u.app.snapshot(), crypto.randomUUID(), new Date().toISOString());
+    await u.p.projects.archive.saveChecked(copy, null, undefined, undefined, false, u.s.snapshot());
+    u.note('已保存副本 · ' + copy.name);
+  });
+  u.button('版本历史与选择性恢复', async () => {
+    await u.close();
+    await u.p.history();
+  });
+  u.button('工程健康检查', () => u.show(health));
+  u.button('工程资源', () => u.show(resources));
+  u.button('时间轴与动画片段', () => u.show(timeline));
+  u.button('交互录制与回放', () => u.show(recordings));
+  u.button('WGSL 模块库', () => u.show(modules));
+  u.button('变量监视、单帧与色彩', () => u.show(debuggerPanel));
+  u.button('纹理检查', () => u.show(texturePanel));
+  u.button('HYA 验证与交付', () => u.show(delivery));
+  u.button('导出队列与图集', () => u.show(queue));
+  u.button('局域网联调', () => u.show(device));
+}
+function scene(u: StudioUI) {
+  const s = u.s;
+  u.r.syncView();
+  u.label('轻点模型触发 iMouse，长按后拖动沿表面绘制，直接拖动旋转视角。');
+  u.label('iGesture.xyz · 双指缩放、旋转弧度、触压。iGyro.xyz · 角速度 rad/s');
+  const info = u.label('');
+  const tick = () => {
+    const f = s.last;
+    if (f)
+      info.text =
+        'iGesture  ' +
+        f.gesture.map((v) => v.toFixed(3)).join('  ') +
+        '\niGyro  ' +
+        f.gyro.map((v) => v.toFixed(3)).join('  ');
+  };
+  tick();
+  const timer = setInterval(tick, 250);
+  u.leave(() => clearInterval(timer));
+  const change = async (edit: () => void) => {
+    u.assert();
+    const old = { model: s.model, sky: s.sky, uv: s.uv, camera: s.camera, intensity: s.intensity };
+    try {
+      edit();
+      u.r.applyStudio();
+    } catch (e) {
+      Object.assign(s, old);
+      u.r.applyStudio();
+      throw e;
+    }
+    if (u.app.state.project.preview.mode !== 'scene') {
+      const mesh = u.app.state.project.preview.mesh;
+      u.app.dispatch({ type: 'preview.mode', mode: 'scene', mesh });
+      u.r.setMode('scene', mesh);
+    }
+    s.changed();
+    u.show(scene);
+  };
+  for (const [kind, label] of [
+    ['model', 'GLB 模型'],
+    ['sky', 'HDR 环境光'],
+  ] as const) {
+    u.button('载入 ' + label, async () => {
+      const f = await pickFile('project');
+      if (!f) return;
+      if (File.fromPath(f).size > 64 * 1024 * 1024) throw Error('附件不能大于 64 MB');
+      const buf = await getFileAccess().readBufferAsync(f);
+      await change(() => (s[kind] = buf));
+    });
+    if (s[kind])
+      u.button('移除 ' + label + ' · ' + Math.ceil(s[kind]!.byteLength / 1024) + ' KB', () =>
+        change(() => (s[kind] = undefined)),
+      );
+  }
+  const intensity = u.input('HDR 强度', s.intensity),
+    xyz = [
+      u.input('相机距离', s.camera.radius),
+      u.input('方位角', s.camera.theta),
+      u.input('极角', s.camera.phi),
+    ] as const;
+  const fields = ['U 缩放', 'V 缩放', 'U 偏移', 'V 偏移', '旋转角度'].map((label, i) =>
+    u.input(label, [s.uv.x, s.uv.y, s.uv.u, s.uv.v, s.uv.angle][i]),
+  );
+  const wire = u.toggle('线框', s.uv.wire);
+  u.button('应用场景', () =>
+    change(() => {
+      const [x, y, a, b, angle] = fields.map((f) => number(f, -3600, 3600)) as [number, number, number, number, number];
+      s.camera = { radius: number(xyz[0], 1.8, 12), theta: number(xyz[1]), phi: number(xyz[2], 0.01, 3.13) };
+      s.uv = { x, y, u: a, v: b, angle, wire: wire.checked };
+      s.intensity = number(intensity, 0, 20);
+    }),
+  );
+  u.button('重置相机和 UV', () =>
+    change(() => {
+      s.uv = defaults();
+      s.camera = { radius: 3.6, theta: 0.45, phi: 1.25 };
+    }),
+  );
+  const gyro = u.input('模拟陀螺仪 x,y,z · 留空使用设备', s.simulator?.join(',') ?? '');
+  u.button('更新模拟输入', () => {
+    const v = gyro.text?.trim()?.split(',').map(Number);
+    if (gyro.text?.trim() && (v?.length !== 3 || !v.every(Number.isFinite))) throw Error('需要三项数值');
+    s.simulator = gyro.text?.trim() ? (v as [number, number, number]) : undefined;
+    u.r.reset();
+  });
+}
+function controls(u: StudioUI) {
+  const type = u.select('类型', ['vec2', 'vec3', 'vec4', 'direction', 'angle', 'enum', 'gradient'] as const, 'vec2');
+  const name = u.input('参数名称', 'Vector'),
+    args = u.input('初值或枚举选项 · 逗号分隔，可留空');
+  u.button('添加复合参数', async () => {
+    await u.change(
+      (d) =>
+        (d.parameters = withControl(
+          d.parameters ?? [],
+          type(),
+          name.text ?? '',
+          args.text?.trim() ? args.text.split(',').map((v) => v.trim()) : [],
+        )),
+    );
+    u.show(controls);
+  });
+  for (const p of u.app.state.project.parameters ?? []) {
+    u.label(
+      'iParams[' + p.slot + ']  ' + p.name + '  ' + (p.control?.labels?.join(' / ') ?? p.control?.type ?? p.kind),
+      'section',
+    );
+    const group = u.input('分组', p.group ?? ''),
+      condition = p.kind !== 'bool' ? u.input('依赖开关槽位 · 可留空', p.visibleIf?.slot ?? '') : undefined,
+      when = condition && u.toggle('开关打开时可见', p.visibleIf?.value ?? true);
+    const src = p.kind === 'float' ? u.input('驱动槽位 · 可留空', p.driver?.slot ?? '') : undefined,
+      gain = src && u.input('增益', p.driver?.gain ?? 1),
+      bias = src && u.input('偏移', p.driver?.bias ?? 0);
+    const unit = src && u.input('单位', p.unit ?? ''),
+      mapping = src && u.select('映射', ['linear', 'square', 'sqrt'] as const, p.mapping ?? 'linear');
+    u.button('更新 ' + p.name, async () => {
+      await u.change((d) => {
+        const a = d.parameters!.find((a) => a.slot === p.slot)!;
+        a.group = group.text ?? '';
+        if (src?.text?.trim()) a.driver = { slot: number(src, 0, 7), gain: number(gain!), bias: number(bias!) };
+        else delete a.driver;
+        if (condition?.text?.trim()) a.visibleIf = { slot: number(condition, 0, 7), value: when!.checked };
+        else delete a.visibleIf;
+        if (unit) a.unit = unit.text ?? '';
+        const m = mapping?.();
+        if (m && m !== 'linear') a.mapping = m;
+        else delete a.mapping;
+      });
+      u.note('已更新');
+    });
+  }
+}
+function health(u: StudioUI) {
+  const result = inspectProject(u.app.snapshot());
+  u.label(result.problems.join('\n') || '未发现明显问题', 'section');
+  for (const page of result.pages) {
+    u.label(page.id + ' · ' + page.channels.join('  '), 'section');
+    for (const fn of page.functions)
+      u.button(fn.detail, async () => {
+        await u.close();
+        u.p.jump(page.id, page.code.slice(0, fn.at).split('\n').length);
+      });
+  }
+}
+function resources(u: StudioUI) {
+  const doc = u.app.snapshot();
+  const update = async (fn: Parameters<StudioUI['change']>[0]) => {
+    await u.change(fn);
+    u.show(resources);
+  };
+  const upload = async (kind: 'video' | 'image', id?: string) => {
+    const file = await pickFile(kind);
+    if (!file) return;
+    const data = kind === 'image' ? u.p.imageDataUrl(file) : dataUrl(file, 'video/mp4');
+    await update((d) => {
+      const asset = { kind, id: id ?? crypto.randomUUID(), name: File.fromPath(file).name, dataUrl: data };
+      if (id) d.assets[d.assets.findIndex((a) => a.id === id)] = asset;
+      else d.assets.push(asset);
+    });
+  };
+  u.button('导入图片', () => upload('image'));
+  u.button('导入视频', () => upload('video'));
+  u.button('合并重复资源', () => update((d) => compactAssets(d, true)));
+  const count = doc.assets.filter((a) => !references(doc, a.id).length).length;
+  if (count)
+    u.button('清理未使用资源 · ' + count, async () => {
+      if (await Dialogs.confirm('确认清理 ' + count + ' 项未使用资源？')) await update((d) => compactAssets(d, false));
+    });
+  for (const a of doc.assets) {
+    const refs = references(doc, a.id);
+    u.label(
+      (a.kind ?? 'image') +
+        ' · ' +
+        Math.ceil(urls(a).reduce((v, s) => v + s.length * 0.75, 0) / 1024) +
+        ' KB\n' +
+        (refs.join('\n') || '未使用'),
+    );
+    const name = u.input('素材名称', a.name);
+    u.button('重命名', () => update((d) => (d.assets.find((b) => b.id === a.id)!.name = name.text ?? '')));
+    if (a.kind !== 'cubemap') u.button('替换所有引用', () => upload(a.kind === 'video' ? 'video' : 'image', a.id));
+  }
+  u.button('从其他作品复用', async () => {
+    for (const work of (await u.p.projects.listSummaries()).works
+      .map((w) => w.project)
+      .filter((w) => w.id !== doc.id)) {
+      u.button(work.name, async () => {
+        const source = await u.p.projects.loadWork(work.id);
+        for (const a of source?.project.assets ?? [])
+          u.button('导入 ' + a.name, () => update((d) => d.assets.push({ ...a, id: crypto.randomUUID() })));
+      });
+    }
+  });
+}

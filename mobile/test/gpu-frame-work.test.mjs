@@ -7,11 +7,11 @@ import vm from 'node:vm';
 import ts from 'typescript';
 import {orientPreviewSphere} from '../../shared/dist/domain/previewGeometry.js';
 import {FrameRate} from '../../shared/dist/views/frame-rate.js';
-const load=(file,require)=>{const exports={};vm.runInNewContext(ts.transpileModule(readFileSync(new URL(file,import.meta.url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,{exports,require});return exports;};
+const load=(file,require)=>{const exports={};vm.runInNewContext(ts.transpileModule(readFileSync(new URL(file,import.meta.url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,{exports,require,setTimeout,clearTimeout});return exports;};
 const {KeyboardState}=load('../../web/src/keyboardTexture.ts',()=>({}));
 function fixture(optimized=true, embedded=false){
  const noop=class{},writes=[],submissions=[],encoders=[],outputs=[];
- const fake={NO_GYRO,writeGyro,FRAME_BYTES,FRAME_FLOATS,parameterData,cameraFacing:()=>null,SphericalTransform3D:noop,BasicMaterial:noop,KeyboardState,LiveCamera:class{read(){return null;}configure(){}},orientPreviewSphere,createSphere3D:()=>({getTextureCoordinatesForChannel:()=>null}),createBox3D:()=>({}),createTorus3D:()=>({})};
+ const fake={...load("../../web/src/scenePointer.ts",()=>({})),NO_GYRO,writeGyro,FRAME_BYTES,FRAME_FLOATS,parameterData,cameraFacing:()=>null,SphericalTransform3D:noop,BasicMaterial:noop,KeyboardState,LiveCamera:class{read(){return null;}configure(){}},orientPreviewSphere,createSphere3D:()=>({getTextureCoordinatesForChannel:()=>null}),createBox3D:()=>({}),createTorus3D:()=>({})};
  const {NativeShaderRuntime}=load('../src/gpu-runtime.ts',name=>name.endsWith('/frame-rate.js')?{FrameRate}:fake);
  const device={features:new Set(),queue:{writeTexture(d,data){writes.push({kind:'keys',data:Uint8Array.from(data)});},writeBuffer(b,o,data){writes.push({kind:b.name,data:Array.from(data)});},submit(buffers){submissions.push(buffers);}},createCommandEncoder(){const record=[];encoders.push(record);return {beginRenderPass(d){record.push(d);return {setPipeline(){},setBindGroup(){},draw(){},end(){}};},finish(){return record;}};}};
  const engine={device,width:512,height:288,getOutputView:()=> 'screen'};
@@ -67,4 +67,40 @@ test('native gyro values reach the Image frame and clear when capture is hidden'
   const vectors = writes.filter(w => w.kind === 'frame').map(({data}) => [data[19],data[23],data[27]]);
   assert.deepEqual(vectors, [[1, -2, 3], [0, 0, 0]]);
   assert.equal(stopped, 1);
+});
+
+test('native touch feeds the gesture uniform and normalized mouse without redundant writes',()=>{
+ const {runtime,writes}=fixture(),{NativeStudio}=load('../src/studio.ts',()=>({}))
+ runtime.gestureBuffer={name:'gestures'};runtime.studio=new NativeStudio('test',()=>{})
+ runtime.touch('down',1,25,50,100,100);runtime.touch('down',2,50,50,100,100)
+ runtime.touch('move',2,75,50,100,100)
+ runtime.render(1/60);runtime.render(1/60)
+ assert.deepEqual(writes.filter(w=>w.kind==='gestures').map(w=>w.data),[[2,0,0,0]])
+ assert.deepEqual(runtime.studio.last.mouse.slice(0,2).join(','),'0.25,0.5')
+ runtime.releaseInput();runtime.render(1/60)
+ assert.deepEqual(writes.filter(w=>w.kind==='gestures').at(-1).data,[1,0,0,0])
+})
+
+test('export time, frame, delta and rate agree for HYA frame zero and a nonzero direct start',()=>{
+ const f=fixture(),r=f.runtime;r.clearTargets=()=>{};
+ const frame=i=>{r.renderExportFrame(i,30);return f.writes.filter(w=>w.kind==='frame').at(-1).data.slice(3,7)};
+ assert.deepEqual(frame(0),[0,0,0,0]);
+ const direct=frame(12);
+ assert.deepEqual(direct,[Math.fround(.4),Math.fround(1/30),12,30]);
+ for(let i=0;i<12;i++)frame(i);
+ assert.deepEqual(frame(12),direct);
+});
+test('native scene picking uses transformed triangle UVs, ignores misses and retains a sub-frame tap once',()=>{
+ const f=fixture(),r=f.runtime;
+ r.mode='scene';r.material={};r.orbit={enableRotate:true};
+ r.lens={near:.05,far:100,fov:Math.PI/2};
+ r.camera={localMatrix:[1,0,0,0,0,1,0,0,0,0,1,0,0,0,2,1]};
+ r.mesh={geometry:{positions:[-1,-1,0,1,-1,0,0,1,0],indices:[0,1,2],textureCoordinateLayout:[0],textureCoordinates:new Map([[0,[1,0,2,0,1,.5]]])}};
+ const touch=(a,x)=>r.touch(a,1,x,50,100,100);
+ touch('down',1);touch('up',1);assert.equal(r.mouse[2],0);
+ touch('down',50);touch('move',70);touch('up',70);assert.ok(r.mouse[2]<=0);assert.ok(r.orbit.enableRotate);
+ const samples=[];r.studio={pointer:{update(){}},uv:{wire:false},camera:{},sample(_,mouse){samples.push([...mouse]);}};
+ touch('down',50);touch('up',50);
+ r.playing=false;r.render(0);r.render(0);
+ assert.deepEqual(samples,[[.25,.75,.25,.75],[.25,.75,-.25,-.75]]);
 });

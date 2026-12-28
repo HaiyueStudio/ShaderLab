@@ -1,32 +1,8 @@
 import { action, input, productDialog, productElement as el, select, type ProductPorts } from './toolDialog.js';
 import { languageOf } from './sourceLanguage.js';
-type Module = { name: string; code: string; deps: string[] };
+import { linkModules, type Module } from "./moduleLinker.js";
+export {linkModules};
 const key = 'shaderlab.modules.v1';
-const pattern = /^\/\/ @shaderlab-module (\w+)\n([\s\S]*?)^\/\/ @end-module$/gm;
-export function linkModules(source: string, items: Module[], names: string[]) {
-  const registry = new Map(items.map((x) => [x.name, x])),
-    seen = new Set<string>(),
-    stack = new Set<string>(),
-    blocks: string[] = [];
-  const visit = (name: string) => {
-    if (seen.has(name)) return;
-    if (stack.has(name)) throw Error('模块循环依赖 ' + name);
-    const item = registry.get(name);
-    if (!item) throw Error('缺少依赖 ' + name);
-    stack.add(name);
-    for (const dep of item.deps) visit(dep);
-    stack.delete(name);
-    seen.add(name);
-    blocks.push('// @shaderlab-module ' + name + '\n' + item.code.trim() + '\n// @end-module');
-  };
-  const updated = source.replace(pattern, (block, name: string) => {
-    if (!registry.has(name)) return block;
-    visit(name);
-    return '';
-  });
-  for (const name of names) visit(name);
-  return [...blocks, updated.trim()].filter(Boolean).join('\n\n');
-}
 export function modules(p: ProductPorts) {
   p.flush();
   const v = productDialog('WGSL 公共函数库'),

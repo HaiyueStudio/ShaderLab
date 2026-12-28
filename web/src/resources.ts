@@ -3,26 +3,8 @@ import { localizeText as L } from '../../shared/dist/views/i18n.js';
 import { uploadImage, uploadVideo } from './textureUpload.js';
 import { CUBE_FACES, validateProject, type ShaderProject, type TextureAsset } from './model.js';
 
-const urls = (a: TextureAsset) => (a.kind === 'cubemap' ? CUBE_FACES.map((face) => a.faces[face]) : [a.dataUrl]);
-export function references(project: Readonly<ShaderProject>, id: string) {
-  return [...project.passes, project.sound].flatMap((pass) =>
-    pass.channels.flatMap((c, i) => ('assetId' in c && c.assetId === id ? [pass.id + ' · iChannel' + i] : [])),
-  );
-}
-export function compactAssets(project: ShaderProject, duplicates: boolean) {
-  const kept: TextureAsset[] = [];
-  for (const a of project.assets) {
-    if (!duplicates && !references(project, a.id).length) continue;
-    const match =
-      duplicates &&
-      kept.find((b) => (a.kind ?? 'image') === (b.kind ?? 'image') && urls(a).every((v, i) => v === urls(b)[i]));
-    if (!match) kept.push(a);
-    else
-      for (const pass of [...project.passes, project.sound])
-        for (const c of pass.channels) if ('assetId' in c && c.assetId === a.id) c.assetId = match.id;
-  }
-  project.assets = kept;
-}
+import { references, compactAssets, urls } from "./projectAnalysis.js";
+export { references, compactAssets, urls };
 export function resources(p: ProductPorts) {
   p.flush();
   const owner = p.app.state.session,

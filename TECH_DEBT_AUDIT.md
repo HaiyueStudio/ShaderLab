@@ -1,5 +1,138 @@
 # ShaderLab 技术债审计
 
+## 2026-12-28 · F059–F074 修复复测
+
+本轮 6 项高优先级和 10 项中优先级问题已修复。下文保留复审时的现象、行号和建议，状态按本轮复测更新。
+
+| 编号 | 实现及验证 |
+|---|---|
+| F059、F063、F074 | 章节实验、项目课和自编挑战共用的画布在挂载前关闭内置触摸合成。演示、草稿、上次运行成功的代码分开保存。恢复草稿后等待手动运行。用带触摸前置条件的模拟宿主验证进入、切换、离开和恢复。 |
+| F060 | 联调期间开关立即控制采集。模拟连续轮询验证仅运动时输入有效，关闭后的下一次请求角速度归零，重新开启后继续采集，断开时停止。 |
+| F061、F062、F065、F070 | 保存时同时核对正式版本和恢复草稿标识，保留并发更新的草稿。录制新增帧使保存状态失效，保存期间的新增帧也能继续写入草稿。场景恢复前后的预览配置彼此独立。模拟存储中写入录制和模型后，连续 5 次只修改工程名称，二进制附件新增读写均为 0。 |
+| F064、F066 | 轨道转换复用 Web 的范围映射，在显示入口和覆盖确认后检查锁。逐帧调试按时间换算，1 秒时按 30 FPS 回退到第 29 帧。无反馈图直接定位。 |
+| F067–F069 | 原生独立实例为监视目标创建浮点管线。浏览器 WebGPU 实测从原为 RGBA8 的 Buffer 读回 −2，首帧时间、步长、帧率均为 0。30 FPS 第 12 帧直接采样和从头渲染的结果相同。双色纹理验证 nearest、clamp 和 repeat 可同时工作，手势使用独立绑定。HLSL / Slang 预编译模块仍使用默认采样并提示。 |
+| F071、F072 | 自编题只比较提交和参考答案。渲染错误及无法区分目标的键盘输入不计入失败。键盘按住、切换、移动三章的四组 WebGPU 输入测试均能区分起始和目标，平均像素通道差分别约 3.51、0.61、10.38。 |
+| F073 | 复用 Web 射线求交算法。轻点和长按拖动作用于材质，直接拖动旋转视角。测试覆盖 UV 变换、未命中和两次绘制之间的短按。 |
+
+**验证范围**　`npm run typecheck`、`npm run build`、Android 与 iOS 的 NativeScript Webpack 打包均通过。共享应用层 114 项、共享 UI 17 项、Web 519 项、移动端 115 项测试通过，共 765 项。Windows 跳过 1 项依赖 macOS 的原生像素缓冲区生命周期测试。`npm run test:gpu -w ./mobile` 使用浏览器 WebGPU 运行移动渲染图和 8 个示例，平台输入输出使用测试适配器。尚未在实体手机上验证系统触摸、传感器、后台挂起和图形驱动。
+
+## 2026-12-28 · NativeScript 创作工作台复审（修复前）
+
+基线为 `7e09da5` 加审查开始时的 42 个工作区改动文件，包括未跟踪的新模块。下列行号指向这份工作区。复审阶段只改报告。F001–F052 沿用历史处置状态，F053–F058 标为 **RESOLVED**，见下方 12 月 26 日复测记录。首次记录包含复用旧路径时暴露的既有差距。
+
+### 执行摘要
+
+- **6 项 High，10 项 Medium。** 最先处理教程入口和传感器开关。两个原生平台都要求在绑定触摸前关闭 Canvas 自带的指针合成。联调时关闭开关也应立即停止发送运动数据。
+- 恢复有附件的草稿后可能留下指向旧版本的草稿。录制中途保存后继续录制，返回作品库可能丢掉尾段。
+- 章节演示和自编教程切换步骤会覆盖编辑内容。录制转关键帧能绕过同一工作台里的轨道锁。
+- 帧号与时间混用导致“上一帧”反而向前跳。RGBA8 监视、HYA 比较首帧、独立采样方式也有可重复的偏差。
+- 749 项自动化测试通过，1 项限 macOS 的测试跳过。当前测试没有覆盖完整的原生教程加载、跨会话草稿消费和连续传感器授权变更。下文标明了用模拟接口复现的路径和仍需真机确认的部分。
+
+### 架构模型
+
+工程和编译状态由 `shared/application/application.ts:46–61,391–419` 管理。Web 和 NativeScript 共用领域校验、工程归档、生成 WGSL 的代码及部分纯函数。移动端由 `mobile/src/pages.ts:339–355,393–425` 将每次编辑会话接到独立的 `NativeStudio`，再经 `ProjectArchive` 将工程、附件引用及历史写入原生文件。工程 revision、录制 revision、持久化基准和草稿 owner 各自更新，最容易在切换会话时出现差异。
+
+预览由 `mobile/src/gpu-runtime.ts:209–218,476–546` 管理。历史首帧、HYA 比较、变量监视和课程自测共用设备上的独立渲染实例。Web 与移动端的着色器代码有交集，输入事件、采样器布置和渲染时钟仍有不同实现。移动端的章节、项目课和自编挑战共用 `mobile/src/platform/study.ts:120,204,242,301` 的运行页。因此，一个初始化错误能影响三个入口。
+
+### 新发现
+
+S 表示局部修改和回归测试，M 表示需要协调组件或生命周期，L 表示需要调整跨层数据流及兼容性。高优先级按入口阻断、用户对数据的控制和内容丢失风险排序。F063、F071、F072、F074 描述初始化检查之后的页面逻辑，通过独立检查或模拟接口验证，真机还会先遇到 F059。
+
+| ID | 类别 | 文件与行号 | 严重性 | 工作量 | 触发条件与影响 | 建议 |
+|---|---|---|---|---|---|---|
+| F059 RESOLVED | 原生初始化、测试 | `mobile/src/platform/study.ts:315–317,467–473`，`node_modules/@nativescript/canvas/Canvas/common.js:164–167`，`node_modules/@haiyue/native/bridge/input/native-touch.android.ts:20`、`native-touch.ios.ts:25` | High | S | 新 Canvas 的 `ignoreTouchEvents` 默认 false。加载时直接创建 NativeTouchInput，两个平台的构造器均会抛错，后续渲染宿主无法创建。章节实验、项目课、自编挑战共用此入口。 | 参考 `mobile/src/practice.ts:64` 和 `mobile/src/pages.ts:476` 在挂载前设置 true。加载失败时显示错误并释放已建对象。 |
+| F060 RESOLVED | 输入隐私、交互 | `mobile/src/platform/device.ts:8–11,31–40,50,73,87–89,126–128`，`web/src/devicePreview.ts:130–144` | High | S | 只在连接时读取“回传陀螺仪”开关。连接中关掉仍继续发送非零读数，连接中打开又不会开始采集。只转动设备而从未触摸时 active 仍为 false，桌面忽略这些读数。 | 监听开关即时启动或停止，关闭时清零，发送前再检查开关，触摸和运动分别计算激活状态。 |
+| F061 RESOLVED | 草稿一致性 | `mobile/src/pages.ts:339–355,401–414`，`shared/application/project-archive.ts:58,96,112–120,141–149,297–309` | High | M | 会话 A 修改相机或模型并留草稿，会话 B 恢复后直接保存。附件只尝试复用正式版引用，内容相同的草稿得到新键，same 比较失败，旧 owner 又阻止清理。下次恢复旧草稿会误报另一窗口已保存。 | 在一次归档事务内核对被恢复草稿的身份和基准，复用相同附件，条件消费对应草稿，保留并发更新。 |
+| F062 RESOLVED | 录制持久化 | `mobile/src/studio.ts:102–105,204–210`，`mobile/src/pages.ts:401–403,451,478–482,918,966` | High | M | 录制期间手动保存，继续录制但未到下一个 900 帧边界就离开。帧数组增长，revision 和脏标记保持原值，返回、切换和销毁分支可能跳过草稿。后台挂起另有处理。 | 每次追加都更新轻量序号，保存只确认已写入的序号。退页、换工程和挂起统一检查未写入尾段，定时写盘仍可节流。 |
+| F063 RESOLVED | 教程编辑保护 | `mobile/src/platform/study.ts:163–185,221–232,251–255,285–289,329–333,358,417–422,488–489` | High | M | 分步、调参直接替换编辑器，运行成功或离开页面又保存演示文本，覆盖原草稿。自编课堂切换步骤时直接 load 表单，未保存的标题、正文、起始代码和答案也会丢失。 | 区分演示、编辑和已运行三个状态。切换课程步骤先保留当前编辑，套用演示需明确选择，参考 `web/src/tutorialLab.ts:339–345`。 |
+| F064 RESOLVED | 动画数据保护 | `mobile/src/platform/timeline.ts:43–51,126–131,312–324`，`mobile/src/platform/studio-tools.ts:31–32`，`web/src/recordingTools.ts:143–153` | High | M | 锁定轨道，回工作台再进录制页，信号转换仍能覆盖整条轨道。转换直接截断数值，鼠标 X 从 0 到 1 映射到 10–20 时两键都成 10。 | 选择目标和提交时均检查锁，复用 Web 的选区归一化，替换前展示受影响的键数。 |
+| F065 RESOLVED | 恢复事务 | `mobile/src/platform/recovery.ts:76–90`，`AUTHORING.md:31` | Medium | S | 仅恢复场景时 next 和 before 指向同一个对象。先替换 preview 再存恢复前检查点，旧相机附件会配上目标版本的预览模式、几何体和比例。 | 先构造独立的 next，保持 before 不变。测试恢复检查点后模式、网格、比例和相机都回到原值。 |
+| F066 RESOLVED | 单帧调试 | `mobile/src/platform/studio-debug.ts:98–116`，`mobile/src/gpu-runtime.ts:487–489,513,543` | Medium | S | 实时帧序号被直接当成选定 FPS 的帧序号。60 FPS 播至 1 秒，按默认 30 FPS 退一帧，重算后到 1.9667 秒。 | 用当前时间和选定 FPS 得出目标时刻，前后步进共用计算。仅有反馈的图需要从头重算。 |
+| F067 RESOLVED | 读回契约 | `mobile/src/platform/studio-debug.ts:95–96,149–165`，`mobile/src/gpu-runtime.ts:329,474,626,632`，`shared/domain/bufferSpec.ts:7–12`，`shared/domain/inspection.ts:17–20` | Medium | S | 可选 RGBA8 Buffer 做变量监视，但只为 Image 强制浮点，8 位读回没有 raw。非空断言后的 slice 会抛异常。 | 在临时实例为所选 Pass 统一设置浮点管线和目标，读回缺少 raw 时给出可理解的诊断。不要把已截断的 8 位颜色当作原始变量。 |
+| F068 RESOLVED | 导出、时间一致性 | `mobile/src/platform/delivery.ts:85–94,221–235`，`mobile/src/gpu-runtime.ts:115–121,487–489,513`，`web/src/vendorHyaEffect.ts:175–190` | Medium | M | HYA 比较首帧，原生端输入的 delta 和 FPS 为 1/60、60，播放器为 0、0。另一个方向，无反馈队列从非零起点导出时首帧走 seek，delta 和 FPS 为 0、0，与从头渲染到同一帧不同。读这些变量的 Shader 会产生不一致结果。 | 将帧号、时间和步长作为显式采样参数，比较时与播放器对齐，区间导出对照完整序列的切片。 |
+| F069 RESOLVED | 跨端渲染 | `mobile/src/gpu-runtime.ts:225,342–343,427`，`web/src/runtime.ts:594–599`，`web/src/sampling.ts:4–13`，`web/src/enginePackage.ts:32`，`web/src/hyaSampling.ts:3–22` | Medium | M | 在 Web 为通道配置 nearest 或 clamp 后在 App 打开，原生仍使用统一的 linear 和 repeat。HYA 会改写二维采样，预览、图集和交付件可能各不相同。原生手势也已占用 Web 第一条独立采样器的 binding 5。 | 共享采样语义和绑定布局，先处理二维纹理的寻址与过滤，未支持的模式明确提示。使用两色小纹理在边界及范围外取样比较。 |
+| F070 RESOLVED | 自动保存性能 | `mobile/src/pages.ts:351–355,366`，`mobile/src/studio.ts:41–54,114–122`，`shared/application/project-archive.ts:42–49,96,117–120`，`mobile/src/platform/archive-backend.ts:95,123–129` | Medium | L | 只改源码也会在停输 500 ms 后重打包全部录制，读取已保存二进制逐字节比较。仅草稿有的新模型会在下一次草稿重复写入。满额录制单次打包为 31,104,000 字节，另有模型与环境。 | 让不可变附件携带工程内稳定引用，单独跟踪录制元数据和帧变化，增加连续源码编辑的二进制读写计数测试。 |
+| F071 RESOLVED | 自编题评分 | `mobile/src/platform/study.ts:195–212,377–389,405–409`，`web/src/lessonFormat.ts:5–17` | Medium | S | 起始 WGSL 可以是待补全的模板。即使用户交出参考答案，评分仍编译起始模板计算距离，模板错误被记入学员失败。 | 自编题允许只比较提交和参考。将题面、参考、设备错误和答题失败分开，不污染进度。 |
+| F072 RESOLVED | 教学输入与评分 | `mobile/src/platform/study.ts:365–387,467–481`，`web/src/lessonMetrics.ts:12–17`，`web/src/tutorialExperiments.ts:128–130`，`shared/domain/tutorials/tutorialInput.ts:15–30,63–73` | Medium | M | 键盘按住、切换和移动三章没有可操作的按键面板。四组自测只有鼠标与陀螺仪，无按键时目标变化不可见，零距离分支会要求去注释和空白后的源码相同，等价写法也可能失败。 | 接入已有 Shader 键盘，加入方向键、空格按下和释放的跨帧测试，先断言起始和目标的输出有可观测差异。 |
+| F073 RESOLVED | 场景交互兼容 | `mobile/src/gpu-runtime.ts:573–592,499–514`，`web/src/scenePointer.ts:6`，`web/src/runtime.ts:1182–1208,1236–1257` | Medium | M | 原生场景的 iMouse 仍使用整个画布的坐标。点球体外也记录按下，旋转模型或变换 UV 后录制不能对应表面位置。一次绘制之间完成的按下和释放只剩负值。此项为已有差距，新录制沿用了它。 | 使用当前相机和实际几何体做命中，区分轨道控制和材质输入，为短按保留至少一帧正值。 |
+| F074 RESOLVED | 草稿执行边界 | `mobile/src/platform/study.ts:321–333,478–481,488–489`，`web/src/tutorialLab.ts:494–505` | Medium | S | 退出时保存未运行的编辑，重新进入即在初始化里自动编译和播放。如果草稿导致报错或长帧，用户再次进入就会重复触发。 | 分开保存上次运行的版本与编辑草稿。恢复编辑文本后暂停，待用户点击运行。 |
+
+### 最优先的五项修复
+
+1. **F059 先打通真实加载链。** 在 `new Canvas()` 后立即设置 `canvas.ignoreTouchEvents = true`，再挂载视图。在加载测试中使用会拒绝默认配置的触摸适配器。逐一进入章节、项目课和自编题，断言创建一次宿主，退出后没有残留监听。
+2. **F060 让开关控制每次发送。** 建立唯一的传感器启停函数，连接、开关变化、挂起、关闭共用。用户关闭开关时先停止采集、清空待发向量，再允许下一轮轮询。模拟请求序列要覆盖开、关、再开和不触屏只转动设备。
+3. **F061 消费实际恢复的草稿。** 读取时一并返回草稿标识。提交时原子检查正式版基准和草稿标识。若草稿仍是原记录，按内容复用附件引用并移除已消费草稿。若被另一会话更新，保留较新草稿。回归必须包含跨会话且只改附件、源码和附件同时变更、保存期间第三方写草稿三种情况。
+4. **F062 让录制也有可确认的保存进度。** 追加帧时只更新内存计数，生成快照时记录截止帧，成功回调只能确认该快照。保存后第一条新帧再次标脏。离开页面前核对截止帧，失败时保留可重试数据。验证第 100 帧保存、第 850 帧返回并重开。
+5. **F063 防止演示覆盖练习。** 保留用户文本和演示工程两条独立状态，切换演示不调用用户草稿的保存逻辑。自编课程按步骤保存待编辑表单。至少测试“输入代码 → 分步 → 退出重进”和“编辑第 1 步 → 第 2 步 → 第 1 步”。F064 的轨道锁也应在开放批量写入前修复。
+
+### 快速修复
+
+- [x] F059 在原生触摸绑定之前设置 Canvas 属性，增加构造契约测试。
+- [x] F060 连接过程中动态响应陀螺仪开关，验证关闭后下一次请求已清零。
+- [x] F065 复制场景恢复目标，检查点始终保留原 preview。
+- [x] F066 用时间换算步进目标，断言上一步的时间不能大于当前时间。
+- [x] F067 监视时为选中 Pass 建立浮点目标并检查读回类型。
+- [x] F071 将无效题面和参考答案错误从学员评分中剥离。
+- [x] F074 恢复未运行的草稿时等待手动运行。
+
+### 看起来不好但实际合理的地方
+
+- `mobile/src/platform/archive-backend.ts:117–136` 对二进制文件直接写入并校验长度。这里写的是未生效槽位，最后才替换索引。只因没给每个二进制文件再做一次重命名而判定非原子，会误解提交顺序。断电耐久性仍需单独验证。
+- `mobile/src/gpu-runtime.ts:209–218` 的独立渲染实例共用设备且在 finally 释放。短时增加渲染资源是隔离调试和正式预览的成本。缺少真机内存曲线，不能据此判定泄漏。
+- `mobile/src/delivery-plan.ts:1–16` 图集分页使用独立的纹理和像素预算，`shared/domain/hyaExport.ts:4–6` 仍按宽、高分别限制 2048。没有证据表明 HYA 又被限制到 1,048,576 像素。
+- `mobile/src/platform/delivery.ts:66–69` 在内存里解析刚生成的 HYA 做校验，符合交付需求，未把任意外部 HYA 当作可编辑的 ShaderLab 工程。
+
+### 复现证据与验证范围
+
+| 检查 | 结果 |
+|---|---|
+| 构建和类型 | 本轮重新执行 `npm run typecheck`、`npm run build` 均成功，主应用组装 184 个文件。核对工作区已有的 Android、iOS bundle 中的触摸保护条件。本轮没有安装 App 或启动真机。 |
+| 测试 | 以并发 2 逐组执行仓库 Node 测试，shared-application 111、shared-ui 17、web 519、mobile 102 项通过，0 项失败。`mobile/test/canvas-image-data.test.mjs:17` 限 macOS，当前 Windows 跳过。未发现专用覆盖率脚本，没有推算覆盖率。 |
+| 归档 | 使用实际 ProjectArchive 和内存事务。恢复附件草稿再保存后，正式版令牌从 4 变为 10，草稿基准仍为 4。再保存报冲突。只改名称时，未正式保存的模型触发一次二进制写和一次删除，已正式保存的模型触发一次读取。没有把计数当作设备耗时。 |
+| 输入与录制 | 模拟 Http 和传感器，关闭开关后的请求仍含 [1,2,3]，active 为 false。未发送真实请求。实际 NativeStudio 从 1 帧增长到 300 帧时修订号一直是 1。模拟工作台跨页转换，锁定轨道的 [16,19] 被替换为 [10,10]。 |
+| GPU 和着色器 | 用 `mobile/test/gpu-frame-work.test.mjs:10–24` 的模拟设备捕获实际运行时和播放器的 uniform。验证了 F066、F068 的数值。直接调用 targetSpec 和 decodeReadback 确认 RGBA8 只有 width、height、pixels，访问 raw.slice 抛错。没有据此宣称真机像素一致。 |
+| 教程 | 核对已安装桥接库、两端 bundle 及 Canvas 属性默认值。用模拟视图和渲染端口独立执行页面逻辑，复现演示覆盖草稿、表单切换丢值、重进自动编译、起始模板编译失败导致误判。`mobile/test/studio.test.mjs:142–149` 只核验模板和题目定义。键盘输入结论来自静态调用链。 |
+| 依赖和配置 | `npm ls --offline --all` 返回 0，未报告依赖树问题。在线 `npm audit` 首次请求被网络沙箱阻止，随后自动审批拒绝向 npm 官方服务提交可能含私有包信息的依赖名称与版本。未绕过限制，CVE 状态未知。未安装 knip、madge、depcheck，未临时下载。 |
+
+检查覆盖架构边界、跨端一致性、类型和输入契约、测试、依赖配置、性能与资源、错误处理、隐私和文档。安全检查限于本地代码和模拟输入。没有确认独立的依赖配置缺陷，未对历史问题重新做全套设备和浏览器验收。近期改动集中在原生端，Web 主要核对共享代码拆分和对应行为。
+
+### 规模与变更热点
+
+检查了根目录与两端清单、README、AUTHORING、两份架构决策、历史审计和近六个月的提交统计。`git log --oneline -200` 与近六个月均有 31 次提交。产品源码按 web/src、mobile/src、shared 的 domain、application、views、ports 统计，包含当前新增源码，排除第三方、生成物、类型声明和资源。本次统计 334 个文件、44,851 行。另有测试和脚本约 19,000 行。下表按行数和触及文件的提交数分别排序，未提交文件不计入提交次数，未追溯改名前的路径。
+
+两列重合的是 Web runtime、main、glsl，以及移动端 pages 和 gpu-runtime。体量和修改频率只用于决定审查顺序。
+
+| 排名 | 当前源码 | 行数 | 近六个月路径 | 提交数 |
+|---|---|---:|---|---:|
+| 1 | `shared/domain/tutorials/tutorialContent.ts` | 2458 | `web/src/main.ts` | 19 |
+| 2 | `web/src/runtime.ts` | 1285 | `mobile/src/pages.ts` | 17 |
+| 3 | `web/src/main.ts` | 1083 | `web/src/runtime.ts` | 14 |
+| 4 | `mobile/src/pages.ts` | 984 | `web/src/codeEditor.ts` | 12 |
+| 5 | `shared/domain/tutorials/advanced.ts` | 902 | `web/src/creationTools.ts` | 11 |
+| 6 | `web/src/mediaExport.ts` | 803 | `web/src/productTools.ts` | 11 |
+| 7 | `shared/views/tutorial-messages.ts` | 731 | `shared/views/i18n.ts` | 10 |
+| 8 | `web/src/glsl.ts` | 698 | `web/src/recovery.ts` | 10 |
+| 9 | `mobile/src/gpu-runtime.ts` | 649 | `web/src/wgsl.ts` | 10 |
+| 10 | `web/src/tutorialLab.ts` | 575 | `mobile/src/gpu-runtime.ts` | 9 |
+| 11 | `shared/views/japanese.ts` | 525 | `shared/application/application.ts` | 9 |
+| 12 | `mobile/src/platform/study.ts` | 502 | `shared/application/project-archive.ts` | 9 |
+| 13 | `mobile/src/experiments/gui-ui/view.ts` | 492 | `web/src/glsl.ts` | 8 |
+| 14 | `web/src/tutorialPlots/advanced.ts` | 469 | `web/src/tutorialPage.ts` | 8 |
+| 15 | `web/src/passGraph.ts` | 468 | `mobile/src/practice.ts` | 7 |
+| 16 | `web/src/tutorialPlots/geometry.ts` | 465 | `shared/domain/model.ts` | 7 |
+| 17 | `web/src/timeline.ts` | 453 | `web/src/storage.ts` | 7 |
+| 18 | `web/src/tutorialPlots/scene.ts` | 451 | `mobile/src/platform/creation-tools.ts` | 6 |
+| 19 | `mobile/src/experiments/gui-ui/page.ts` | 449 | `mobile/src/platform/product-tools.ts` | 6 |
+| 20 | `web/src/portableEngineTargets.ts` | 440 | `shared/domain/parameters.ts` | 6 |
+
+### 给维护者的开放问题
+
+- 轨道锁是否也应约束整条时间轴的历史恢复？F064 只涉及同一工作台内录制转换对单轨的直接覆盖。
+- HYA 校验是否需要在报告中区分“播放器能力差异”和“相同输入下的数值差异”？当前三帧报告只能反映固定时刻的观测结果，不能外推到整个动画。
+- 对于开启模型旋转的场景，单指操作应始终控制相机，还是提供独立的材质交互模式？两种模式都应让用户知道记录的是屏幕坐标还是纹理坐标。
+
+---
+
 ## 2026-12-26 · F053–F058 修复复测
 
 六项均已修复。下方保留复审时的触发条件、行号和测试范围。

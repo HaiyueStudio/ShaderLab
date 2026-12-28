@@ -3,26 +3,8 @@ import { studioExtra, updateTakes, type Take } from './studioExtras.js';
 import type { Sample } from './studioInput.js';
 type Track = Take['track'];
 const channels = ['鼠标 X', '鼠标 Y', '陀螺仪 X', '陀螺仪 Y', '陀螺仪 Z', '缩放', '旋转', '压力', '按键数'];
-export function channel(frame: Sample, index: number) {
-  return (
-    [frame.mouse[0], frame.mouse[1], ...frame.gyro, ...(frame.gesture ?? [1, 0, 0]), frame.keys.length][index] ?? 0
-  );
-}
-export function editTrack(track: Track, start: number, end: number, speed: number, smooth: boolean) {
-  if (!(start >= 0 && end >= start && speed >= 0.01 && speed <= 100)) throw Error('请检查区间与速度（0.01–100）');
-  const list = track.filter((f) => f.t >= start && f.t <= end);
-  if (!list.length) throw Error('所选区间没有数据');
-  return list.map((f, i) => {
-    const frame = { ...f, t: (f.t - list[0]!.t) / speed };
-    if (smooth) {
-      const avg = (n: number) => (channel(list[i - 1] ?? f, n) + 2 * channel(f, n) + channel(list[i + 1] ?? f, n)) / 4;
-      frame.mouse = [avg(0), avg(1), ...f.mouse.slice(2)];
-      frame.gyro = [avg(2), avg(3), avg(4)];
-      frame.gesture = [avg(5), avg(6), avg(7)];
-    }
-    return frame;
-  });
-}
+import {editTrack,channel,signalKeys} from './trackEditing.js';
+export {editTrack,channel};
 export function recordingTools(p: ProductPorts, root: HTMLDialogElement, host: HTMLElement) {
   const r = p.runtime()!,
     s = r.input,
@@ -153,22 +135,10 @@ export function recordingTools(p: ProductPorts, root: HTMLDialogElement, host: H
       check();
       const dest = slots[slot.field.selectedIndex];
       if (!dest) throw Error('请先添加数值参数');
-      const frames = edit(),
-        values = frames.map((v) => channel(v, type.field.selectedIndex)),
-        lo = Math.min(...values),
-        hi = Math.max(...values),
-        n = Math.min(64, frames.length);
+      const frames = edit();
       p.app.change((doc) => {
         const v = doc.parameters!.find((v) => v.slot === dest.slot)!;
-        const keys: NonNullable<typeof v.keys> = [];
-        for (let i = 0; i < n; i++) {
-          const j = Math.round((i * (frames.length - 1)) / Math.max(1, n - 1)),
-            time = frames[j]!.t;
-          if (time - (keys.at(-1)?.time ?? -1) < 0.001) continue;
-          const x = (values[j]! - lo) / (hi - lo || 1);
-          keys.push({ time, value: v.min! * (1 - x) + x * v.max! });
-        }
-        v.keys = keys;
+        v.keys = signalKeys(frames, type.field.selectedIndex, v.min!, v.max!);
       });
       p.changed();
       await p.compile();

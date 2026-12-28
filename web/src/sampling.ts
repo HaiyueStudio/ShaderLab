@@ -1,6 +1,29 @@
 import { VERTEX } from './shaders.js';
 import type { ShaderPass } from './model.js';
 
+export function channelSamplers(device: GPUDevice, pass: ShaderPass) {
+  return (
+    pass.sampling?.flatMap((s, i) =>
+      s
+        ? [
+            {
+              binding: 5 + i,
+              resource: device.createSampler({
+                magFilter: s.filter,
+                minFilter: s.filter,
+                mipmapFilter: s.filter,
+                addressModeU: s.wrap,
+                addressModeV: s.wrap,
+                lodMinClamp: s.lod,
+                lodMaxClamp: 12,
+              }),
+            },
+          ]
+        : [],
+    ) ?? []
+  );
+}
+
 export function sampledCode(code: string, pass: ShaderPass) {
   if (!pass.sampling?.some(Boolean)) return code;
   let header = '';

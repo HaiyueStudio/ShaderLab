@@ -391,13 +391,15 @@ export class ShaderApplication {
   }
   async save(): Promise<boolean> {
     this.assertLive(); const projects = this.projects(), snapshot = this.snapshot(), { context, signal } = this.request();
+    const generation=this.draftGeneration;
     this.update({ save: { status: 'saving', request: context.request } });
     try {
       const saved = await this.enqueue(() => this.owns(context) ? projects.save(snapshot, context) : Promise.resolve('cancelled' as const));
       if (!this.owns(context)) return false;
       if (saved === 'saved') {
         this.lastDraft = undefined;
-        this.markSaved(context.revision, context.session,snapshot);
+        // Attaching a new recording frame during IO does not change the source revision.
+        if(generation===this.draftGeneration)this.markSaved(context.revision, context.session,snapshot);
       }
       if (this.current.save.request === context.request) this.update({ save: { status: 'idle' } });
       return saved === 'saved';

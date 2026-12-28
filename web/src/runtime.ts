@@ -8,7 +8,7 @@ import { hasFeedback } from './exportPlan.js';
 import {studioExtra} from './studioExtras.js';
 import {environmentMap} from './environment.js';
 import {comparison,readMesh,extraMesh,transformed,defaults,uvGrid,type Transform} from './meshTools.js';
-import {mipGenerator,sampledCode} from './sampling.js';
+import {mipGenerator,sampledCode,channelSamplers} from './sampling.js';
 import {decodeReadback} from '../../shared/dist/domain/inspection.js';
 import {PassProfiler} from './gpuProfiler.js';
 import {FRAME_BYTES,FRAME_FLOATS,parameterData,type ShaderParameter} from '../../shared/dist/domain/parameters.js';
@@ -592,7 +592,7 @@ export class ShaderRuntime {
         if (binding.diagnostics.some(d => d.severity === 'error')) continue;
         const nativeModule=pass.code.startsWith('// @haiyue-hlsl-module');
         if(nativeModule&&pass.sampling?.some(Boolean))result.diagnostics.push({pass:pass.id,line:1,column:1,severity:'warning',message:'HLSL / Slang · 使用默认纹理采样'});
-        const samplers=nativeModule?[]:pass.sampling?.flatMap((s,i)=>s?[{binding:5+i,resource:device.createSampler({magFilter:s.filter,minFilter:s.filter,mipmapFilter:s.filter,addressModeU:s.wrap,addressModeV:s.wrap,lodMinClamp:s.lod,lodMaxClamp:12})}]:[])??[];
+        const samplers=nativeModule?[]:channelSamplers(device,pass);
         const params=this.soloSlot===undefined?snapshot.parameters:snapshot.parameters?.map(p=>p.slot===this.soloSlot?p:{...p,keys:[]});
         const wrapped = wrapShader(pass, snapshot.common, params,0,true);
         const code=nativeModule?wrapped.code:sampledCode(wrapped.code,pass);

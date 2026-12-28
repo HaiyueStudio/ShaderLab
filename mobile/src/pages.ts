@@ -23,6 +23,9 @@ import {NativeCodeChrome} from './platform/code-chrome';
 import {confirmNative} from './platform/confirmation';
 import {createGalleryDeleteAction} from './platform/gallery-deletion';
 import {createPageNavigation} from './platform/page-navigation';
+import {keyboardRows,keyCode} from './platform/shader-keys';
+import {openStudio} from './platform/studio-tools';
+import {NativeStudio} from './studio';
 import {showNativeDrafts,showNativeTrash,showNativeHistory,reviewNativeConversion} from './platform/recovery';
 import {EditorKeyboardHost,type EditorCommand} from './platform/editor-keyboard';
 import {openNativeSearch,focusNativeLine,nativeComposing,nativeSelection} from './platform/editor-tools';
@@ -145,7 +148,7 @@ export function galleryPage() {
     shortcut('import','导入',async()=>{const value=await imported();if(value)navigate(()=>editorPage(value));});
     shortcut('tutorial','教程',()=>navigate(tutorialIndex));
     shortcut('practice','练习场',()=>navigate(()=>practiceIndex(project=>editorPage(project),'',tutorialChapter)));
-    shortcut('restore-draft','恢复草稿',()=>showNativeDrafts(p,projects,(project,pass)=>navigate(()=>editorPage(project,false,pass,true))));
+    shortcut('restore-draft','恢复草稿',()=>showNativeDrafts(p,projects,(project,pass,identity)=>navigate(()=>editorPage(project,false,pass,identity))));
     content.addChild(shortcuts);
     const samples = examples();
     const examplesHeading=new GridLayout();examplesHeading.columns='*,8,auto';
@@ -234,7 +237,7 @@ export function galleryPage() {
                 if(draft){
                     const choice=await pickNative(open,'此作品有未保存草稿',[{value:'draft',label:t('恢复草稿')},{value:'saved',label:t('打开已保存版本')}]);
                     if(!galleryActive||!choice)return;
-                    if(choice==='draft'){navigate(()=>editorPage(draft.project,false,draft.pass,true));return;}
+                    if(choice==='draft'){navigate(()=>editorPage(draft.project,false,draft.pass,draft.identity));return;}
                 }
                 const savedProject=await currentProject();
                 if(galleryActive)navigate(()=>editorPage(savedProject));
@@ -257,7 +260,7 @@ export function galleryPage() {
             const savedProject=await currentProject();
             if(!galleryActive)return;
             if(choice==='metadata')nativeMetadata(p,savedProject,async value=>{await projects.archive.organize(savedProject.id,savedProject.library,value.library!);await refresh();});
-            else if(choice==='copy'){await projects.save(duplicateProject(savedProject,crypto.randomUUID(),new Date().toISOString()));await refresh();}
+            else if(choice==='copy'){const copy=duplicateProject(savedProject,crypto.randomUUID(),new Date().toISOString());await projects.archive.saveChecked(copy,null,undefined,undefined,false,await projects.archive.versionFiles(savedProject.id));await refresh();}
             else if(choice==='contribute')nativeExampleContribution(p,savedProject);
         });organize.accessibilityIdentifier='organize-'+project.id;GridLayout.setColumn(organize,2);footer.addChild(organize);GridLayout.setColumn(remove,3);
         footer.addChild(remove);
@@ -267,13 +270,13 @@ export function galleryPage() {
     p.on('navigatedTo', () => {galleryActive=true;void perform(refresh);});
     return p;
 }
-function tutorialPorts():TutorialPorts{return{page,chapter:tutorialChapter,editor:id=>editorPage(tutorialProject(id),true),practice:id=>{const challenge=practiceForChapter(id);return challenge?practiceIndex(project=>editorPage(project),challenge,tutorialChapter):editorPage(tutorialProject(id),true);}};}
+function tutorialPorts():TutorialPorts{return{page,chapter:tutorialChapter,project:project=>editorPage(project,true),editor:id=>editorPage(tutorialProject(id),true),practice:id=>{const challenge=practiceForChapter(id);return challenge?practiceIndex(project=>editorPage(project),challenge,tutorialChapter):editorPage(tutorialProject(id),true);}};}
 export function tutorialIndex(){return nativeTutorialIndex(tutorialPorts());}
 export function tutorialReviewPage(){projects=new MobileProjects('ShaderLab-TutorialReview');return tutorialReview(tutorialIndex);}
 export function uiRefreshReviewPage(){projects=new MobileProjects('ShaderLab-UIRefreshReview/'+Date.now());return uiRefreshReview(galleryPage,projects);}
 export function languagesReviewPage(){projects=new MobileProjects('ShaderLab-LanguagesReview/'+Date.now());if(!isAndroid)UIApplication.sharedApplication.idleTimerDisabled=true;return editorPage(createProject('Language review'));}
 function tutorialChapter(id:string){return nativeTutorialChapter(id,tutorialPorts());}
-export function editorPage(project: ShaderProject, fork = false, initial: CodeId = 'image',recovered=false) {
+export function editorPage(project: ShaderProject, fork = false, initial: CodeId = 'image',recovered?:string) {
     return new MobileEditor(project, fork, initial,false,recovered).page;
 }
 export function validationPage() {
@@ -332,6 +335,28 @@ class MobileEditor {
     private host?: NativeRenderHost;
     private touch?: NativeTouchInput;
     private desktop?: NativeDesktopInput;
+    private studio!:NativeStudio;
+    private loaded?:Promise<void>;
+    private loadStudio(recovered?:string){
+      const invalidate=()=>{if(studio===this.studio&&!this.disposed)this.session.application.markModified();};
+      const studio=this.studio=new NativeStudio(this.session.project.id,()=>{invalidate();if(studio===this.studio&&!this.disposed)this.draft();},invalidate);
+      studio.recoveredDraft=recovered;
+      this.loaded=(async()=>{
+        await projects.ready();
+        const entry=await projects.archive.sceneEntry(studio.id,undefined,!!recovered,recovered);
+        if(this.studio!==studio)return;
+        studio.base=entry.base;studio.restore(entry.files);
+        if(this.runtime&&!this.disposed){this.runtime.studio=studio;this.runtime.applyStudio();}
+      })();
+      void this.loaded.catch(e=>this.message(String(e)));
+      return this.loaded;
+    }
+    private async saveStudioDraft(project:ShaderProject,pass:CodeId,owner:string){
+      const s=this.studio;await this.loaded;
+      if(s.id!==project.id)throw Error('已切换作品');
+      if(s===this.runtime?.studio)this.runtime.syncView();
+      await projects.draft(project,pass,owner,s.base,s.persistenceSnapshot());
+    }
     private runtime?: NativeShaderRuntime;
     private guiFrameProbe?:FrameProbe;
     private audio?: NativeSoundStream;
@@ -347,17 +372,25 @@ class MobileEditor {
     private foreground = true;
     private statsAt=0;private fullPreview=false;private previousPane?:MobilePane;private fullscreenButton?:HYNativeButton;private previewControls?:GridLayout;private previewOutput?:Button;private playbackBar?:GridLayout;
     private productPorts():NativeProductPorts{return{page:this.page,app:this.session.application,runtime:()=>this.runtime,compile:()=>this.compile(),changed:()=>this.draft(),flush:()=>this.shared?.controller.flushEdits(),fullscreen:()=>this.presentation()};}
+    private async studioTools(){
+      this.shared?.controller.flushEdits();await this.loaded;
+      const runtime=this.runtime;if(!runtime?.studio)throw Error('请等待预览初始化');
+      openStudio({...this.creationPorts(),projects,studio:this.studio,renderer:runtime,imageDataUrl,
+        refresh:()=>{this.showSource();this.renderChannels();this.draft();},
+        jump:(id,line)=>{this.session.pass=id;this.showSource();this.select('code');setTimeout(()=>{if(!this.disposed)focusNativeLine(this.editor,line,1);},80);},
+        history:()=>showNativeHistory(this.page,projects,this.session.application,()=>{this.showSource();this.renderChannels();this.draft();void this.compile();},runtime)});
+    }
     private creationPorts():NativeCreationPorts{
       const hlsl:HlslTranslator=(source,options)=>this.compiler.hlsl(source,options);
       const builtin=async(id:string)=>dataUrl(path.join(knownFolders.currentApp().path,'assets',builtinTexture(id).file),'image/png');
-      return{...this.productPorts(),library:projects.creations,selection:()=>{const r=nativeSelection(this.editor);return (this.editor.text??'').slice(r.start,r.end);},open:async project=>{if(this.session.dirty)await this.session.application.saveDraft();this.session.open(project);this.showSource();this.renderChannels();this.draft();await this.compile();},manifest:project=>createEngineManifest(project,hlsl,this.wgslCompiler,builtin),package:(project,target)=>createEnginePackage(project,hlsl,this.wgslCompiler,builtin,target)};
+      return{...this.productPorts(),library:projects.creations,selection:()=>{const r=nativeSelection(this.editor);return (this.editor.text??'').slice(r.start,r.end);},open:async project=>{if(this.session.dirty)await this.session.application.saveDraft();this.session.open(project);await this.loadStudio();this.showSource();this.renderChannels();this.draft();await this.compile();},manifest:project=>createEngineManifest(project,hlsl,this.wgslCompiler,builtin),package:(project,target)=>createEnginePackage(project,hlsl,this.wgslCompiler,builtin,target)};
     }
     private presentation(){this.editor.dismissSoftInput();this.fullPreview=!this.fullPreview;if(this.fullPreview){this.previousPane=this.pane;this.select('preview');}else{this.select(this.previousPane??'preview');this.previousPane=undefined;}this.root.getChildAt(0).visibility=this.fullPreview?'collapse':'visible';this.status.visibility=this.fullPreview?'collapse':'visible';this.syncPreviewChrome();this.layout();}
     private syncPreviewChrome(){if(this.fullscreenButton){this.fullscreenButton.backgroundImage='~/assets/gallery-actions/'+(this.fullPreview?'fullscreen-exit':'fullscreen')+'.png';this.fullscreenButton.accessibilityLabel=t(this.fullPreview?'退出全屏':'全屏预览');}if(this.previewControls){this.previewControls.columns=this.fullPreview?'44':'110,8,44';this.previewControls.width=this.fullPreview?44:162;if(this.fullscreenButton)GridLayout.setColumn(this.fullscreenButton,this.fullPreview?0:2);}if(this.modeButton)this.modeButton.visibility=this.fullPreview?'collapse':'visible';if(this.previewOutput)this.previewOutput.visibility=this.fullPreview?'collapse':'visible';if(this.playbackBar)this.playbackBar.visibility=this.fullPreview?'collapse':'visible';this.preview.padding=this.fullPreview?0:8;}
 
     private playingButton!: Button;
     private unlisten = () => { };
-    constructor(project: ShaderProject, fork: boolean, initial: CodeId, private readonly validate = false,recovered=false) {
+    constructor(project: ShaderProject, fork: boolean, initial: CodeId, private readonly validate = false,recovered?:string) {
         this.canvas.id='editor-render-canvas';this.compileState.id='editor-compile-state';
         this.session.application.connect({
             projects: {
@@ -365,7 +398,12 @@ class MobileEditor {
                 save: async (snapshot, context) => {
                     if(context.signal.aborted)return 'cancelled';
                     const project=snapshot as ShaderProject,store=projects;
-                    await store.save(project);
+                    const s=this.studio;await this.loaded;
+                    if(context.signal.aborted||s!==this.studio||project.id!==s.id)return 'cancelled';
+                    this.runtime?.syncView();
+                    s.base=await store.archive.saveChecked(project,s.base,undefined,context.session,false,s.persistenceSnapshot(),s.recoveredDraft??null);
+                    s.recoveredDraft=undefined;
+                    if(this.studio!==s)return 'cancelled';
                     const state=this.session.application.state,runtime=this.runtime;
                     if(runtime&&!this.disposed&&!context.signal.aborted&&!cameraFacing(project)
                         &&state.session===context.session&&state.revision===context.revision&&state.compile.acceptedRevision===context.revision) {
@@ -376,8 +414,8 @@ class MobileEditor {
                     return 'saved';
                 },
                 onDraftError: error => { if (!this.disposed) this.message(String(error)); },
-                saveDraft: async (snapshot, context) => {if(context.signal.aborted)return;const state=this.session.application.state;if(context.session===state.session&&context.revision<=state.savedRevision){if(context.revision===state.revision){await projects.ready();await projects.archive.discardDraft(snapshot.id,context.session);}return;}await projects.draft(snapshot as ShaderProject,context.activePass,context.session);},
-                checkpoint:async(snapshot,context)=>{if(!context.signal.aborted)await projects.checkpoint(snapshot as ShaderProject,'before-conversion',context.activePass);},
+                saveDraft: async (snapshot, context) => {if(context.signal.aborted)return;const state=this.session.application.state;if(context.session===state.session&&context.revision<=state.savedRevision){if(context.revision===state.revision){await projects.ready();await projects.archive.discardDraft(snapshot.id,context.session);}return;}await this.saveStudioDraft(snapshot as ShaderProject,context.activePass,context.session);},
+                checkpoint:async(snapshot,context)=>{await this.loaded;if(!context.signal.aborted)await projects.checkpoint(snapshot as ShaderProject,'before-conversion',context.activePass,this.studio.snapshot());},
             },
             preview: preparedPreview(() => {
                 const runtime = this.runtime;
@@ -386,7 +424,7 @@ class MobileEditor {
                     play: value => runtime.setPlaying(value), step: () => runtime.step(), reset: () => runtime.reset() };
             }),
         });
-        this.session.open(project, fork);
+        this.session.open(project, fork);void this.loadStudio(recovered);
         if(recovered)this.session.application.markModified();
         if (this.session.tabs.includes(initial))
             this.session.pass = initial;
@@ -444,7 +482,7 @@ class MobileEditor {
             isBackNavigation?: boolean;
         }).isBackNavigation)
             this.dispose(); });
-        const suspend = () => {if(this.session.dirty)void this.session.application.saveDraft().catch(error=>this.message(String(error)));this.shared?.suspend(); this.foreground = false; this.audio?.pause(); this.runtime?.releaseInput(); this.runtime?.setCaptureVisible(false); };
+        const suspend = () => {if(this.studio.recording)this.studio.changed();if(this.session.dirty)void this.session.application.saveDraft().catch(error=>this.message(String(error)));this.shared?.suspend(); this.foreground = false; this.audio?.pause(); this.runtime?.releaseInput(); this.runtime?.setCaptureVisible(false); };
         Application.on(Application.suspendEvent, suspend);
         const resume = () => { this.foreground = true; this.shared?.resume(); this.runtime?.setCaptureVisible(this.previewVisible); };
         Application.on(Application.resumeEvent, resume);
@@ -590,10 +628,10 @@ class MobileEditor {
         if(command==='undo')this.session.application.undoSource();else this.session.application.redoSource();this.showSource();this.draft();
     }
     private async codeTools(anchor:View){
-        const choices=['创作素材库','导出到引擎','导出 HYA 素材','参数与预设','画面与 Pass 调试','撤销','重做','查找与替换','版本历史','粘贴','生成代码','声音','Shader 键盘'];
+        const choices=['创作工作台','创作素材库','导出到引擎','导出 HYA 素材','参数与预设','画面与 Pass 调试','撤销','重做','查找与替换','版本历史','粘贴','生成代码','声音','Shader 键盘'];
         const choice=await pickNative(anchor,'代码操作',choices.map(value=>({value,label:t(value)})));
         if(this.disposed)return;
-        if(choice==='创作素材库')await nativeCreationLibrary(this.creationPorts());else if(choice==='导出到引擎')nativeEngineExport(this.creationPorts());else if(choice==='导出 HYA 素材')nativeEngineExport(this.creationPorts(),true);else if(choice==='参数与预设')nativeParameters(this.productPorts());else if(choice==='画面与 Pass 调试')await nativeInspection(this.productPorts());else if(choice==='撤销')this.editorCommand('undo');else if(choice==='重做')this.editorCommand('redo');else if(choice==='查找与替换')this.editorCommand('find');else if(choice==='版本历史')await showNativeHistory(this.page,projects,this.session.application,()=>{this.showSource();this.renderChannels();this.draft();});
+        if(choice==='创作工作台')await this.studioTools();else if(choice==='创作素材库')await nativeCreationLibrary(this.creationPorts());else if(choice==='导出到引擎')nativeEngineExport(this.creationPorts());else if(choice==='导出 HYA 素材')nativeEngineExport(this.creationPorts(),true);else if(choice==='参数与预设')nativeParameters(this.productPorts());else if(choice==='画面与 Pass 调试')await nativeInspection(this.productPorts());else if(choice==='撤销')this.editorCommand('undo');else if(choice==='重做')this.editorCommand('redo');else if(choice==='查找与替换')this.editorCommand('find');else if(choice==='版本历史')await showNativeHistory(this.page,projects,this.session.application,()=>{this.showSource();this.renderChannels();this.draft();void this.compile();},this.runtime);
         else if(choice==='粘贴'){this.session.paste(await readClipboard());this.showSource();this.draft();}
         else if(choice==='生成代码')await this.generated();
         else if(choice==='声音'){if(this.audio?.playing)this.audio.pause();else this.startSound();}
@@ -660,12 +698,18 @@ class MobileEditor {
     private attach() {
         if (this.host || this.disposed)
             return;
+        this.canvas.on('touch',raw=>{
+          const event=raw as TouchGestureEventData;
+          const point=isAndroid?undefined:event.getActivePointers()[0]?.ios as UITouch|undefined;
+          const force=isAndroid?event.android?.getPressure?.():point?.maximumPossibleForce?point.force/point.maximumPossibleForce:0;
+          this.studio.pointer.pressure=event.action==='up'||event.action==='cancel'?0:Math.min(1,Math.max(0,force||0));
+        });
         this.touch = new NativeTouchInput(this.canvas, event => { if (!['down', 'move', 'up', 'cancel'].includes(event.action)) {
             this.runtime?.releaseInput();
             return;
         } const size = this.canvas.getActualSize(); for (const point of event.points)
             this.runtime?.touch(event.action, point.id, point.x, point.y, size.width, size.height); }, { pinchZoom: true });
-        this.host = new NativeRenderHost(this.canvas, text => this.message(text), { diagnosticName: 'shaderlab', diagnosticIntervalFrames: 0, canvasInput: this.touch.target as unknown as HTMLCanvasElement, needsAnimationFrame: () => this.previewVisible && ((this.runtime?.playing ?? false)||!!this.runtime?.hasPendingGpuWork), prepareScene: async (engine) => { if(guiComparisonRequested())this.guiFrameProbe=installFrameProbe(engine); const runtime = this.runtime = new NativeShaderRuntime(engine, () => this.host?.requestFrame(), (this.touch!.orbitTarget ?? this.touch!.target) as unknown as HTMLCanvasElement, (code, options) => this.compiler.hlsl(code, options), undefined, this.wgslCompiler); this.runtime.onCameraError = message => { this.message(message); this.shared?.controller.report(message); }; this.runtime.setCaptureVisible(this.foreground && this.previewVisible); configurePreviewExperiment(this.runtime, engine); if(!await runtime.initialize()||this.disposed||this.runtime!==runtime)return;runtime.setMSAA(preferences().msaa); runtime.onFrame=()=>{const state=runtime.status(),now=Date.now();if(state.playing&&now<this.statsAt)return;this.statsAt=now+250;const text=state.playing&&!state.fps?'— FPS':`${Math.round(state.fps)} FPS`;if(this.fps.text!==text)this.fps.text=text;const time=state.time.toFixed(2)+' s';if(this.time.text!==time)this.time.text=time;}; this.audio = new NativeSoundStream((start, count) => runtime.sound(start, count), message => this.message(message)); try {
+        this.host = new NativeRenderHost(this.canvas, text => this.message(text), { diagnosticName: 'shaderlab', diagnosticIntervalFrames: 0, canvasInput: this.touch.target as unknown as HTMLCanvasElement, needsAnimationFrame: () => this.previewVisible && ((this.runtime?.playing ?? false)||!!this.runtime?.hasPendingGpuWork), prepareScene: async (engine) => { if(guiComparisonRequested())this.guiFrameProbe=installFrameProbe(engine); const runtime = this.runtime = new NativeShaderRuntime(engine, () => this.host?.requestFrame(), (this.touch!.orbitTarget ?? this.touch!.target) as unknown as HTMLCanvasElement, (code, options) => this.compiler.hlsl(code, options), undefined, this.wgslCompiler); this.runtime.onCameraError = message => { this.message(message); this.shared?.controller.report(message); }; this.runtime.setCaptureVisible(this.foreground && this.previewVisible); configurePreviewExperiment(this.runtime, engine); if(!await runtime.initialize()||this.disposed||this.runtime!==runtime)return;runtime.setMSAA(preferences().msaa);await this.loaded;if(this.disposed||this.runtime!==runtime)return;runtime.studio=this.studio;runtime.applyStudio(); runtime.onFrame=()=>{const state=runtime.status(),now=Date.now();if(state.playing&&now<this.statsAt)return;this.statsAt=now+250;const text=state.playing&&!state.fps?'— FPS':`${Math.round(state.fps)} FPS`;if(this.fps.text!==text)this.fps.text=text;const time=state.time.toFixed(2)+' s';if(this.time.text!==time)this.time.text=time;}; this.audio = new NativeSoundStream((start, count) => runtime.sound(start, count), message => this.message(message)); try {
                 await this.compile();
             }
             catch (error) {
@@ -844,27 +888,13 @@ class MobileEditor {
     private async keyboard() {
         const body = new StackLayout(); body.className = 'body';
         body.addChild(label('按住虚拟按键，写入 256 × 3 键盘纹理。', 'muted'));
-        const arrows: Record<string, string> = {ArrowUp:'up', ArrowLeft:'previous', ArrowDown:'down', ArrowRight:'next'};
-        for (const keys of [Object.keys(arrows), ['W', 'A', 'S', 'D', 'R', 'F'], ...'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'.match(/.{1,6}/g)!.map(s => s.split('')), ['Space']]) {
-        const line = new HYNativeCardGrid({minCardWidth:44,maxColumns:6,gap:4}),keysViews:View[]=[];
-        for (const key of keys) {
-            const code = keyCode(key), b = new HYNativeButton({text:arrows[key]?'':key,variant:'secondary',size:'compact',a11y:{label:key}},shaderTheme);
-            if (arrows[key]) paintNativeIcon(b,arrows[key]);
-            b.minWidth = 44; b.minHeight=44;b.margin=0;
-            b.padding = 0;
-            b.on('touch', event => { const action = (event as TouchGestureEventData).action; if (action === 'down')
-                this.runtime?.keyboard.down(code);
-            else if (action === 'up' || action === 'cancel')
-                this.runtime?.keyboard.up(code); this.host?.requestFrame(); });
-            keysViews.push(b);
-        }
-        line.setItems(keysViews);body.addChild(line);
-    } hyShowNativeOverlay(this.page,{title:t('Shader 键盘'),content:body,theme:shaderTheme,kind:'sheet',height:600,closeLabel:t('关闭'),onClosed:()=>{if(!this.disposed){this.runtime?.releaseInput();this.host?.requestFrame();}}}); }
-    private async tools(anchor:View) { const choice=await pickNative(anchor,'作品操作',['创作素材库','导出到引擎','导出 HYA 素材','参数与预设','整理作品','画面与 Pass 调试','分享与展示','投稿官方示例','重命名','导出作品','导入作品','保存截图到照片','分享截图','导出 Sound WAV'].map(value=>({value,label:t(value)}))); if (choice === '重命名') {
+        keyboardRows(body,()=>this.runtime);
+    hyShowNativeOverlay(this.page,{title:t('Shader 键盘'),content:body,theme:shaderTheme,kind:'sheet',height:600,closeLabel:t('关闭'),onClosed:()=>{if(!this.disposed){this.runtime?.releaseInput();this.host?.requestFrame();}}}); }
+    private async tools(anchor:View) { const choice=await pickNative(anchor,'作品操作',['创作工作台','创作素材库','导出到引擎','导出 HYA 素材','参数与预设','整理作品','画面与 Pass 调试','分享与展示','投稿官方示例','重命名','导出作品','导入作品','保存截图到照片','分享截图','导出 Sound WAV'].map(value=>({value,label:t(value)}))); if (choice === '重命名') {
         const result = await Dialogs.prompt({ title: t('作品名称'), defaultText: this.session.project.name, okButtonText: t('确定'), cancelButtonText: t('取消') });
         if (result.result) { this.session.application.dispatch({type:'project.rename',name:result.text.trim()||'Untitled shader'}); if(!this.shared)this.title.text=result.text; }
     }
-    else if(choice==='创作素材库')await nativeCreationLibrary(this.creationPorts());
+    else if(choice==='创作工作台')await this.studioTools();else if(choice==='创作素材库')await nativeCreationLibrary(this.creationPorts());
     else if(choice==='导出到引擎')nativeEngineExport(this.creationPorts());else if(choice==='导出 HYA 素材')nativeEngineExport(this.creationPorts(),true);
     else if(choice==='参数与预设')nativeParameters(this.productPorts());
     else if(choice==='画面与 Pass 调试')await nativeInspection(this.productPorts());
@@ -875,7 +905,7 @@ class MobileEditor {
         await shareFile(await projects.export(this.session.project));
     else if (choice === '导入作品') {
         if(this.session.dirty)await this.session.application.saveDraft();
-        if (await this.session.application.pick()) {
+        if (await this.session.application.pick()) {await this.loadStudio();
             this.title.text = this.session.project.name; this.showSource(); this.renderChannels();
             this.select('preview'); await this.compile();
         }
@@ -922,12 +952,11 @@ class MobileEditor {
     lifecycleProbe(){return {disposed:this.disposed,pageLoaded:this.page.isLoaded,pageNative:!!this.page.nativeViewProtected,canvasNative:!!this.canvas.nativeViewProtected,engineState:this.runtime?.engine.state,frame:this.runtime?.status().frame??0,shared:this.shared?.diagnostics(),scheduledCallbacks:this.host?.renderingSnapshot().scheduledCallbacks};}
     private dispose() { if (this.disposed)
         return; this.disposed = true; this.highlighter?.dispose();this.codeChrome?.dispose(); if (this.layoutTimer)
-        clearTimeout(this.layoutTimer);this.channelDrawer?.close(); this.draftTask.dispose(); if(this.session.dirty)void projects.draft(this.session.application.snapshot(), this.session.pass,this.session.application.state.session).catch(() => { });else if(this.edited)void projects.ready().then(()=>projects.archive.discardDraft(this.session.project.id,this.session.application.state.session)).catch(()=>{});
+        clearTimeout(this.layoutTimer);this.channelDrawer?.close(); this.draftTask.dispose(); if(this.session.dirty)void this.saveStudioDraft(this.session.application.snapshot(), this.session.pass,this.session.application.state.session).catch(() => { });else if(this.edited)void projects.ready().then(()=>projects.archive.discardDraft(this.session.project.id,this.session.application.state.session)).catch(()=>{});
         // Finish frame/device cleanup before PlatformView
         // removal tears down the native Canvas context.
         this.host?.dispose(); this.shared?.dispose(); this.session.application.dispose(); this.unlisten(); this.compiler.dispose(); this.audio?.dispose(); this.touch?.dispose(); this.desktop?.dispose(); }
 }
-function keyCode(key: string) { const special: Record<string, number> = { ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, ' ': 32, Space: 32 }; return special[key] ?? key.toUpperCase().charCodeAt(0); }
 function channelLabel(channel: Channel, project: ShaderProject) { switch (channel.kind) {
     case 'none': return '无纹理';
     case 'buffer': return PASS_LABELS[channel.pass];

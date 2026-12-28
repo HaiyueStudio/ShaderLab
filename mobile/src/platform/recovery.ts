@@ -1,3 +1,7 @@
+import {restorePart} from '../../../shared/dist/domain/restore.js';
+import {Image,TextField,Switch} from '@nativescript/core';
+import type {NativeShaderRuntime} from '../gpu-runtime';
+import {previewSource} from './studio-ui';
 import {LANGUAGE_LABELS} from '../project';
 import {StackLayout,GridLayout,TextView,Label,type Page,type View} from '@nativescript/core';
 import {hyShowNativeOverlay} from '@haiyue/native/ui';
@@ -27,12 +31,12 @@ function recoveryList(unreadable:string[], empty:string) {
   if (empty) content.addChild(text(t(empty)));
   return {content, error};
 }
-export async function showNativeDrafts(page:Page,projects:MobileProjects,open:(project:ShaderProject,pass:CodeId)=>void){
+export async function showNativeDrafts(page:Page,projects:MobileProjects,open:(project:ShaderProject,pass:CodeId,identity:string)=>void){
   await projects.ready();
   const {items, unreadable} = await projects.archive.listDrafts();
   const {content, error} = recoveryList(unreadable, items.length ? '' : '暂无可恢复草稿');
   const modal = overlay(page,'恢复草稿',content);
-  for(const item of items){content.addChild(text(item.name+' · '+new Date(item.modifiedAt).toLocaleString(getLocale())+' · '+PASS_LABELS[item.pass]));const button=action('恢复到编辑器',async()=>{const draft=await projects.restoreDraft(item.id);if(!draft)throw Error(t('草稿不存在。'));modal.close();await modal.closed;open(draft.project,draft.pass);},error);button.accessibilityIdentifier='restore-draft-'+item.id;content.addChild(button);}
+  for(const item of items){content.addChild(text(item.name+' · '+new Date(item.modifiedAt).toLocaleString(getLocale())+' · '+PASS_LABELS[item.pass]));const button=action('恢复到编辑器',async()=>{const draft=await projects.restoreDraft(item.id);if(!draft)throw Error(t('草稿不存在。'));modal.close();await modal.closed;open(draft.project,draft.pass,draft.identity);},error);button.accessibilityIdentifier='restore-draft-'+item.id;content.addChild(button);}
 }
 export async function showNativeTrash(page:Page,projects:MobileProjects,refresh:()=>Promise<void>){
   await projects.ready();
@@ -46,13 +50,53 @@ export async function reviewNativeConversion(page:Page,app:ShaderApplication,pla
   modal.page.accessibilityIdentifier='shader-conversion-preview';
   const apply=action('应用转换',async()=>{applied=await app.applyLanguageConversion(plan);if(applied)modal.close();else error.text=t('转换预览已失效，请重新转换。');},error);apply.id=apply.accessibilityIdentifier='conversion-apply';footer.addChild(apply);const cancel=action('取消',()=>modal.close(),error);GridLayout.setColumn(cancel,2);footer.addChild(cancel);await modal.closed;return applied;
 }
-export async function showNativeHistory(page:Page,projects:MobileProjects,app:ShaderApplication,changed:()=>void){
+export async function showNativeHistory(page:Page,projects:MobileProjects,app:ShaderApplication,changed:()=>void,runtime?:NativeShaderRuntime){
   await projects.ready();const owner={id:app.state.project.id,session:app.state.session},content=body(),error=text('');content.addChild(error);content.addChild(text(t('保留最近 30 个保存或检查点版本；恢复后需手动保存。')));const entries=await projects.archive.history(owner.id);if(!entries.length)content.addChild(text(t('保存作品或应用语言转换后，这里会出现版本。')));const modal=overlay(page,'版本历史',content);
   for(const entry of entries){const labels={saved:'手动保存','before-conversion':'转换前检查点','before-restore':'恢复前检查点','draft-checkpoint':'草稿接续检查点'};
-    const choice=action(new Date(entry.createdAt).toLocaleString(getLocale())+' · '+t(labels[entry.reason]),async()=>{
+    const choice=action((entry.pinned?'★ ':'')+(entry.label??'')+' '+(entry.tags??[]).join(' ')+' '+new Date(entry.createdAt).toLocaleString(getLocale())+' · '+t(labels[entry.reason]),async()=>{
       const project=await projects.archive.loadVersion(owner.id,entry.id);if(!modal.page.isLoaded)return;if(app.state.session!==owner.session)throw Error(t('作品已切换，请重新打开版本历史。'));
       const preview=body(),failure=text(''),footer=new StackLayout();preview.addChild(failure);preview.addChild(text(t('恢复会还原此版本的全部代码、通道与素材。')));const pass=codeTabs(project).includes(app.state.activePass)?app.state.activePass:'image',dispose=comparison(preview,sourceOf(app.state.project,pass),sourceOf(project,pass),languageOf(app.state.project,pass),languageOf(project,pass));const detail=overlay(modal.page,'预览历史版本',preview,dispose,footer);detail.page.accessibilityIdentifier='shader-history-preview';
-      const restore=action('恢复此版本',async()=>{const revision=app.state.revision;if(owner.session!==app.state.session)throw Error(t('作品已切换，请重新打开版本历史。'));await projects.checkpoint(app.snapshot(),'before-restore',app.state.activePass);if(owner.session!==app.state.session||revision!==app.state.revision)throw Error(t('作品已修改，请重新选择历史版本。'));project.updatedAt=new Date().toISOString();app.restoreSnapshot(project);if(!codeTabs(project).includes(app.state.activePass))app.dispatch({type:'pass.select',pass:'image'});await app.saveDraft();changed();detail.close();await detail.closed;modal.close();},failure);restore.id=restore.accessibilityIdentifier='history-restore';footer.addChild(restore);
+      const studio=runtime?.studio;
+      const name=new TextField(),tags=new TextField(),pin=new Switch();
+      name.hint='版本名称';name.text=entry.label??'';tags.hint='标签，用逗号分隔';tags.text=entry.tags?.join(',')??'';pin.checked=!!entry.pinned;
+      for(const v of [name,tags,text('固定版本'),pin])preview.addChild(v);
+      preview.addChild(action('更新版本信息',async()=>{
+        const meta={label:name.text??'',tags:(tags.text??'').split(/[,，]/).map(s=>s.trim()).filter(Boolean),pinned:pin.checked};
+        await projects.archive.labelVersion(owner.id,entry.id,meta);
+        Object.assign(entry,meta);choice.text=(meta.pinned?'★ ':'')+meta.label+' '+meta.tags.join(' ')+' '+new Date(entry.createdAt).toLocaleString(getLocale());
+        failure.text='已更新';
+      },failure));
+      if(runtime)preview.addChild(action('比较首帧 · 当前 / 历史',async()=>{
+        for(const item of [app.snapshot(),project]){
+          const img=new Image();img.height=160;
+          img.imageSource=await runtime.isolated(item,async r=>{r.setExportSize({width:320,height:180});r.renderStill();return previewSource(r,await r.readImage())});
+          preview.addChild(img);
+        }
+      },failure));
+      const restoreScope=async(scope:'all'|'pass'|'channels'|'parameters'|'timeline'|'scene'|'material'|'input')=>{
+        const revision=app.state.revision;
+        if(owner.session!==app.state.session)throw Error('作品已切换');
+        runtime?.syncView();
+        const before=app.snapshot(),previous=studio?.snapshot(),files=await projects.archive.versionFiles(owner.id,entry.id);
+        const partial=scope==='scene'||scope==='material'||scope==='input';
+        const next=scope==='all'?project:scope==='material'||scope==='input'?{...before}:restorePart(before,project,pass,scope);
+        await projects.checkpoint(before,'before-restore',app.state.activePass,previous);
+        if(owner.session!==app.state.session||revision!==app.state.revision||app.disposed)throw Error('作品已修改，请重新选择历史版本');
+        if(studio&&(partial||scope==='all')){
+          try{studio.restore(files,scope);runtime?.applyStudio();}
+          catch(e){studio.restore(previous!);runtime?.applyStudio();throw e}
+        }
+        next.updatedAt=new Date().toISOString();app.restoreSnapshot(next);
+        if(!codeTabs(next).includes(app.state.activePass))app.dispatch({type:'pass.select',pass:'image'});
+        if(partial)app.markModified();
+        await app.saveDraft();changed();detail.close();await detail.closed;modal.close();
+      };
+      const scopes={pass:'当前页签',channels:'通道',parameters:'参数与预设',timeline:'时间轴',scene:'场景和相机',material:'UV',input:'交互录制'};
+      for(const key of Object.keys(scopes) as (keyof typeof scopes)[]){
+        if(key==='channels'&&pass==='common'||!studio&&['scene','material','input'].includes(key))continue;
+        preview.addChild(action('仅恢复'+scopes[key],()=>restoreScope(key),failure));
+      }
+      const restore=action('恢复此版本',()=>restoreScope('all'),failure);restore.id=restore.accessibilityIdentifier='history-restore';footer.addChild(restore);
     },error);choice.id=choice.accessibilityIdentifier='history-version-'+entry.id;content.addChild(choice);
   }
   return modal;
