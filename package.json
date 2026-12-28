@@ -34,7 +34,8 @@
     "test:shared-ui:performance": "node test/shared-ui/performance.mjs",
     "test:shared-ui:fresh": "node test/shared-ui/fresh-build.mjs",
     "typecheck:web": "npm run build:types -w ./web && npm run typecheck -w ./web",
-    "test:web": "npm run test:shared && npm run test:shared-ui && npm test -w ./web"
+    "test:web": "npm run test:shared && npm run test:shared-ui && npm test -w ./web",
+    "preview:lan": "npm run build && node scripts/lan-preview.mjs"
   },
   "devDependencies": {
     "@haiyue/animation-spec": "file:vendor/haiyue-animation-spec-0.3.0.tgz",

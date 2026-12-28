@@ -1,3 +1,4 @@
+import { clip as makeClip, presets as builtins } from './keyOperations.js';
 import { dock } from './controlWidgets.js';
 import { curveBoard } from './curveBoard.js';
 import { trackEditor } from './tracks.js';
@@ -199,6 +200,15 @@ export function timeline(p: ProductPorts) {
   );
   view.body.append(
     controls,
+    action('上一帧', () => jump(Math.max(0, (Math.round(r.status().time * rate()) - 1) / rate()))),
+    action('下一帧', () => jump((Math.round(r.status().time * rate()) + 1) / rate())),
+    action('冻结 / 释放输入', () => {
+      const s = r.input;
+      if (!s.last) throw Error('请先运行');
+      s.frozen = s.frozen ? undefined : structuredClone(s.last);
+      r.invalidateInput();
+      view.error.textContent = s.frozen ? '输入已冻结' : '输入已释放';
+    }),
     slider.row,
     time.row,
     frame.row,
@@ -214,6 +224,9 @@ export function timeline(p: ProductPorts) {
       'muted',
     ),
   );
+  const locked = new Set<number>(),
+    hidden = new Set<number>();
+  const visible = (v: ShaderParameter) => !hidden.has(v.slot) && (r.soloSlot === undefined || v.slot === r.soloSlot);
   const board = curveBoard(
     view.body,
     () => p.app.state.project.parameters ?? [],
@@ -232,6 +245,17 @@ export function timeline(p: ProductPorts) {
     },
     rate,
     storage + ':markers',
+    p.app.state.project.markers,
+    (markers) => {
+      if (valid()) {
+        p.app.change((doc) => {
+          doc.markers = markers;
+        });
+        p.changed();
+      }
+    },
+    (v) => !locked.has(v.slot),
+    visible,
   );
   const addTrack = trackEditor(rate);
   const clip = input('动画片段名', 'Motion'),
@@ -255,6 +279,7 @@ export function timeline(p: ProductPorts) {
       if (!Array.isArray(saved)) return;
       p.app.change((project) => {
         for (const param of project.parameters ?? []) {
+          if (locked.has(param.slot)) continue;
           const src = saved.find((s) => s.kind === param.kind && s.slot === param.slot);
           if (src?.keys?.length) {
             param.keys = src.keys;
@@ -274,7 +299,28 @@ export function timeline(p: ProductPorts) {
     keys.replaceChildren(el('h3', L('参数关键帧', 'Parameter keys')));
     const params = p.app.state.project.parameters ?? [];
     if (!params.length) keys.append(el('p', L('先在参数面板添加参数。', 'Add a parameter first.')));
-    for (const param of params) {
+    for (const param of [...params].sort((a, b) => (a.group ?? '').localeCompare(b.group ?? ''))) {
+      const header = el('div', '', 'product-row');
+      const slot = param.slot;
+      const toggle = (set: Set<number>) => {
+        if (!set.delete(slot)) set.add(slot);
+        board.clear();
+        draw();
+      };
+      header.append(
+        el('strong', (param.group ? param.group + ' / ' : '') + param.name),
+        action(locked.has(slot) ? '解锁' : '锁定', () => toggle(locked)),
+        action(hidden.has(slot) ? '显示' : '隐藏', () => toggle(hidden)),
+        action(r.soloSlot === slot ? '取消独奏' : '独奏', async () => {
+          r.soloSlot = r.soloSlot === slot ? undefined : slot;
+          hidden.delete(slot);
+          board.clear();
+          draw();
+          await p.compile();
+        }),
+      );
+      keys.append(header);
+      if (!visible(param) || locked.has(slot)) continue;
       const card = el('section', '', 'parameter-card'),
         field = input(
           param.name,
@@ -361,6 +407,22 @@ export function timeline(p: ProductPorts) {
           );
         }),
       );
+      const clipChoice = select('内置片段', builtins, '呼吸');
+      more.append(
+        clipChoice.row,
+        action('按起止区间替换本轨', () =>
+          write(
+            makeClip(param, clipChoice.field.value as (typeof builtins)[number], +start.field.value, +end.field.value),
+          ),
+        ),
+      );
+      const points = param.keys;
+      if (points && points.length > 1 && points[0]!.value !== points.at(-1)!.value) {
+        card.append(
+          el('small', '首尾值不同，循环可能跳变。可使用 mirror 或对齐尾键。'),
+          action('尾键对齐首键', () => write([...points.slice(0, -1), { ...points.at(-1)!, value: points[0]!.value }])),
+        );
+      }
       card.append(more);
       for (const k of param.keys ?? []) {
         const row = el('div', '', 'product-row');
@@ -379,6 +441,10 @@ export function timeline(p: ProductPorts) {
   view.root.addEventListener(
     'close',
     () => {
+      if (r.soloSlot !== undefined) {
+        r.soloSlot = undefined;
+        if (owner === p.app.state.session) void p.compile().catch(() => {});
+      }
       clearInterval(timer);
       clearTimeout(scrub);
     },

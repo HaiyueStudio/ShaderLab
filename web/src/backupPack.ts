@@ -9,10 +9,11 @@ export function backupPack(active = () => true) {
   let zip = new FrameArchive(),
     count = 0,
     bytes = 0;
+  let partIndex = 0;
   const batch = crypto.randomUUID();
   const finish = (last = false) => {
     if (!count) return;
-    zip.add('shaderlab-part.json', encoder.encode(JSON.stringify({ batch, index: parts.length, last })));
+    zip.add('shaderlab-part.json', encoder.encode(JSON.stringify({ batch, index: partIndex++, last })));
     parts.push(new Blob([zip.finish()], { type: 'application/zip' }));
     zip = new FrameArchive();
     count = bytes = 0;

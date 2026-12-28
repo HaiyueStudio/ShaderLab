@@ -85,7 +85,12 @@ export async function pixelLab(
   line.field.oninput = () => (selectedOffset = undefined);
   pass.addEventListener('change', () => (selectedOffset = undefined));
   const style = select('表达式显示', ['原始分量', '灰度 · 长度', '方向 · XY', '法线 · XYZ'], '原始分量');
-  const run = async (watch?: string) => {
+  const live=input('固定变量并连续监视 · 2 Hz','','checkbox'),chart=el('canvas');
+  chart.width=400;chart.height=120;chart.className='studio-chart';chart.hidden=true;
+  let sequence=0;
+  const run = async (watch?: string,names?:string[]) => {
+    const ticket=sequence,rev=p.app.state.revision;
+    const current=()=>host.isConnected&&ticket===sequence&&rev===p.app.state.revision&&live.field.checked;
     p.flush();
     const project = p.app.renderingSnapshot().snapshot,
       id = pass.value as PassId,
@@ -119,8 +124,8 @@ export async function pixelLab(
             : style.field.selectedIndex === 3
               ? 'vec4f(0.5 + 0.5 * ' + base + '.rgb/max(length(' + base + '.rgb),1e-8),1.)'
               : base;
-      const value = watch ? 'unpack4x8unorm(bitcast<u32>(f32(' + watch + ')))' : raw;
-      const injection = ' {let ' + base + '=' + value + '; ' + name + '=' + (watch ? base : color) + ';} ';
+      const value = names?'vec4f('+[0,1,2,3].map(i=>names[i]?'f32('+names[i]+')':'0.0').join(',')+')':watch ? 'unpack4x8unorm(bitcast<u32>(f32(' + watch + ')))' : raw;
+      const injection = ' {let ' + base + '=' + value + '; ' + name + '=' + (watch||names ? base : color) + ';} ';
       const injected = original.slice(0, offset) + injection + original.slice(offset);
       // Capture a helper's last invocation without changing its return type.
       const main = /\bfn\s+(mainImage)\s*\(/.exec(mask(injected));
@@ -150,6 +155,34 @@ export async function pixelLab(
       temp.setVisible(false);
       temp.input.frozen = structuredClone(r.input.last);
       temp.setExportSize({ width: r.status().width, height: r.status().height });
+      if(names){
+        temp.inspectFloat=true;
+        if(source.id!=='image')source.target={...source.target,format:'rgba16float'};
+        source.code=inspect(0);
+        temp.commit(await temp.prepare(project));
+        const rows=names.map(()=>[] as number[]);
+        const g=chart.getContext('2d')!;
+        while(current()){
+          const t=Math.min(3600,r.status().time);
+          temp.input.frozen=structuredClone(r.input.last);
+          if(!await temp.seek(t,60,()=>!current()))break;
+          const out=await temp.readImage(id,true);
+          if(!out.raw||!current())break;
+          const at=4*(Math.floor(pickY*out.height)*out.width+Math.floor(pickX*out.width));
+          g.clearRect(0,0,400,120);
+          label.textContent=rows.map((values,i)=>{
+            const v=out.raw![at+i]!;
+            values.push(Number.isFinite(v)?v:0);
+            if(values.length>100)values.shift();
+            const lo=Math.min(...values),range=Math.max(...values)-lo||1;
+            g.strokeStyle=['#5cf1de','#ffbc62','#ff76ae','#8e95ff'][i]!;
+            g.beginPath();values.forEach((value,j)=>g.lineTo(j*4,115-110*(value-lo)/range));g.stroke();
+            return names[i]+' = '+v.toPrecision(5)
+          }).join(' · ');
+          await new Promise(ok=>setTimeout(ok,500));
+        }
+        return;
+      }
       const initial = type.field.selectedIndex;
       const options = infer && !watch ? [initial, ...[0, 1, 2, 3].filter((i) => i !== initial)] : [initial];
       for (const kind of options) {
@@ -218,6 +251,18 @@ export async function pixelLab(
     label.textContent = 'L' + (line.field.value || 'return') + ' · ' + result.join(' · ');
   });
   const label = el('output');
+  live.field.onchange=async()=>{
+    const ticket=++sequence;
+    chart.hidden=!live.field.checked;
+    if(chart.hidden)return;
+    try{
+      const names=watch.field.value.split(';').map(x=>x.trim()).filter(Boolean);
+      if(!names.length||names.length>4)throw Error('1–4 个标量');
+      await run(undefined,names);
+    }catch(e){label.textContent=String(e)}
+    finally{if(ticket===sequence)live.field.checked=false}
+  }
+  for(const field of [pass,watch.field,line.field])field.addEventListener('change',()=>{sequence++;live.field.checked=false;chart.hidden=true});
   const selected = p.selectedCode?.();
   if (selected?.text.trim() && selected.text.length < 500) {
     expr.field.value = selected.text.trim();
@@ -258,7 +303,7 @@ export async function pixelLab(
     line.row,
     debug,
     el('small', '按像素读取该变量最后一次执行时的值。分支未执行时为零。'),
-    watch.row,
+    watch.row,live.row,chart,
     evaluate,
     label,
   );

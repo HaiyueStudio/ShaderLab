@@ -27,7 +27,7 @@ export interface ShaderServices extends ShaderEnvironment {
     save(snapshot: Readonly<ShaderProject>, context: ShaderRequest): Promise<'saved' | 'cancelled'>;
     saveDraft(snapshot: Readonly<ShaderProject>, context: ShaderRequest): Promise<void>;
     onDraftError?(error: unknown): void;
-    checkpoint?(snapshot:Readonly<ShaderProject>,context:ShaderRequest):Promise<void>;
+    checkpoint?(snapshot:Readonly<ShaderProject>,context:ShaderRequest & {reason?:'edit'}):Promise<void>;
   };
   readonly preview: {
     prepare(snapshot: Readonly<ShaderProject>, context: ShaderRequest): Promise<{

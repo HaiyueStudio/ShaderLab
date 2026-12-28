@@ -8,7 +8,7 @@ import {hyaExportOptions, hyaFilename, type HyaExportOptions} from '../../shared
 import {utf8Bytes, type EffectManifest} from '../../shared/dist/domain/engineExport.js';
 
 /** Encode the already validated/linked GPU modules. Static media uses HYA's byte pools. */
-export function createHyaAsset(project: ShaderProject, manifest: EffectManifest, input: Partial<HyaExportOptions> = {}, includeProject = true) {
+export function createHyaAsset(project: ShaderProject, manifest: EffectManifest, input: Partial<HyaExportOptions> = {}, includeProject = true,metadata?:Record<string,string>) {
   const original = validateProject(project), options = hyaExportOptions(input);
   const resources: AnimationImageResource[] = [];
   const textureIds = new Map(manifest.assets.map((asset,index) => [asset.id,'texture-'+index]));
@@ -34,6 +34,10 @@ export function createHyaAsset(project: ShaderProject, manifest: EffectManifest,
   const controls=manifest.parameters.filter(p=>p.control||p.group).map(({slot,name,group,control,min,max})=>({slot,name,group,control,min,max}));
   const mime='application/vnd.haiyue.shader-controls+json';
   const data:NonNullable<AnimationDocument['resources']>[number][]=[...resources];
+  if(metadata){
+    const type='application/vnd.haiyue.shader-metadata+json';
+    data.push({id:'shaderlab-metadata',type:'binary',mimeType:type,uri:encodeHyaDataUri(utf8Bytes(JSON.stringify(metadata)),type)});
+  }
   if(controls.length)data.push({id:'shaderlab-controls',type:'binary',mimeType:mime,uri:encodeHyaDataUri(utf8Bytes(JSON.stringify({version:1,controls})),mime)});
   const document: AnimationDocument = {
     format: 'haiyue-animation', version: '1.0', name: original.name,

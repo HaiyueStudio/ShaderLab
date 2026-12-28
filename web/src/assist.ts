@@ -30,6 +30,7 @@ export const signatures: Record<string, string> = {
   audioFFT: 'audioFFT(x) · spectrum amplitude · x = 0…1',
   audioWave: 'audioWave(x) · waveform [-1,1] · x = 0…1',
   iAccelerometer: 'iAccelerometer.xyz · linear acceleration (m/s²)',
+  iGesture: 'iGesture.xyz · pinch scale, angle (rad), pressure',
   iOrientation: 'iOrientation.xyz · beta, gamma, alpha (rad)',
   iGyro: 'iGyro.xyz · angular velocity (rad/s) · zero if unavailable',
   iMouse: 'iMouse.xy · cursor | zw · press origin',

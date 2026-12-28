@@ -1,3 +1,4 @@
+import { transformKeys } from './keyOperations.js';
 import type { ShaderParameter } from '../../shared/dist/domain/parameters.js';
 import { productElement as el, action, input } from './toolDialog.js';
 
@@ -56,6 +57,10 @@ export function curveBoard(
   write: (next: ShaderParameter[]) => Promise<void>,
   fps: () => number,
   storage: string,
+  markersIn: import('./model.js').ShaderProject['markers'],
+  saveMarkers: (m: NonNullable<typeof markersIn>) => void,
+  editable: (p: ShaderParameter) => boolean,
+  visible: (p: ShaderParameter) => boolean,
 ) {
   const canvas = el('canvas'),
     auto = input('更改下方数值时自动写键', '', 'checkbox'),
@@ -74,7 +79,16 @@ export function curveBoard(
     for (const [n, v] of JSON.parse(localStorage.getItem(storage) ?? '[]'))
       if (Number.isFinite(n) && typeof v?.name === 'string') flags.set(n, v);
   } catch {}
-  const persist = () => localStorage.setItem(storage, JSON.stringify([...flags]));
+  if (markersIn) {
+    flags.clear();
+    for (const m of markersIn) flags.set(m.time, { name: m.name, color: m.color ?? '#66e9da' });
+  }
+  const persist = () => {
+    saveMarkers([...flags].map(([time, v]) => ({ time, ...v })));
+    try {
+      localStorage.setItem(storage, JSON.stringify([...flags]));
+    } catch {}
+  };
   const zoom = input('时间轴缩放', '1', 'range'),
     pan = el('div');
   zoom.field.min = '1';
@@ -103,7 +117,7 @@ export function curveBoard(
   const key = (slot: number, t: number) => slot + '/' + t;
   const paint = (t: number) => {
     time = t;
-    const params = get(),
+    const params = get().filter(visible),
       g = canvas.getContext('2d')!,
       limit = max(),
       x = (t: number) => 160 + (t / limit) * 505;
@@ -114,13 +128,14 @@ export function curveBoard(
     params.forEach((p, i) => {
       const y = 42 + i * 38,
         src = params.find((v) => v.slot === p.driver?.slot),
-        at = (time:number) => src && p.driver ? Number(animatedValue(src,time))*p.driver.gain+p.driver.bias : animatedValue(p,time),
+        at = (time: number) =>
+          src && p.driver ? Number(animatedValue(src, time)) * p.driver.gain + p.driver.bias : animatedValue(p, time),
         v = at(t);
       g.fillStyle = '#cee5ef';
       g.fillText(p.name + '  ' + (typeof v === 'number' ? +v.toFixed(3) : String(v)), 5, y + 4, 149);
       g.fillStyle = '#203848';
       g.fillRect(160, y, 505, 1);
-      if (p.kind === 'float' && (src?.keys?.length||p.keys?.length)) {
+      if (p.kind === 'float' && (src?.keys?.length || p.keys?.length)) {
         g.beginPath();
         g.strokeStyle = '#359b99';
         for (let j = 0; j <= 150; j++)
@@ -149,16 +164,20 @@ export function curveBoard(
   canvas.onpointerdown = (e) => {
     first = pos(e);
     dragging = false;
-    get().forEach((p, i) =>
-      p.keys?.forEach((k) => {
-        if (Math.abs(first![0]! - 160 - (505 * k.time) / max()) < 7 && Math.abs(first![1]! - 42 - i * 38) < 7) {
-          const id = key(p.slot, k.time);
-          if (!selected.has(id) && !e.shiftKey) selected.clear();
-          selected.add(id);
-          dragging = true;
-        }
-      }),
-    );
+    get()
+      .filter(visible)
+      .forEach(
+        (p, i) =>
+          editable(p) &&
+          p.keys?.forEach((k) => {
+            if (Math.abs(first![0]! - 160 - (505 * k.time) / max()) < 7 && Math.abs(first![1]! - 42 - i * 38) < 7) {
+              const id = key(p.slot, k.time);
+              if (!selected.has(id) && !e.shiftKey) selected.clear();
+              selected.add(id);
+              dragging = true;
+            }
+          }),
+      );
     canvas.setPointerCapture(e.pointerId);
   };
   canvas.onpointermove = (e) => {
@@ -191,14 +210,23 @@ export function curveBoard(
       return;
     }
     if (!e.shiftKey) selected.clear();
-    get().forEach((p, i) =>
-      p.keys?.forEach((k) => {
-        const x = 160 + (k.time / max()) * 505,
-          y = 42 + i * 38;
-        if (x >= Math.min(a, c) - 6 && x <= Math.max(a, c) + 6 && y >= Math.min(b, d) - 7 && y <= Math.max(b, d) + 7)
-          selected.add(key(p.slot, k.time));
-      }),
-    );
+    get()
+      .filter(visible)
+      .forEach(
+        (p, i) =>
+          editable(p) &&
+          p.keys?.forEach((k) => {
+            const x = 160 + (k.time / max()) * 505,
+              y = 42 + i * 38;
+            if (
+              x >= Math.min(a, c) - 6 &&
+              x <= Math.max(a, c) + 6 &&
+              y >= Math.min(b, d) - 7 &&
+              y <= Math.max(b, d) + 7
+            )
+              selected.add(key(p.slot, k.time));
+          }),
+      );
     if (!selected.size && Math.abs(a - c) < 4 && c >= 160)
       void jump(stamp(((c - 160) / 505) * max())).catch((e) => (summary.textContent = String(e)));
     paint(time);
@@ -208,7 +236,7 @@ export function curveBoard(
     if (!selected.size || +scale.field.value <= 0) throw Error('请框选关键帧并设置正缩放值');
     const next = structuredClone([...get()]);
     for (const p of next)
-      if (p.keys) {
+      if (editable(p) && visible(p) && p.keys) {
         for (const k of p.keys)
           if (selected.has(key(p.slot, k.time)))
             k.time = stamp(anchor + (k.time - anchor) * +scale.field.value + +offset.field.value);
@@ -256,6 +284,29 @@ export function curveBoard(
     offset.row,
     scale.row,
     transform,
+    ...(['复制', '镜像', '循环', '等间距'] as const).map((mode) =>
+      action(mode + '选中键', async () => {
+        const next = structuredClone([...get()]);
+        const active = next.filter((p) => editable(p) && visible(p));
+        const times = active.flatMap((p) =>
+          (p.keys ?? []).filter((k) => selected.has(key(p.slot, k.time))).map((k) => k.time),
+        );
+        if (!times.length) throw Error('请先框选未锁定的键');
+        for (const p of active)
+          if (p.keys)
+            p.keys = transformKeys(
+              p.keys,
+              new Set(p.keys.filter((k) => selected.has(key(p.slot, k.time))).map((k) => k.time)),
+              mode,
+              +offset.field.value,
+              fps(),
+              [Math.min(...times), Math.max(...times)],
+            );
+        await write(next);
+        selected.clear();
+        paint(time);
+      }),
+    ),
     name.row,
     color.row,
     marker,
@@ -266,5 +317,5 @@ export function curveBoard(
     }),
     markers,
   );
-  return { paint, auto: auto.field };
+  return { paint, auto: auto.field, clear: () => selected.clear() };
 }

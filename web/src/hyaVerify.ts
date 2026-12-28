@@ -1,3 +1,4 @@
+import { controlSource, type CheckOptions } from './deliveryOptions.js';
 import type { ShaderProject } from './model.js';
 import { ShaderRuntime } from './runtime.js';
 import { previewHya } from './hyaPreview.js';
@@ -7,7 +8,7 @@ import { FrameArchive } from '../../shared/dist/domain/sharing.js';
 import { metric } from './diagnosticTools.js';
 import type { HyaExportOptions } from '../../shared/dist/domain/hyaExport.js';
 
-export function difference(a: Uint8Array, b: Uint8ClampedArray) {
+export function difference(a: Uint8Array, b: Uint8ClampedArray, threshold = 3) {
   let sum = 0,
     max = 0,
     changed = 0;
@@ -19,7 +20,7 @@ export function difference(a: Uint8Array, b: Uint8ClampedArray) {
       sum += d;
       peak = Math.max(peak, d);
     }
-    if (peak > 3) changed++;
+    if (peak > threshold) changed++;
     max = Math.max(peak, max);
   }
   return { mae: +(sum / a.length).toFixed(4), max: +max.toFixed(2), changed };
@@ -35,6 +36,7 @@ export async function verify(
   controller: AbortController,
   host: HTMLElement,
   current: () => boolean,
+  policy: CheckOptions,
 ) {
   const signal = controller.signal,
     main = p.runtime();
@@ -50,8 +52,10 @@ export async function verify(
   frame.width = Math.max(2, Math.round((width * scale) / 2) * 2);
   frame.height = Math.max(2, Math.round((height * scale) / 2) * 2);
   const fps = 30,
-    count = Math.max(3, Math.round(Math.min(3, options.unlimited ? 3 : options.duration) * fps));
-  const points = new Set([0, 0.25, 0.5, 0.75, 1].map((f) => Math.round(f * (count - 1))));
+    count = Math.max(1, Math.ceil(policy.duration * fps));
+  const points = new Set(
+    Array.from({ length: policy.samples }, (_, i) => Math.round((i * (count - 1)) / (policy.samples - 1))),
+  );
   const ctx = cover.getContext('2d', { willReadFrequently: true })!,
     g = frame.getContext('2d')!;
   const runner = new ShaderRuntime(el('canvas'), 'manual');
@@ -115,7 +119,7 @@ export async function verify(
       runner.renderComparison(time, offset);
       if (points.has(i)) {
         const data = await runner.readImage();
-        const diff = difference(data.pixels, ctx.getImageData(0, 0, width, height).data);
+        const diff = difference(data.pixels, ctx.getImageData(0, 0, width, height).data, policy.threshold);
         results.push({ time, ...diff });
         if (i === 0 && pack) poster = await png();
       }
@@ -127,7 +131,25 @@ export async function verify(
       info.textContent = '检测 ' + (i + 1) + ' / ' + count;
       if (i % 5 === 0) await new Promise((ok) => setTimeout(ok, 0));
     }
+    const status = results.some((d) => d.mae > policy.threshold || d.changed > width * height * 0.05)
+      ? 'fail'
+      : results.some((d) => d.changed)
+        ? 'warning'
+        : 'pass';
+    const mean = times.reduce((a, b) => a + b, 0) / times.length;
+    const scaleHint = Math.min(1, Math.sqrt(1000 / 30 / Math.max(1, mean)));
+    const recommendation =
+      scaleHint < 1
+        ? '建议 30 FPS 试用 ' +
+          Math.max(1, Math.floor(width * scaleHint)) +
+          '×' +
+          Math.max(1, Math.floor(height * scaleHint)) +
+          '，降低反馈分辨率或采样数'
+        : '本机平均提交等待在 30 FPS 预算内';
     const stats = {
+      status,
+      threshold: policy.threshold,
+      recommendation,
       width,
       height,
       offset,
@@ -135,7 +157,7 @@ export async function verify(
       count,
       replay,
       results,
-      metric: 'premultiplied RGBA / 255, affected pixels above 3',
+      metric: 'premultiplied RGBA / 255, affected pixels above ' + policy.threshold,
       hyaSubmissionAndWaitMs: {
         mean: times.reduce((x, y) => x + y, 0) / times.length,
         p95: times.sort((x, y) => x - y)[Math.ceil(times.length * 0.95) - 1],
@@ -145,13 +167,35 @@ export async function verify(
     const json = new TextEncoder().encode(JSON.stringify(stats, null, 2));
     check();
     info.textContent =
-      '时间 · RGBA MAE / 255 · 最大差异 · 偏差 > 3 像素数\n' +
+      { pass: '通过', warning: '警告', fail: '失败' }[status] +
+      ' · ' +
+      recommendation +
+      '\n时间 · RGBA MAE / 255 · 最大差异 · 偏差 > ' +
+      policy.threshold +
+      ' 像素数\n' +
       results.map((x) => x.time.toFixed(3) + ' s · ' + x.mae + ' · ' + x.max + ' · ' + x.changed).join('\n');
     if (pack && encoder && poster) {
       const archive = new FrameArchive(),
         video = await encoder.finish(count);
       archive.add(asset.filename, asset.bytes);
-      archive.add('cover.png', new Uint8Array(await poster.arrayBuffer()));
+      const { cover, ...metadata } = policy.metadata;
+      archive.add(
+        'cover.png',
+        cover
+          ? Uint8Array.from(atob(cover.split(',')[1]!), (c) => c.charCodeAt(0))
+          : new Uint8Array(await poster.arrayBuffer()),
+      );
+      archive.add(
+        'metadata.json',
+        new TextEncoder().encode(JSON.stringify({ ...metadata, cover: 'cover.png' }, null, 2)),
+      );
+      archive.add('controls.mjs', new TextEncoder().encode(controlSource(project)));
+      archive.add(
+        'example.html',
+        new TextEncoder().encode(
+          '<!doctype html><meta charset="UTF-8"><title>ShaderLab</title><img src="cover.png" width="320"><section id="controls"></section><output></output><script type="module">import {mount} from "./controls.mjs";mount(document.querySelector("section"),{setParameter(slot,value){document.querySelector("output").textContent=JSON.stringify({slot,value})}})</script>',
+        ),
+      );
       archive.add('preview.webm', new Uint8Array(await video.arrayBuffer()));
       archive.add('performance.json', json);
       archive.add(
@@ -182,7 +226,7 @@ export async function verify(
                   (q.kind === 'float' ? ' · ' + q.min + '…' + q.max : ''),
               )
               .join('\n') +
-            '\n\nperformance.json 中时间单位为毫秒，workbench.bytes 为纹理估算字节，GPU 不可用时为 null。',
+            '\n\n通过 HTTP 打开 example.html 查看面板事件。接入时将示例中的事件记录对象替换为已初始化的 AnimationShaderEffect 实例。\n\nperformance.json 中时间单位为毫秒，workbench.bytes 为纹理估算字节，GPU 不可用时为 null。',
         ),
       );
       check();

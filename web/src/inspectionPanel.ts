@@ -1,3 +1,4 @@
+import {grading} from './colorPreview.js'
 import { dock } from './controlWidgets.js';
 import { ShaderRuntime } from './runtime.js';
 import { action, input, select, productDialog, productElement, type ProductPorts } from './toolDialog.js';
@@ -192,6 +193,7 @@ export async function inspection(p: ProductPorts) {
         (id === 'image' || p.app.state.project.passes.find((v) => v.id === id)?.target?.format === 'rgba8unorm'))
     );
   };
+  const colors=grading(()=>void update().catch(e=>view.error.textContent=String(e)));
   const update = async () => {
     if (owner !== session()) return;
     const token = ++serial,
@@ -258,6 +260,7 @@ export async function inspection(p: ProductPorts) {
     image.height = pixels.height;
     delete image.dataset.expression;
     image.dataset.ready = 'true';
+    if(!channel)colors.apply(display,pixels.raw);
     image.getContext('2d')!.putImageData(new ImageData(display, pixels.width, pixels.height), 0, 0);
     image.dispatchEvent(new Event('pixels-updated'));
     const refresh = () => {
@@ -363,7 +366,7 @@ export async function inspection(p: ProductPorts) {
   );
   view.body.append(
     pass.row,
-    channels.row,
+    channels.row,colors.panel,
     device.row,
     legend,
     action(L('刷新画面', 'Refresh pixels'), update),
@@ -398,7 +401,15 @@ export async function inspection(p: ProductPorts) {
     graph,
   );
   const debug = await pixelLab(p, r, pass.field, image, view.body);
-  graphPanel(p, r, view, pass.field);
+  graphPanel(p, r, view, pass.field,async(id,step)=>{
+    if(owner!==session())return;
+    p.app.dispatch({type:'preview.play',value:false});
+    pass.field.value=id;r.viewed=id;frames.length=0;history.field.value=history.field.max='0';
+    const fps=r.timelineFps;
+    const frame=Math.max(0,Math.round(r.status().time*fps)+step);
+    if(!await r.seek(frame/fps,fps,()=>owner!==session()||!view.root.open))return;
+    await update();image.scrollIntoView({block:'nearest'});
+  });
   tick();
   await update();
   if (view.root.open) debug?.click();

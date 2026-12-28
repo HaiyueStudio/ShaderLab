@@ -146,9 +146,13 @@ export class AnimationShaderEffect {
     this.renderCurrent();
   }
   setMouse(x: number, y: number, clickX = 0, clickY = 0): void {
+    this.stageMouse(x,y,clickX,clickY); this.renderCurrent();
+  }
+  /** Stage the input for the next clock update without advancing feedback. */
+  stageMouse(x:number,y:number,clickX=0,clickY=0){
     this.live();
     if (![x, y, clickX, clickY].every(Number.isFinite)) throw new RangeError('Invalid shader mouse coordinates.');
-    this.mouse = [x, y, clickX, clickY]; this.renderCurrent();
+    this.mouse = [x, y, clickX, clickY];
   }
   reset(): void {
     this.live(); this.frame = 0; this.current = 0; this.lastTime = -1;

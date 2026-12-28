@@ -214,6 +214,13 @@ export class ShaderApplication {
     if (revision !== this.current.revision) throw new Error('转换期间代码或工程已更改，请重新选择语言。');
     return this.pendingConversion={session,revision,pass,from:languageOf(this.current.project,pass),to:language,before:sourceOf(this.current.project,pass),after:code};
   }
+  async checkpoint(){
+    if(!this.services.projects?.checkpoint)return;
+    const {context,signal}=this.request(),snapshot=this.snapshot();
+    try{await this.enqueue(()=>this.owns(context,true)?this.services.projects!.checkpoint!(snapshot,{...context,activePass:this.current.activePass,reason:'edit'}):Promise.resolve());}
+    finally{this.requests.delete(signal);}
+    if(!this.owns(context,true))throw Error('创建检查点时作品已修改');
+  }
   async applyLanguageConversion(plan:LanguageConversion):Promise<boolean>{
     this.assertLive();if(this.pendingConversion!==plan||plan.session!==this.current.session)return false;
     if(plan.revision!==this.current.revision)throw Error('预览后代码或工程已修改，请重新转换。');

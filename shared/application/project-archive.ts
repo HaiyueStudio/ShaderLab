@@ -6,7 +6,8 @@ import type {ShaderEnvironment} from '../ports/services.js';
 import type {ArchiveBackend,ArchiveTransaction} from '../ports/archive.js';
 
 export type VersionReason='saved'|'before-conversion'|'before-restore'|'draft-checkpoint';
-interface Snapshot {project:Omit<ShaderProject,'assets'>;assets:string[]}
+export type VersionFiles = Partial<Record<'saved'|'sky'|'model'|'track',unknown>>;
+interface Snapshot {files?:Record<string,string>;project:Omit<ShaderProject,'assets'>;assets:string[]}
 export interface VersionEntry {label?:string;tags?:string[];pinned?:boolean;id:string;createdAt:string;reason:VersionReason;pass:CodeId;name:string}
 interface Version extends VersionEntry {snapshot:Snapshot}
 interface RecordEntry {format:1;id:string;name:string;modifiedAt:string;thumbnail:string;saved?:Snapshot;saveToken?:string;draft?:{base?:string|null;snapshot:Snapshot;pass:CodeId;at:string;owner?:string};versions:Version[];deletedAt?:string;assetRefs:Record<string,string>;blobs:string[]}
@@ -38,7 +39,23 @@ export function summarizeWork(project: Snapshot['project'], thumbnail: string): 
   };
 }
 const key=(id:string)=>'record:'+id;
-const same=(a:Snapshot,b:Snapshot)=>JSON.stringify({...a.project,updatedAt:''})===JSON.stringify({...b.project,updatedAt:''})&&JSON.stringify(a.assets)===JSON.stringify(b.assets);
+function sameFile(a:unknown,b:unknown):boolean{
+  if(a===b)return true;
+  if(a instanceof ArrayBuffer&&b instanceof ArrayBuffer){
+    if(a.byteLength!==b.byteLength)return false;
+    const x=new Uint8Array(a),y=new Uint8Array(b);
+    for(let i=0;i<x.length;i++)if(x[i]!==y[i])return false;
+    return true;
+  }
+  if(ArrayBuffer.isView(a)&&ArrayBuffer.isView(b)){
+    if(a.byteLength!==b.byteLength)return false;
+    const x=new Uint8Array(a.buffer,a.byteOffset,a.byteLength),y=new Uint8Array(b.buffer,b.byteOffset,b.byteLength);
+    return x.every((v,i)=>v===y[i]);
+  }
+  if(!a||!b||typeof a!=='object'||typeof b!=='object'||Array.isArray(a)!==Array.isArray(b))return false;
+  return Object.keys(a).length===Object.keys(b).length&&Object.entries(a).every(([k,v])=>Object.prototype.hasOwnProperty.call(b,k)&&sameFile(v,(b as Record<string,unknown>)[k]));
+}
+const same=(a:Snapshot,b:Snapshot)=>JSON.stringify(a.files)===JSON.stringify(b.files)&&JSON.stringify({...a.project,updatedAt:''})===JSON.stringify({...b.project,updatedAt:''})&&JSON.stringify(a.assets)===JSON.stringify(b.assets);
 const equalAsset=(a:TextureAsset,b:TextureAsset)=>a.id===b.id&&a.name===b.name&&a.kind===b.kind&&(a.kind==='cubemap'&&b.kind==='cubemap'?Object.keys(a.faces).every(k=>a.faces[k as keyof typeof a.faces]===b.faces[k as keyof typeof b.faces]):a.kind!=='cubemap'&&b.kind!=='cubemap'&&a.dataUrl===b.dataUrl);
 
 /** Shared local recovery/history semantics; assets are immutable, deduplicated
@@ -76,14 +93,14 @@ export class ProjectArchive {
       // Deleting a work wins over a late autosave/checkpoint from its old editor.
       if(r.deletedAt)throw Error('作品已移到回收站，请先恢复后再编辑。');
       if(expected!==undefined && token(r)!==expected) throw new SaveConflict();
-      const s=await this.snapshot(tx,r,value);await change(tx,r,s);r.name=value.name;r.modifiedAt=this.environment.clock.nowISO();
+      const s=await this.snapshot(tx,r,value);if(r.saved?.files)s.files={...r.saved.files};await change(tx,r,s);r.name=value.name;r.modifiedAt=this.environment.clock.nowISO();
       let discard=r.versions.filter(v=>!v.pinned).length-this.versionLimit
       r.versions=r.versions.filter(v=>v.pinned||discard--<=0);
       await this.writeAndPrune(tx,r);
     });
   }
   private async writeAndPrune(tx:ArchiveTransaction,r:RecordEntry) {
-    const used=new Set([r.saved,r.draft?.snapshot,...r.versions.map(v=>v.snapshot)].flatMap(s=>s?.assets??[]));
+    const used=new Set([r.saved,r.draft?.snapshot,...r.versions.map(v=>v.snapshot)].flatMap(s=>[...s?.assets??[],...Object.values(s?.files??{})]));
     const unused=r.blobs.filter(blob=>!used.has(blob));r.blobs=r.blobs.filter(blob=>used.has(blob));
     r.assetRefs=Object.fromEntries(Object.entries(r.assetRefs).filter(([,blob])=>used.has(blob)));
     await tx.set(key(r.id),r);for(const blob of unused){await tx.remove(blob);this.assets.delete(blob);}
@@ -91,10 +108,36 @@ export class ProjectArchive {
   async save(project:ShaderProject,thumbnail?:string){
     await this.saveChecked(project,undefined,thumbnail);
   }
+  // The same transaction owns the project, attachment references and pruning.
+  private async attach(tx:ArchiveTransaction,r:RecordEntry,s:Snapshot,files?:VersionFiles){
+    if(!files)return;
+    const refs=s.files??={};
+    for(const [name,data] of Object.entries(files)){
+      if(data===undefined){delete refs[name];continue;}
+      const prev=refs[name];
+      if(prev&&sameFile(await tx.get(prev),data))continue;
+      const blob='blob:'+r.id+':'+this.environment.ids.next();
+      await tx.set(blob,data);r.blobs.push(blob);refs[name]=blob;
+    }
+  }
+  async versionFiles(id:string,version?:string){
+    return this.backend.run(async tx=>{
+      const r=this.record(await tx.get(key(id)));
+      const s=version?r?.versions.find(v=>v.id===version)?.snapshot:r?.saved;
+      const files:VersionFiles={};
+      for(const [name,ref] of Object.entries(s?.files??{})){
+        const data=await tx.get(ref);
+        if(data===undefined)throw Error('历史版本附件缺失');
+        Object.assign(files,{[name]:data});
+      }
+      return files;
+    })
+  }
   /** Compare and publish in one transaction, even when timestamps coincide. */
-  async saveChecked(project:ShaderProject,expected:SaveBase|undefined,thumbnail?:string,owner?:string,scene=false){
+  async saveChecked(project:ShaderProject,expected:SaveBase|undefined,thumbnail?:string,owner?:string,scene=false,files?:VersionFiles){
     let version='';
     await this.edit(project,async(_tx,r,s)=>{
+      await this.attach(_tx,r,s,files);
       if (r.draft && (same(r.draft.snapshot,s) ||
           ((!owner || !r.draft.owner || owner===r.draft.owner) &&
            Date.parse(r.draft.snapshot.project.updatedAt)<Date.parse(s.project.updatedAt)))) {
@@ -105,6 +148,7 @@ export class ProjectArchive {
       if(changed) this.version(r,s,'saved','image');
       version=r.saveToken=changed||scene ? this.environment.ids.next() : token(r)!;
       r.saved=s;
+      if(scene&&files?.saved)await _tx.set('sync-scene:'+r.id,version);
       if(cameraFacing(project)) r.thumbnail='';
       else if(thumbnail!==undefined) r.thumbnail=thumbnail;
     },expected);
@@ -134,7 +178,8 @@ export class ProjectArchive {
       this.describe(v,meta);await this.writeAndPrune(tx,r)
     })
   }
-  async checkpoint(project:ShaderProject,reason:VersionReason,pass:CodeId='image',meta?:Partial<VersionEntry>){await this.edit(project,async(_tx,r,s)=>{
+  async checkpoint(project:ShaderProject,reason:VersionReason,pass:CodeId='image',meta?:Partial<VersionEntry>,files?:VersionFiles){await this.edit(project,async(_tx,r,s)=>{
+    await this.attach(_tx,r,s,files);
     this.version(r,s,reason,pass)
     if(meta){
       const v=r.versions.at(-1)!
@@ -291,6 +336,7 @@ export class ProjectArchive {
           if(r.blobs.some(blob=>typeof blob!=='string'||!blob.startsWith('blob:'+r.id+':')))throw Error('素材索引无效');
           for(const blob of r.blobs)await tx.remove(blob);
           await tx.remove(key(r.id));
+          await tx.remove('sync-scene:'+r.id);
           await this.backend.onPurge?.(tx,r.id);
           removed++;
         }else if(!r.deletedAt && !item.deletedAt){
@@ -305,9 +351,11 @@ export class ProjectArchive {
       return removed;
     });
   }
-  async backup(emit:(group:string,project:ShaderProject,metadata?:VersionEntry,draftPass?:CodeId)=>void,includeHistory=false) {
+  async backup(emit:(group:string,project:ShaderProject,metadata?:VersionEntry,draftPass?:CodeId)=>void,includeHistory=false,drain? :()=>Promise<void>) {
     const read=this.backend.read?.bind(this.backend)??this.backend.run.bind(this.backend);
-    return read(async tx=>{
+    // Disk writes must not suspend an IndexedDB transaction. In streaming
+    // mode, pin the immutable refs in the record and reopen reads as needed.
+    const visit=async(tx:Pick<ArchiveTransaction,'keys'|'get'>)=>{
       const skipped:string[]=[];
       for(const name of await tx.keys()){
         if(!name.startsWith('record:'))continue;
@@ -325,6 +373,7 @@ export class ProjectArchive {
           try{project=await this.materialize(tx,s);}
           catch(error){if(error instanceof Error && error.name!=='Error')throw error; skipped.push(prefix+group+'/'+r.id);return;}
           emit(prefix+group,project,meta,group==='drafts'?r.draft?.pass:undefined);
+          if(drain)await drain();
         };
         await add('projects',r.saved);
         await add('drafts',r.draft?.snapshot);
@@ -334,7 +383,8 @@ export class ProjectArchive {
         }
       }
       return skipped;
-    });
+    };
+    return drain?visit({keys:()=>read(tx=>tx.keys()),get:key=>read(tx=>tx.get(key))}):read(visit);
   }
   async trash() { return (await this.listTrash()).items; }
   async recover(id:string){await this.backend.run(async tx=>{const r=this.record(await tx.get(key(id)));if(!r?.deletedAt)throw Error('回收站中没有此作品。');delete r.deletedAt;await tx.set(key(id),r);});}

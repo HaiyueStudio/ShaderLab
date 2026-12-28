@@ -1,4 +1,4 @@
-import {studioExtra,commitScene} from './studioExtras.js';
+import {studioExtra,withStudioLock} from './studioExtras.js';
 import {workspaceTabs} from './workspaceTabs.js';
 import {diagnosticLesson} from './lessonChallenge.js';
 import {configureLinker} from './sourceLinker.js';
@@ -119,7 +119,12 @@ const editor = new CodeEditor($('code-editor'), (pass, code, language,group) => 
     void run(compile);
   } }, () => { void run(compile); },{undo:()=>replayProject(),redo:()=>replayProject(true)});
 editor.project=()=>app.state.project;
-configureRefactorCheck(refactorCheck(translateHlsl,translateWgsl));
+configureRefactorCheck(refactorCheck(translateHlsl,translateWgsl),async()=>{
+ sharedUI?.controller.flushEdits();
+ const {revision,session}=app.state;
+ await store.checkpoint(app.snapshot(),'draft-checkpoint',app.state.activePass);
+ if(revision!==app.state.revision||session!==app.state.session)throw Error('工程已切换');
+});
 editor.find=mode=>{sharedUI?.controller.flushEdits();void import('./find.js').then(m=>m.findAcross(app,editor.view,selectPass,mode));};
 let sceneEdit: {session:string;scene:ReturnType<ShaderRuntime['sceneSnapshot']>}|undefined;
 const writtenScenes=new WeakSet<object>();
@@ -153,7 +158,11 @@ app.subscribe(()=>{
   baseOwner=app.state.session;
   saveBase=null;
 });
-const recovery=createRecoveryUI({store,app,comparison:()=>import('./historyComparison.js'),flush:()=>{if(opened)sharedUI?.controller.flushEdits();},open:async(project,pass,base)=>{await open(project,false,base,true);app.markModified();selectPass(pass);},openSaved:(project,base)=>open(project,false,base),refresh:refreshSavedWorks,changed:()=>{controlSignature='';sync();queueDraft();}});
+store.snapshotFiles=id=>{
+ const r=workspace.runtime;
+ if(r?.projectId===id)return {...r.sceneSnapshot(),track:structuredClone(r.input.track)};
+};
+const recovery=createRecoveryUI({store,app,runtime:()=>workspace.runtime,comparison:()=>import('./historyComparison.js'),flush:()=>{if(opened)sharedUI?.controller.flushEdits();},open:async(project,pass,base)=>{await open(project,false,base,true);app.markModified();selectPass(pass);},openSaved:(project,base)=>open(project,false,base),refresh:refreshSavedWorks,changed:()=>{controlSignature='';sync();queueDraft();}});
 async function refreshSavedWorks() {
   const result = await store.listSummaries();
   saved = result.works;
@@ -552,7 +561,7 @@ app.connect({ projects: {
       await store.draft(snapshot as ShaderProject,context.activePass,context.session,context.session===app.state.session?saveBase:previousBase?.session===context.session?previousBase.base:null,!!edit);
     }
   },
-  checkpoint:async(snapshot,context)=>{if(!context.signal.aborted)await store.checkpoint(snapshot as ShaderProject,'before-conversion',context.activePass);},
+  checkpoint:async(snapshot,context)=>{if(!context.signal.aborted)await store.checkpoint(snapshot as ShaderProject,context.reason==='edit'?'draft-checkpoint':'before-conversion',context.activePass);},
   async save(project, context) {
     if (context.signal.aborted) return 'cancelled';
     const work = project as ShaderProject;
@@ -562,16 +571,16 @@ app.connect({ projects: {
     let expected=saveBase;
     while(!context.signal.aborted){
       try {
-        const version=await store.archive.saveChecked(work,expected,undefined,context.session,!!edit);
-        if (!context.signal.aborted) saveBase=version;
-        if(edit){
-          try{await commitScene(work.id,edit.scene);}
-          catch(error){
-            if(edit===sceneEdit){app.markModified();queueDraft();}
-            throw error;
-          }
-          if(edit===sceneEdit)sceneEdit=undefined;
-        }
+        const runtime=workspace.runtime;
+        const files=runtime?.projectId===work.id&&app.state.session===context.session?
+          {...(edit?.scene??runtime.sceneSnapshot()),track:structuredClone(runtime.input.track)}:undefined;
+        await withStudioLock(work.id,async()=>{
+          await store.syncScene(work.id);
+          const version=await store.archive.saveChecked(work,expected,undefined,context.session,!!edit,files);
+          if(!context.signal.aborted)saveBase=version;
+          if(edit)await store.syncScene(work.id);
+        });
+        if(edit===sceneEdit)sceneEdit=undefined;
         break;
       } catch(error) {
         if(!(error instanceof SaveConflict))throw error;
@@ -809,6 +818,7 @@ function generateExampleThumbnails(retryFailures = true): Promise<void> {
 
 async function start() {
   const initialRoute=location.hash.slice(1);
+  if(/^device\/[a-f0-9]{48}$/.test(initialRoute))return (await import('./devicePreview.js')).devicePreview(initialRoute.slice(7));
   await workspace.start();
   if (sharedUIEnabled) sharedUI = mountWebSharedEditor(app, {
     ensurePreview: async () => { if (autoTimer) clearTimeout(autoTimer); return ensureRuntime(); },

@@ -29,6 +29,7 @@ export async function previewHya(
   try {
     await effect.ready;
     if (signal.aborted) return;
+    effect.reset(); // The standalone player already rendered frame zero on initialization.
     const ctx = canvas.getContext('webgpu')!,
       format = navigator.gpu.getPreferredCanvasFormat();
     canvas.width = effect.width;
@@ -72,7 +73,6 @@ export async function previewHya(
         downY = -Math.abs(downY);
       }
       mouse = [x / canvas.width, y / canvas.height, downX / canvas.width, downY / canvas.height];
-      effect.setMouse(x, y, downX, downY);
     };
     for (const event of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel'] as const)
       canvas.addEventListener(event, pointer, { signal });
@@ -100,6 +100,7 @@ export async function previewHya(
       const clock =
         doc.endBehavior === 'loop' ? at % doc.duration : doc.endBehavior === 'hold' ? Math.min(t, doc.duration) : t;
       motion = readGyro();
+      effect.stageMouse(mouse[0]! * canvas.width, mouse[1]! * canvas.height, mouse[2]! * canvas.width, mouse[3]! * canvas.height);
       effect.apply(clock);
       const texture = effect.texture!;
       const group =
@@ -143,12 +144,6 @@ export async function previewHya(
     if (manual)
       return (time: number, values: number[]) => {
         mouse = values;
-        effect.setMouse(
-          mouse[0]! * canvas.width,
-          mouse[1]! * canvas.height,
-          mouse[2]! * canvas.width,
-          mouse[3]! * canvas.height,
-        );
         tick(time);
       };
     tick();

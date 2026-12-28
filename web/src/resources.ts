@@ -33,6 +33,9 @@ export function resources(p: ProductPorts) {
     const next = p.app.snapshot();
     change(next);
     validateProject(next);
+    const revision=p.app.state.revision;
+    await p.store?.checkpoint(p.app.snapshot(),'draft-checkpoint',p.app.state.activePass);
+    if(owner!==p.app.state.session||revision!==p.app.state.revision||!v.root.open)throw Error('工程已修改');
     p.app.change((doc) => {
       doc.assets = next.assets;
       doc.passes = next.passes;
@@ -90,6 +93,7 @@ export function resources(p: ProductPorts) {
       preview.src = sources[0]!;
       preview.style.cssText = 'max-width:100%;height:96px;object-fit:contain';
       card.append(label, preview, size, el('code', refs.join(' / ') || L('未引用', 'Unused')));
+      if(a.kind!=='video')card.append(action('纹理调试',async()=> (await import('./colorPreview.js')).inspectTexture(sources)));
       const replace = async (asset: TextureAsset) => {
         await edit((doc) => {
           const index = doc.assets.findIndex((v) => v.id === a.id);

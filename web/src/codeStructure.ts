@@ -142,7 +142,9 @@ type Validator = (
   source: string,
 ) => Promise<void>;
 let validate: Validator | undefined;
-export function configureRefactorCheck(check: Validator) {
+let checkpoint:(()=>Promise<void>)|undefined;
+export function configureRefactorCheck(check: Validator,before?:()=>Promise<void>) {
+  checkpoint=before;
   validate = check;
 }
 export function refactor(
@@ -284,6 +286,9 @@ export function refactor(
         await validate(project, pass, lang, candidate);
         if (!v.root.open || view.state.doc !== state.doc || candidate !== next) throw Error('请重新生成预览');
       }
+      const candidate=next;
+      await checkpoint?.();
+      if(!v.root.open||view.state.doc!==state.doc||next!==candidate)throw Error('请重新生成预览');
       view.dispatch({ changes: { from: 0, to: doc.length, insert: next }, userEvent: 'input.refactor' });
       v.root.close();
       view.focus();

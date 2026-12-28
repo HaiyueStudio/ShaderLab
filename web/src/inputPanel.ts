@@ -1,3 +1,4 @@
+import { recordingTools } from './recordingTools.js';
 import { action, productDialog, input, productElement as el, type ProductPorts } from './toolDialog.js';
 import { localizeText as L } from '../../shared/dist/views/i18n.js';
 
@@ -15,7 +16,12 @@ export function inputPanel(p: ProductPorts) {
   pad.append(dot);
   const box = el('div', '', 'gyro-box'),
     cube = el('div', '', 'gyro-cube');
-  box.append(cube);
+  const phone = el('div', '', 'gyro-phone');
+  phone.ariaLabel = '虚拟手机 · 拖动调整姿态';
+  phone.style.cssText =
+    'width:54px;height:94px;border-radius:10px;border:3px solid #6cc7db;background:linear-gradient(135deg,#145879,#07142b);box-shadow:inset 0 0 0 2px #041223,3px 3px 0 #397e97;display:grid;place-items:center;color:#83fded';
+  phone.textContent = '↑ Y';
+
   for (const axis of ['Z', 'X', 'Y', '−X', '−Y', '−Z']) cube.append(el('b', axis));
   const live = el('pre'),
     press = input(L('保持按下', 'Hold click'), '', 'checkbox');
@@ -25,7 +31,8 @@ export function inputPanel(p: ProductPorts) {
     sim.field.checked = s.sim;
     dot.style.left = s.mouse[0]! * 100 + '%';
     dot.style.bottom = s.mouse[1]! * 100 + '%';
-    cube.style.transform = 'rotateX(' + s.spin[0] + 'rad) rotateY(' + s.spin[1] + 'rad) rotateZ(' + s.spin[2] + 'rad)';
+    phone.style.transform = cube.style.transform =
+      'rotateX(' + s.spin[0] + 'rad) rotateY(' + s.spin[1] + 'rad) rotateZ(' + s.spin[2] + 'rad)';
   }
   const manual = () => {
     s.replay = false;
@@ -61,7 +68,13 @@ export function inputPanel(p: ProductPorts) {
   pad.onlostpointercapture = () => {
     if (!press.field.checked) click(false);
   };
-  v.body.append(sim.row, pad, press.row, box);
+  const device = el('div', '', 'product-row');
+  box.replaceChildren(cube);
+  device.append(
+    action('虚拟手机', () => box.replaceChildren(phone)),
+    action('三轴立方体', () => box.replaceChildren(cube)),
+  );
+  v.body.append(sim.row, pad, press.row, device, box);
   const sliders = ['X', 'Y', 'Z', L('灵敏度', 'Sensitivity')].map((name, i) => {
     const f = input(name, String(i === 3 ? s.gain : s.spin[i]), 'range');
     f.field.min = i === 3 ? '0' : '-6.28';
@@ -109,8 +122,14 @@ export function inputPanel(p: ProductPorts) {
     buttons,
     held,
   );
-  const play = (replay: boolean, recording: boolean) => {
+  const takes = recordingTools(p, v.root, v.body);
+  v.body.append(el('small', '拖动虚拟设备调整姿态 · iGesture.xyz 为缩放、旋转（弧度）与压力'));
+  box.style.touchAction = 'none';
+  cube.style.setProperty('border-radius', '12px');
+  const play = async (replay: boolean, recording: boolean) => {
     if (replay && !s.track.length) throw Error('请先录制输入');
+    if (recording && s.track.length) await takes.save();
+    if (!v.root.open || owner !== p.app.state.session) return;
     if (recording) s.track = [];
     s.replay = replay;
     s.recording = recording;
@@ -122,9 +141,18 @@ export function inputPanel(p: ProductPorts) {
     action(L('从零录制输入', 'Record from start'), () => play(false, true)),
     action(L('结束录制 / 回放', 'Stop recording / replay'), async () => {
       s.recording = s.replay = false;
-      refresh();await r.saveInput();
+      refresh();
+      takes.refresh();
+      await r.saveInput();
     }),
-    action(L('清除录制','Clear capture'),async()=>{s.recording=s.replay=false;s.track=[];refresh();await r.saveInput()}),
+    action(L('清除录制', 'Clear capture'), async () => {
+      if (s.track.length && !confirm('确认清除录制？')) return;
+      s.recording = s.replay = false;
+      s.track = [];
+      refresh();
+      takes.refresh();
+      await r.saveInput();
+    }),
     action(L('回放录制', 'Play capture'), () => play(true, false)),
     el(
       'p',

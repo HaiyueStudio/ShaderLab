@@ -3,7 +3,7 @@ import type { GalleryStore } from './storage.js';
 import type { ShaderApplication } from '../../shared/dist/application/application.js';
 import { codeTabs, type CodeId, type ShaderProject } from './model.js';
 import type { CodeEditor } from './codeEditor.js';
-import { action, productElement as el } from './toolDialog.js';
+import { action, input, productDialog, productElement as el } from './toolDialog.js';
 type Tab = {
   id: string;
   name: string;
@@ -270,6 +270,86 @@ export function workspaceTabs(
     if (dialog && !dialog.classList.contains('studio-docked'))
       dialog.querySelector<HTMLButtonElement>('header .secondary')?.click();
   }
+  store.showLayouts = () => {
+    const v = productDialog('个人工作区'),
+      title = input('布局名称', '我的布局'),
+      box = el('div'),
+      file = el('input');
+    const key = 'shaderlab.layouts.v1';
+    type Layout = { name: string; ratio: number; panels: string[]; pass: CodeId; side?: CodeId };
+    const validate = (x: Layout) => {
+      if (
+        !x ||
+        typeof x.name !== 'string' ||
+        !x.name.trim() ||
+        x.name.length > 60 ||
+        !Number.isFinite(+x.ratio) ||
+        +x.ratio < 0.05 ||
+        +x.ratio > 0.95 ||
+        !Array.isArray(x.panels) ||
+        x.panels.length > 4 ||
+        !x.panels.every((id) => typeof id === 'string' && Object.hasOwn(panels, id))
+      )
+        throw Error('布局文件无效');
+      return x;
+    };
+    let items: Layout[] = JSON.parse(localStorage.getItem(key) ?? '[]').map(validate);
+    const update = (list: Layout[]) => {
+      if (list.length > 30) throw Error('最多保存 30 个布局');
+      localStorage.setItem(key, JSON.stringify(list));
+      items = list;
+      draw();
+    };
+    function draw() {
+      box.replaceChildren();
+      for (const item of items) {
+        const row = el('div', '', 'product-row');
+        row.append(
+          action(item.name, async () => {
+            v.root.close();
+            await layout('');
+            split.setAttribute('ratio', String(item.ratio));
+            const ids = codeTabs(app.state.project);
+            if (ids.includes(item.pass)) select(item.pass);
+            if (item.side && ids.includes(item.side))
+              window.dispatchEvent(new CustomEvent('shaderlab-split', { detail: item.side }));
+            for (const id of item.panels) await pin(panels[id]!);
+          }),
+          action('删除', () => update(items.filter((x) => x !== item))),
+        );
+        box.append(row);
+      }
+    }
+    file.type = 'file';
+    file.accept = '.json';
+    v.body.append(
+      title.row,
+      action('保存当前布局', () => {
+        remember();
+        const item = validate({
+          ...JSON.parse(localStorage.getItem('shaderlab.workspace.' + current) ?? '{}'),
+          name: title.field.value.trim(),
+        });
+        update([...items.filter((x) => x.name !== item.name), item]);
+      }),
+      box,
+      action('导出全部布局', () => {
+        const link = el('a');
+        link.href = URL.createObjectURL(new Blob([JSON.stringify(items)], { type: 'application/json' }));
+        link.download = 'ShaderLab-layouts.json';
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href), 2000);
+      }),
+      file,
+      action('导入布局（同名覆盖）', async () => {
+        const f = file.files?.[0];
+        if (!f || f.size > 65536) throw Error('请选择 64 KB 以内的布局文件');
+        const list = JSON.parse(await f.text()).map(validate) as Layout[];
+        update([...new Map([...items, ...list].map((x) => [x.name, x])).values()]);
+      }),
+    );
+    draw();
+  };
   async function layout(name: string) {
     for (const d of document.querySelectorAll<HTMLDialogElement>('dialog.studio-docked')) d.close();
     await new Promise((resolve) => requestAnimationFrame(() => resolve(true)));

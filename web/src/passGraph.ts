@@ -12,6 +12,7 @@ export function graphPanel(
   r: ShaderRuntime,
   view: ReturnType<typeof productDialog>,
   isolate: HTMLSelectElement,
+  browse:(pass:PassId,step:number)=>unknown,
 ) {
   const owner = p.app.state.session;
   const active = () => view.root.open && owner === p.app.state.session;
@@ -298,7 +299,7 @@ export function graphPanel(
             draw();
           }),
         );
-        card.append(mute.row, pick.row, settings);
+        card.append(mute.row, pick.row, settings,action('前一帧',()=>browse(id,-1)),action('后一帧',()=>browse(id,1)));
       }
       card.append(title, thumb, timing);
       pass.channels.forEach((channel, index) => {

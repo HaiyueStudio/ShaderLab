@@ -566,11 +566,12 @@ export class ShaderRuntime {
   }
   private fail(message: string) { if (this.dead || this.failed) return; this.audio.stop(); this.failure = new Error(message); this.frameRate.reset();this.sound.mute(); this.syncVideos(); this.engine.stop(); this.onError?.(message); }
 
+  soloSlot:number|undefined;
   async prepare(project: ShaderProject): Promise<PreparedShader> {
     if (this.failure) throw this.failure;
     if (this.dead) throw new Error('GPU 预览不可用，请重新加载。');
     const authored = validateProject(project), generation = ++this.generation;
-    const gyro = usesGyro(authored);
+    const gyro = usesGyro(authored)||[authored.common,...authored.passes.map(p=>p.code)].some(code=>/\biGesture\b/.test(code));
     const {snapshot,linked} = await linkSnapshot(authored); if (linked.length) throw new CompileError(linked);
     const checkCurrent=()=>{
       if(this.dead||generation!==this.generation)throw Error('编译已被较新的操作替代。');
@@ -592,7 +593,8 @@ export class ShaderRuntime {
         const nativeModule=pass.code.startsWith('// @haiyue-hlsl-module');
         if(nativeModule&&pass.sampling?.some(Boolean))result.diagnostics.push({pass:pass.id,line:1,column:1,severity:'warning',message:'HLSL / Slang · 使用默认纹理采样'});
         const samplers=nativeModule?[]:pass.sampling?.flatMap((s,i)=>s?[{binding:5+i,resource:device.createSampler({magFilter:s.filter,minFilter:s.filter,mipmapFilter:s.filter,addressModeU:s.wrap,addressModeV:s.wrap,lodMinClamp:s.lod,lodMaxClamp:12})}]:[])??[];
-        const wrapped = wrapShader(pass, snapshot.common, snapshot.parameters,0,true);
+        const params=this.soloSlot===undefined?snapshot.parameters:snapshot.parameters?.map(p=>p.slot===this.soloSlot?p:{...p,keys:[]});
+        const wrapped = wrapShader(pass, snapshot.common, params,0,true);
         const code=nativeModule?wrapped.code:sampledCode(wrapped.code,pass);
         const key=JSON.stringify([pass.id,targetFormat,binding.dimensions,pass.sampling,code]);
         const cached=this.pipelineCache.get(key);
@@ -896,7 +898,7 @@ export class ShaderRuntime {
             { texture: this.signals.texture, origin: [0, 2] },
             signals,
             { offset: 4096 * 4 },
-            [3, 1],
+            [4, 1],
           );
         }
         this.uploadedAudio = this.audio.running;
@@ -1211,6 +1213,22 @@ export class ShaderRuntime {
     this.cancelPointer = () => finish(true);
     window.addEventListener('blur', this.cancelPointer, options);
     this.lifecycle.signal.addEventListener('abort', this.cancelPointer, {once: true});
+    const fingers=new Map<number,PointerEvent>();
+    let distance=0,angle=0;
+    const gesture=(e:PointerEvent)=>{
+      if(e.pointerType==='mouse')return;
+      if(e.type==='pointerdown')fingers.set(e.pointerId,e);
+      else if(e.type==='pointermove'){if(!fingers.has(e.pointerId))return;fingers.set(e.pointerId,e)}
+      else fingers.delete(e.pointerId);
+      const [a,b]=fingers.values();
+      if(a&&b){
+        const x=b.clientX-a.clientX,y=b.clientY-a.clientY,d=Math.hypot(x,y),t=Math.atan2(y,x);
+        if(!distance){distance=Math.max(1,d);angle=t}
+        this.input.gesture=[d/distance,Math.atan2(Math.sin(t-angle),Math.cos(t-angle)),a.pressure];
+      }else{distance=0;this.input.gesture=[1,0,a?.pressure??0]}
+      this.dirty=true;
+    }
+    for(const event of ['pointerdown','pointermove','pointerup','pointercancel','lostpointercapture'] as const)this.canvas.addEventListener(event,gesture,options);
     this.canvas.addEventListener('pointerdown', event => {
       if (pointer !== -1) { finish(true); return; }
       if (event.button !== 0 || !event.isPrimary) return;

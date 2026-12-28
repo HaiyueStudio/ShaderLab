@@ -7,7 +7,8 @@ import {sourceOf,languageOf} from './sourceLanguage.js';
 import {sourceDiff} from '../../shared/dist/domain/source-diff.js';
 import {WgslPreview} from './codeEditor.js';
 import {localizeText as L,t} from '../../shared/dist/views/i18n.js';
-interface Ports {comparison?:()=>Promise<typeof import('./historyComparison.js')>;store:GalleryStore;app:ShaderApplication;flush():void;open(project:ShaderProject,pass:CodeId,base:string|null):Promise<void>;openSaved(project:ShaderProject,base:string|null):Promise<void>;refresh():Promise<void>;changed():void}
+import type {ShaderRuntime} from './runtime.js';
+interface Ports {runtime?:()=>ShaderRuntime|undefined;comparison?:()=>Promise<typeof import('./historyComparison.js')>;store:GalleryStore;app:ShaderApplication;flush():void;open(project:ShaderProject,pass:CodeId,base:string|null):Promise<void>;openSaved(project:ShaderProject,base:string|null):Promise<void>;refresh():Promise<void>;changed():void}
 export function button(text:string,run:()=>unknown){const b=document.createElement('button');b.type='button';b.textContent=t(text);b.onclick=()=>{if(b.disabled)return;b.disabled=true;void Promise.resolve().then(run).catch(error=>{const message=String(error instanceof Error?error.message:error),target=b.closest('dialog')?.querySelector<HTMLElement>('.recovery-error');if(target)target.textContent=message;else window.dispatchEvent(new CustomEvent('shaderlab-recovery-error',{detail:message}));}).finally(()=>{b.disabled=false;});};return b;}
 export function dialog(title:string){
   const root=document.createElement('dialog');root.className='recovery-dialog';root.setAttribute('aria-label',t(title));const header=document.createElement('header'),name=document.createElement('h2');name.textContent=t(title);const close=button('关闭',()=>root.close());header.append(name,close);
@@ -91,10 +92,30 @@ export function createRecoveryUI(ports:Ports){
     if(entries.length>=2&&ports.comparison){
       const {historyComparison}=await ports.comparison();
       if(!view.root.open)return;
-      view.body.append(historyComparison(entries,id=>store.archive.loadVersion(owner.id,id),view.root));
+      view.body.append(historyComparison(entries,id=>store.archive.loadVersion(owner.id,id),view.root,id=>store.archive.versionFiles(owner.id,id)));
     }
     for(const entry of entries){const labels={saved:'手动保存','before-conversion':'转换前检查点','before-restore':'恢复前检查点','draft-checkpoint':'草稿接续检查点'};const choice=button((entry.pinned?'★ ':'')+(entry.label??'')+' '+(entry.tags??[]).map(x=>'#'+x).join(' ')+' '+new Date(entry.createdAt).toLocaleString()+' · '+t(labels[entry.reason]),async()=>{
-      const selected=++selection,project=await store.archive.loadVersion(owner.id,entry.id);if(!view.root.isConnected||selected!==selection)return;destroy();preview.replaceChildren();const current=app.state.project;
+      const selected=++selection,project=await store.archive.loadVersion(owner.id,entry.id);
+      const files=await store.archive.versionFiles(owner.id,entry.id);
+      const scene=files.saved?{saved:files.saved,model:files.model,sky:files.sky} as ReturnType<ShaderRuntime['sceneSnapshot']>:undefined;
+      const track=files.track as ShaderRuntime['input']['track']|undefined;
+      const applyFiles=async(mode:string)=>{
+        const r=ports.runtime?.();
+        if(!r||r.projectId!==owner.id)return;
+        if(scene&&mode!=='input'){
+          const state=r.sceneSnapshot();
+          if(mode==='material'){
+            const {maps,uv,output,checker}=scene.saved;
+            Object.assign(state.saved,{maps,uv,output,checker});
+          }
+          r.copyScene(mode==='material'?state:scene);r.sceneEdited();
+        }
+        if(track&&(mode==='input'||mode==='all')){
+          r.input.recording=r.input.replay=false;
+          r.input.track=structuredClone(track);r.input.reset();r.invalidateInput();await r.saveInput();
+        }
+      };
+      if(!view.root.isConnected||selected!==selection)return;destroy();preview.replaceChildren();const current=app.state.project;
       const {list,dispose}=compareProject(preview,current,project);
       destroy=dispose;
       const name=document.createElement('input'),tags=document.createElement('input'),pin=document.createElement('input'),label=document.createElement('label')
@@ -105,9 +126,20 @@ export function createRecoveryUI(ports:Ports){
         if(view.root.open){view.root.close();await history()}
       }),button('从此版本创建分支',async()=>{
         const copy={...project,id:crypto.randomUUID(),name:(project.name+' · '+(entry.label||'分支')).slice(0,60),updatedAt:new Date().toISOString()}
-        await store.copyWork(owner.id,copy);await ports.refresh();view.root.close()
+        await store.copyWork(owner.id,copy,undefined,scene,track);await ports.refresh();view.root.close()
       }))
-      for(const [scope,title] of [['pass',L('仅恢复此页','Restore pass')],['parameters',L('仅恢复参数与预设','Restore parameters')],['channels',L('仅恢复此页通道','Restore channels')]] as const){
+      for(const [mode,title] of [['scene','仅恢复场景'],['material','仅恢复材质'],['input','仅恢复输入录制']] as const){
+        if(mode==='input'?!track:!scene)continue;
+        preview.append(button(title,async()=>{
+          ports.flush();
+          const revision=app.state.revision;
+          if(owner.session!==app.state.session)throw Error('Project changed');
+          await store.checkpoint(app.snapshot(),'before-restore',app.state.activePass);
+          if(owner.session!==app.state.session||revision!==app.state.revision||selected!==selection)throw Error('Project changed');
+          await applyFiles(mode);await app.saveDraft();ports.changed();view.root.close();
+        }));
+      }
+      for(const [scope,title] of [['timeline','仅恢复时间轴与标记'],['pass',L('仅恢复此页','Restore pass')],['parameters',L('仅恢复参数与预设','Restore parameters')],['channels',L('仅恢复此页通道','Restore channels')]] as const){
         preview.append(button(title,async()=>{
           ports.flush();
           if(owner.session!==app.state.session||selected!==selection)throw Error('Project changed');
@@ -119,7 +151,7 @@ export function createRecoveryUI(ports:Ports){
           app.restoreSnapshot(next); await app.saveDraft(); ports.changed(); view.root.close();
         }));
       }
-      preview.append(button('恢复此版本',async()=>{if(owner.session!==app.state.session)throw Error(t('作品已切换，请重新打开版本历史。'));ports.flush();const revision=app.state.revision;await store.checkpoint(app.snapshot(),'before-restore',app.state.activePass);if(owner.session!==app.state.session||revision!==app.state.revision)throw Error(t('作品已修改，请重新选择历史版本。'));project.updatedAt=new Date().toISOString();app.restoreSnapshot(project);if(!codeTabs(project).includes(app.state.activePass))app.dispatch({type:'pass.select',pass:'image'});await app.saveDraft();ports.changed();view.root.close();}));
+      preview.append(button('恢复此版本',async()=>{if(owner.session!==app.state.session)throw Error(t('作品已切换，请重新打开版本历史。'));ports.flush();const revision=app.state.revision;await store.checkpoint(app.snapshot(),'before-restore',app.state.activePass);if(owner.session!==app.state.session||revision!==app.state.revision)throw Error(t('作品已修改，请重新选择历史版本。'));project.updatedAt=new Date().toISOString();app.restoreSnapshot(project);await applyFiles('all');if(!codeTabs(project).includes(app.state.activePass))app.dispatch({type:'pass.select',pass:'image'});await app.saveDraft();ports.changed();view.root.close();}));
     });choice.dataset.version=entry.id;list.append(choice);}
   }
   async function review(plan:LanguageConversion):Promise<boolean>{

@@ -2,7 +2,7 @@ import { withIcon } from './icons.js';
 import { localizeText as L } from '../../shared/dist/views/i18n.js';
 import type { ShaderApplication } from '../../shared/dist/application/application.js';
 import type { ShaderRuntime } from './runtime.js';
-import type { ShaderProject, PassId } from './model.js';
+import type { ShaderProject } from './model.js';
 export function productElement<K extends keyof HTMLElementTagNameMap>(tag: K, text = '', cls = '') {
   const n = document.createElement(tag);
   n.textContent = text;
@@ -83,7 +83,7 @@ export interface ProductPorts {
   open(project: ShaderProject): Promise<void>;
   selectedCode?():{text:string;line:number;at:number};
   find?(): void;
-  selectPass?(id: PassId,offset?:number): void;
+  selectPass?(id: import('./model.js').CodeId,offset?:number): void;
   creations?(): unknown;
   engineExport?(): unknown;
 }

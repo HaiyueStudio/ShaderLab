@@ -37,6 +37,7 @@ export const channelTypes = (channels: readonly Channel[]) => channels.map(c => 
 export interface ShaderProject {
   format: 'haiyue-shader'; version: 1; id: string; name: string; description: string;
   updatedAt: string; editorLanguages?: Partial<Record<CodeId, ShaderLanguage>>; tabs?: CodeId[]; common: string; commonGlsl?: string; commonHlsl?: string; commonTypescript?:string;commonSlang?:string; sound: SoundPass; passes: ShaderPass[]; assets: TextureAsset[];
+  markers?:{time:number;name:string;color?:string}[];
   parameters?:ShaderParameter[]; parameterPresets?:ParameterPreset[]; library?:LibraryMetadata;
   preview: { mode: PreviewMode; mesh: PreviewMesh; scale: number };
 }
@@ -138,6 +139,7 @@ export function validateProject(value: unknown): ShaderProject {
     }
   }
   for(const pass of p.passes)if(pass.sampling!==undefined)assert(Array.isArray(pass.sampling)&&pass.sampling.length===4&&pass.sampling.every(s=>s===null||s&&['nearest','linear'].includes(s.filter)&&['repeat','mirror-repeat','clamp-to-edge'].includes(s.wrap)&&Number.isFinite(s.lod)&&s.lod>=0&&s.lod<=12),'纹理采样设置无效');
+  if(p.markers!==undefined)assert(Array.isArray(p.markers)&&p.markers.length<=256&&p.markers.every(m=>m&&typeof m.name==='string'&&m.name.length<=80&&(m.color===undefined||/^#[a-f\d]{6}$/i.test(m.color))&&Number.isFinite(m.time)&&m.time>=0&&m.time<=86400),'时间标记无效');
   validateParameters(p.parameters,p.parameterPresets);validateLibrary(p.library);
   cameraFacing(p);
   for (const [id, language] of Object.entries(p.editorLanguages ?? {})) {

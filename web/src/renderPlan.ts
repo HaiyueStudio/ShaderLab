@@ -15,7 +15,7 @@ export function historySources(passes: readonly ShaderPass[]) {
 // Inspect the linked source before the runtime adds declarations for every builtin.
 // Unknown native modules and raw frame access are always treated as dynamic.
 const live =
-  /\b(?:hy_uniforms|iTime\w*|iFrame\w*|iDate|iMouse|iChannelTime|iGyro|iAccelerometer|iOrientation|iAudio\w*|audioFFT|audioWave)\b/;
+  /\b(?:hy_uniforms|iTime\w*|iFrame\w*|iDate|iMouse|iChannelTime|iGyro|iGesture|iAccelerometer|iOrientation|iAudio\w*|audioFFT|audioWave)\b/;
 export function renderPlan(passes: readonly ShaderPass[], common: string, animated: boolean) {
   const history = historySources(passes);
   const reusable = new Set<PassId>();

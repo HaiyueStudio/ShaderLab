@@ -1,6 +1,6 @@
 import { action, productDialog, productElement as el, input, type ProductPorts } from './toolDialog.js';
 import type { GalleryStore } from './storage.js';
-import { BatchZip } from './batchZip.js';
+import { diskOption, BatchZip } from './batchZip.js';
 import { duplicateProject } from '../../shared/dist/domain/library.js';
 export async function organize(store: GalleryStore, refresh: () => Promise<void>, download: ProductPorts['download']) {
   const { works } = await store.listSummaries(),
@@ -15,6 +15,7 @@ export async function organize(store: GalleryStore, refresh: () => Promise<void>
     return { field: item.field, id: project.id };
   });
   all.field.onchange = () => checks.forEach(({ field }) => (field.checked = all.field.checked));
+  const disk = diskOption();
   let busy = false;
   const run = async (mode: string) => {
     const selected = checks.filter((v) => v.field.checked);
@@ -28,6 +29,7 @@ export async function organize(store: GalleryStore, refresh: () => Promise<void>
     busy = true;
     let count = 0;
     try {
+      if (mode === 'zip' && disk.field.checked) await zip.openFolder('ShaderLab-works');
       for (const item of selected) {
         if (!view.root.open) return;
         const work = await store.loadWork(item.id);
@@ -35,7 +37,7 @@ export async function organize(store: GalleryStore, refresh: () => Promise<void>
         const { project, thumbnail } = work;
         if (mode === 'zip') {
           const data = new TextEncoder().encode(JSON.stringify(project));
-          zip.add(
+          await zip.append(
             'projects/' + (count + 1) + '-' + project.name.replace(/[^一-鿿\w -]/g, '_').slice(0, 55) + '.hyshader',
             data,
           );
@@ -54,13 +56,14 @@ export async function organize(store: GalleryStore, refresh: () => Promise<void>
         view.error.textContent = ++count + ' / ' + selected.length;
         if (mode !== 'zip') item.field.checked = false;
       }
-      if (mode === 'zip') zip.save(view.body,download,'ShaderLab-works');
+      if (mode === 'zip') await zip.save(view.body, download, 'ShaderLab-works');
     } finally {
       busy = false;
       if (mode !== 'zip') await refresh();
     }
   };
   view.body.append(
+    disk.row,
     action('导出 ZIP', () => run('zip')),
     action('创建副本', () => run('copy')),
     folder.row,

@@ -22,6 +22,10 @@ export function installProductTools(p:ProductPorts){
  const sharing=(target?:'frames'|'video'|'png'|'share')=>showMedia(p,target);
  const choices=[
   ['parameters-button','参数','Parameters',()=>parameters()],['creation-button','素材库','Creation library',()=>p.creations?.()],['engine-export-button','导出到引擎','Export to engine',()=>p.engineExport?.()],['library-button','整理','Organize',()=>metadata()],['inspect-button','调试','Inspect',()=>inspection(p)],['share-button','分享','Share',()=>sharing()],
+  ['lan-button','手机局域网预览','LAN preview',async()=> (await import('./devicePreview.js')).hostPreview(p)],
+  ['module-button','公共函数库','WGSL modules',async()=> (await import('./modules.js')).modules(p)],
+  ['dependencies-button','工程依赖与健康检查','Dependencies & health',async()=> (await import('./dependencies.js')).dependencies(p)],
+  ['layouts-button','个人工作区','Workspace layouts',()=>p.store?.showLayouts?.()],
   ['resources-button','工程资源','Project assets',()=>resources(p)],
   ['input-button','交互与音频','Input & audio',()=>inputPanel(p)],
   ['material-button','画面与材质','Canvas & material',()=>materialPanel(p)],

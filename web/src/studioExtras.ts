@@ -47,12 +47,28 @@ export function studioExtra<T>(key: string, value?: T): Promise<T | undefined> {
   );
 }
 
+export type Take = { id: string; name: string; track: import('./studioInput.js').StudioInput['track'] };
+export function updateTakes(id: string, change: (list: Take[]) => Take[]) {
+  return withStudioLock(id, () =>
+    transaction('readwrite', (store) => {
+      const key = 'takes:' + id,
+        read = store.get(key);
+      let list: Take[] = [];
+      read.onsuccess = () => {
+        list = change(read.result ?? []);
+        store.put(list, key);
+      };
+      return () => list;
+    }),
+  );
+}
 // Called under the project lock. Both attachments are deleted atomically.
 export function deleteStudioExtras(id: string) {
   return transaction('readwrite', (store) => {
     store.delete('scene:' + id);
     store.delete('scene-draft:' + id);
     store.delete('input:' + id);
+    store.delete('takes:' + id);
     for (const prefix of ['png-queue:', 'png-queue-source:', 'media-queue:', 'media-queue-source:'])
       store.delete(prefix + id);
     return () => undefined;
@@ -81,17 +97,15 @@ export async function copyStudioExtras(from: string, to: string, scene?: unknown
   return transaction('readwrite', (store) => {
     if (saved) store.add(saved, 'scene:' + to);
     if (input) store.add(input, 'input:' + to);
-    return () => undefined;
+    return () => ({ scene: saved as { saved?: unknown; model?: unknown; sky?: unknown }, track: input });
   });
 }
-export function commitScene(id: string, snapshot: unknown) {
-  return withStudioLock(id, () =>
-    transaction('readwrite', (store) => {
-      store.put(snapshot, 'scene:' + id);
-      store.delete('scene-draft:' + id);
-      return () => undefined;
-    }),
-  );
+export function publishScene(id: string, snapshot: unknown) {
+  return transaction('readwrite', (store) => {
+    store.put(snapshot, 'scene:' + id);
+    store.delete('scene-draft:' + id);
+    return () => undefined;
+  });
 }
 
 // Keep pending jobs and their immutable source in one IndexedDB transaction.
@@ -119,7 +133,7 @@ export function saveQueue(id: string, key: string, version: string | undefined, 
       read.onsuccess = () => {
         if (read.result?.version !== version) return;
         if (jobs.length) {
-          if (!read.result) store.put(source, snapshot);
+          store.put(source, snapshot);
           store.put({ version: next, jobs }, key);
         } else {
           store.delete(key);

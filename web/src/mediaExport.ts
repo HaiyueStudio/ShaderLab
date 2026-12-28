@@ -130,6 +130,8 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
     ...audioTools.controls,
   ];
   type Job = {
+    sheet?: boolean;
+    sourceKey: string;
     values: string[];
     replay: boolean;
     file?: File | undefined;
@@ -138,6 +140,8 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
     template: string;
   };
   const jobs: Job[] = [];
+  const sheetMode = input('导出 Sprite Sheet 图集与帧坐标（保留 Image 透明度）', '', 'checkbox');
+  if (target !== 'png') view.body.append(sheetMode.row);
   const pattern = input('文件名模板', '{name}');
   pattern.field.maxLength = 120;
   pattern.field.id = 'export-filename';
@@ -158,7 +162,16 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
   const queueKey = (target === 'png' ? 'png-queue:' : 'media-queue:') + source.id;
   const originalSource = { source, track, initialScene };
   type Bundle = typeof originalSource;
-  let restored: Bundle | undefined;
+  const currentKey = crypto.randomUUID();
+  const sources = new Map<string, Bundle>([[currentKey, originalSource]]);
+  const chooseSource = (key: string) => {
+    const b = sources.get(key)!;
+    const items = b.source.parameterPresets ?? [];
+    preset.field.replaceChildren(...['Current', ...items.map((q) => q.name)].map((x) => new Option(x, x)));
+    preset.row.hidden = !items.length;
+    recorded.row.hidden = !b.track.length;
+    if (!b.track.length) recorded.field.checked = false;
+  };
   let queueVersion: string | undefined;
   const state = productElement('small', '正在读取本机队列…');
   view.body.append(state);
@@ -166,19 +179,21 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
   let ready = false;
   const loaded = (async () => {
     try {
-      const saved = await loadQueue<Job, Bundle>(source.id, queueKey);
+      const saved = await loadQueue<Job, Bundle | Map<string, Bundle>>(source.id, queueKey);
       const stored = saved.jobs;
       queueVersion = saved.version;
       if (stored?.length && view.root.open) {
-        restored = saved.source;
-        if (!restored) throw Error('缺少队列快照');
+        const prior = saved.source;
+        for (const job of stored) {
+          job.sourceKey ??= 'legacy';
+          const b = prior instanceof Map ? prior.get(job.sourceKey) : prior;
+          if (!b?.source || b.source.id !== source.id) throw Error('缺少队列快照');
+          sources.set(job.sourceKey, b);
+        }
         jobs.push(...stored);
         renderJobs();
-        state.textContent = '已恢复 ' + jobs.length + ' 项，将从未完成项的第一帧重新导出，使用入队时的作品快照。';
-        preset.field.replaceChildren(
-          ...['Current', ...(restored.source.parameterPresets ?? []).map((q) => q.name)].map((x) => new Option(x, x)),
-        );
-        recorded.row.hidden = false;
+        state.textContent = '已恢复 ' + jobs.length + ' 项，按各自入队版本导出。新增任务使用当前版本。';
+        chooseSource(currentKey);
         if (!recorded.row.isConnected) view.body.append(recorded.row);
         if (!preset.row.isConnected) view.body.append(preset.row);
       } else state.textContent = '队列保存在本机，关闭窗口后可继续。';
@@ -191,7 +206,8 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
   let writes = Promise.resolve();
   function persist() {
     const list = jobs.slice(),
-      bundle = restored ?? originalSource;
+      bundle = new Map(list.map((job) => [job.sourceKey, sources.get(job.sourceKey)!]));
+    for (const key of sources.keys()) if (key !== currentKey && !bundle.has(key)) sources.delete(key);
     writes = writes
       .then(async () => {
         queueVersion = await saveQueue(source.id, queueKey, queueVersion, list, bundle);
@@ -317,7 +333,9 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
     if (busy) return;
     p.flush();
     requireSource();
-    const bundle = running && restored ? restored : originalSource;
+    if (editing) throw Error('请先保存单项修改');
+    const key = running ? jobs[0]!.sourceKey : currentKey;
+    const bundle = sources.get(key)!;
     const snapshot = structuredClone(bundle.source);
     const selected = snapshot.parameterPresets?.find((q) => q.name === preset.field.value);
     const transparent = kind === 'video' && alpha.field.checked;
@@ -329,7 +347,7 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
       }
     const audio = kind === 'video' ? sound.field.value : 'None',
       isScene = scene.field.value === '3D',
-      variant = JSON.stringify([isScene, audio, preset.field.value, bundle === originalSource]);
+      variant = JSON.stringify([isScene, audio, preset.field.value, key]);
     const sourceFile = running ? jobFile : file.field.files?.[0];
     if (audio === 'Sound' && !snapshot.sound.enabled) throw Error(L('请先启用 Sound', 'Enable Sound first'));
     if (audio === 'File' && !sourceFile) throw Error(L('请选择音频文件', 'Choose an audio file'));
@@ -349,6 +367,15 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
       throw Error('0 < duration ≤ 60 s · start 0–3600 s');
     const spec = specification(kind);
     const safe = exportName(pattern.field.value, snapshot.name, spec, serial, running, preset.field.value);
+    const sprite = kind === 'frames' && sheetMode.field.checked;
+    const columns = Math.min(
+      Math.ceil(Math.sqrt((spec.frames * spec.height) / spec.width)),
+      Math.floor(8192 / spec.width),
+      spec.frames,
+    );
+    const rows = Math.ceil(spec.frames / columns);
+    if (sprite && (spec.height * rows > 8192 || spec.width * spec.height * rows * columns > 16777216))
+      throw Error('图集须在 8192×8192 且总计 1600 万像素以内，请减小帧尺寸或数量');
     if (kind === 'frames' && spec.frames > 300) throw Error(L('序列帧最多 300 帧', 'Up to 300 PNG frames'));
     if (
       ![spec.width, spec.height].every((n) => Number.isInteger(n) && n > 0 && n <= 4096) ||
@@ -378,6 +405,11 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
     let theta = 0;
     output.width = spec.width;
     output.height = spec.height;
+    const sheet = productElement('canvas');
+    if (sprite) {
+      sheet.width = spec.width * columns;
+      sheet.height = spec.height * rows;
+    }
     document.body.append(canvas);
     const runtime = previous?.runtime ?? new ShaderRuntime(canvas, 'manual');
     let success = false;
@@ -520,7 +552,9 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
               0,
               0,
             );
-        if (kind !== 'video') {
+        if (sprite) {
+          sheet.getContext('2d')!.drawImage(output, (i % columns) * spec.width, Math.floor(i / columns) * spec.height);
+        } else if (kind !== 'video') {
           const blob = await new Promise<Blob>((resolve, reject) =>
             output.toBlob((b) => (b ? resolve(b) : reject(Error('PNG encoding failed'))), 'image/png'),
           );
@@ -551,13 +585,37 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
           recorder.mimeType,
         );
       } else {
+        if (sprite) {
+          const blob = await new Promise<Blob>((ok, no) =>
+            sheet.toBlob((b) => (b ? ok(b) : no(Error('图集编码失败')))),
+          );
+          archive.add('atlas.png', new Uint8Array(await blob.arrayBuffer()));
+        }
         archive.add(
           'manifest.json',
           new TextEncoder().encode(
-            JSON.stringify({ ...spec, ...timing, origin: 'top-left', source: isScene ? '3D' : 'Image', audio: false }),
+            JSON.stringify({
+              ...spec,
+              ...timing,
+              ...(sprite
+                ? {
+                    columns,
+                    rows,
+                    rects: Array.from({ length: spec.frames }, (_, i) => [
+                      (i % columns) * spec.width,
+                      Math.floor(i / columns) * spec.height,
+                      spec.width,
+                      spec.height,
+                    ]),
+                  }
+                : {}),
+              origin: 'top-left',
+              source: isScene ? '3D' : 'Image',
+              audio: false,
+            }),
           ),
         );
-        download(archive.finish(), safe + '-frames.zip', 'application/zip');
+        download(archive.finish(), safe + (sprite ? '-atlas.zip' : '-frames.zip'), 'application/zip');
       }
       success = true;
       progress.textContent = L('导出完成', 'Export complete');
@@ -597,6 +655,8 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
   const list = productElement('ol'),
     batch = productElement('p', '', 'muted');
   const assign = (job: Job) => {
+    sheetMode.field.checked = !!job.sheet;
+    chooseSource(job.sourceKey);
     controls.forEach((x, i) => (x.value = job.values[i]!));
     pattern.field.value = job.template;
     alpha.field.checked = job.alpha;
@@ -605,6 +665,8 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
   };
   const settings = (kind: Job['kind']): Job => ({
     kind,
+    sheet: sheetMode.field.checked,
+    sourceKey: editing?.sourceKey ?? currentKey,
     values: controls.map((x) => x.value),
     replay: recorded.field.checked,
     alpha: alpha.field.checked,
@@ -619,6 +681,7 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
           'li',
           [
             job.kind,
+            'v·' + job.sourceKey.slice(0, 6),
             job.kind === 'png' ? v[7] + '×' + v[8] : v[3] + ' · ' + v[0] + ' · ' + v[1] + 's · ' + v[2] + 'fps',
             '@' + v[4],
             v[5],
@@ -645,8 +708,10 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
         change(editing === job ? '保存修改' : '编辑', () => {
           if (editing === job) {
             jobs[i] = settings(job.kind);
+            chooseSource(currentKey);
             editing = undefined;
           } else {
+            if (editing) throw Error('请先保存单项修改');
             editing = job;
             file.field.value = '';
             assign(job);
@@ -656,19 +721,16 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
         }),
         change('删除', () => {
           jobs.splice(i, 1);
-          if (editing === job) editing = undefined;
+          if (editing === job) {
+            editing = undefined;
+            chooseSource(currentKey);
+          }
         }),
       );
       list.append(row);
     });
     if (!jobs.length) {
-      if (restored) {
-        restored = undefined;
-        preset.field.replaceChildren(...['Current', ...presets.map((q) => q.name)].map((x) => new Option(x, x)));
-        preset.row.hidden = !presets.length;
-        recorded.row.hidden = !track.length;
-        state.textContent = '队列已清空';
-      }
+      chooseSource(currentKey);
       resume.hidden = true;
       keepOriginal = false;
     }
@@ -677,6 +739,7 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
     await loaded;
     if (running || busy || !ready) return;
     requireSource();
+    if (editing) throw Error('请先保存单项修改');
     if (jobs.length >= 20) throw Error('≤ 20 jobs');
     jobs.push(settings(kind));
     editing = undefined;
@@ -714,7 +777,6 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
       }
     } finally {
       assign(original);
-      if (!jobs.length) restored = undefined;
       running = false;
       jobFile = undefined;
       if (!jobs.length) keepOriginal = false;

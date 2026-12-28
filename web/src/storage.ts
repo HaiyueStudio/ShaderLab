@@ -1,4 +1,4 @@
-import { copyStudioExtras, deleteStudioExtras, withStudioLock } from './studioExtras.js';
+import { publishScene, copyStudioExtras, deleteStudioExtras, withStudioLock } from './studioExtras.js';
 import type { ShaderProject, CodeId } from './model.js';
 import { ProjectArchive, type VersionReason } from '../../shared/dist/application/project-archive.js';
 import type { ArchiveTransaction } from '../../shared/dist/ports/archive.js';
@@ -139,6 +139,16 @@ export class GalleryStore {
     }
     return failed;
   }
+  // Called with the studio lock held. A crash before acknowledgement leaves
+  // a durable ticket pointing at the already committed archive snapshot.
+  async syncScene(id:string){
+    const key='sync-scene:'+id;
+    const ticket=await this.transaction(tx=>tx.get(key),'readonly');
+    if(!ticket)return;
+    const {saved,sky,model}=await this.archive.versionFiles(id);
+    if(saved)await publishScene(id,{saved,sky,model});
+    await this.transaction(async tx=>{if(await tx.get(key)===ticket)await tx.remove(key)});
+  }
   ready() {
     return (this.migration ??= (async () => {
       if (await this.transaction((tx) => tx.get('migrated'))) return;
@@ -156,6 +166,17 @@ export class GalleryStore {
     })()
       .then(async () => {
         await this.retryStudioCleanup();
+        const db=await this.db();
+        const prefix='sync-scene:';
+        const keys=await new Promise<IDBValidKey[]>((resolve,reject)=>{
+          const request=db.transaction('archive').objectStore('archive').getAllKeys(IDBKeyRange.bound(prefix,prefix+'\uffff'));
+          request.onsuccess=()=>resolve(request.result);
+          request.onerror=()=>reject(request.error);
+        });
+        for(const key of keys){
+          const id=String(key).slice(prefix.length);
+          await withStudioLock(id,()=>this.syncScene(id));
+        }
       })
       .catch((error) => {
         this.migration = undefined;
@@ -181,9 +202,9 @@ export class GalleryStore {
   async copyWork(from: string, copy: ShaderProject, thumbnail?: string, scene?: unknown, track?: unknown) {
     await this.ready();
     if (from === copy.id) throw Error('副本需要独立 ID');
-    await copyStudioExtras(from, copy.id, scene, track);
+    const attachments=await copyStudioExtras(from, copy.id, scene, track);
     try {
-      return await this.archive.saveChecked(copy, null, thumbnail);
+      return await this.archive.saveChecked(copy, null, thumbnail,undefined,false,{...attachments.scene,track:attachments.track??[]});
     } catch (error) {
       await deleteStudioExtras(copy.id);
       throw error;
@@ -197,9 +218,11 @@ export class GalleryStore {
     await this.ready();
     await this.archive.draft(project, pass, owner, base, scene);
   }
+  showLayouts?:()=>void;
+  snapshotFiles?:(id:string)=>import('../../shared/dist/application/project-archive.js').VersionFiles|undefined;
   async checkpoint(project: ShaderProject, reason: VersionReason, pass: CodeId) {
     await this.ready();
-    await this.archive.checkpoint(project, reason, pass);
+    await this.archive.checkpoint(project, reason, pass,undefined,this.snapshotFiles?.(project.id));
   }
   async close() {
     if (this.connection) (await this.connection).close();

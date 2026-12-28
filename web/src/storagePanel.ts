@@ -2,6 +2,7 @@ import { restoreTasks, abandonRestore } from './restoreJournal.js';
 import { studioExtra } from './studioExtras.js';
 import type { GalleryStore } from './storage.js';
 import { button, dialog } from './recovery.js';
+import { diskOption, zipFolder, writeZipPart } from './batchZip.js';
 import { backupPack } from './backupPack.js';
 import { LEARNING_STORAGE } from '../../shared/dist/domain/learning.js';
 import { localizeText as L } from '../../shared/dist/views/i18n.js';
@@ -36,7 +37,8 @@ export async function storagePanel(store: GalleryStore, refresh: () => Promise<v
     'Back up works, drafts, trash, library and tutorial data. Unzip to import individual projects or libraries. Download before cleanup.',
   );
   const controls = document.createElement('div');
-  body.append(info, meter, totals, warnings, help, scope, controls, packs);
+  const disk = diskOption();
+  body.append(info, meter, totals, warnings, help, scope, disk.row, controls, packs);
   const restore = document.createElement('input');
   restore.type = 'file';
   restore.accept = '.zip';
@@ -206,16 +208,40 @@ export async function storagePanel(store: GalleryStore, refresh: () => Promise<v
     const { parts, add, studio, finish } = backupPack(() => root.open);
     packs.textContent = L('正在整理备份…', 'Preparing backup…');
     try {
+      const versions: { id: string; version: string; path: string }[] = [];
+      let written = 0;
+      const folder = disk.field.checked ? await zipFolder('ShaderLab-backup') : undefined;
+      const drain = async () => {
+        while (folder && parts.length) {
+          if (!root.open) throw Error('Backup cancelled');
+          await writeZipPart(folder, written + 1, parts[0]!);
+          written++;
+          parts.shift();
+          packs.textContent = '已写入 ' + written + ' 包';
+        }
+      };
       const ids = new Set<string>(),
         draftIds = new Set<string>();
-      const skipped = await store.archive.backup((group, p, meta, draftPass) => {
-        ids.add(p.id);
-        if (group.endsWith('drafts')) draftIds.add(p.id);
-        const name = p.name.replace(/[^一-鿿\w -]/g, '_').slice(0, 55);
-        add(group + '/' + ++files + '-' + name + '.hyshader', JSON.stringify(p));
-        if (draftPass) add('draft-meta/' + files + '.json', JSON.stringify({ pass: draftPass }));
-        if (meta) add('versions/' + files + '.json', JSON.stringify(meta));
-      }, include.checked);
+      const skipped = await store.archive.backup(
+        (group, p, meta, draftPass) => {
+          ids.add(p.id);
+          if (group.endsWith('drafts')) draftIds.add(p.id);
+          const name = p.name.replace(/[^一-鿿\w -]/g, '_').slice(0, 55);
+          add(group + '/' + ++files + '-' + name + '.hyshader', JSON.stringify(p));
+          if (draftPass) add('draft-meta/' + files + '.json', JSON.stringify({ pass: draftPass }));
+          if (meta) {
+            add('versions/' + files + '.json', JSON.stringify(meta));
+            versions.push({ id: p.id, version: meta.id, path: 'versions/' + files + '/' });
+          }
+        },
+        include.checked,
+        folder ? drain : undefined,
+      );
+      for (const v of versions) {
+        const data = await store.archive.versionFiles(v.id, v.version);
+        studio(v.path, v.id, data.saved ? (data as Parameters<typeof studio>[2]) : undefined, data.track);
+        await drain();
+      }
       // A read failure in an optional store must not discard the main project ZIP.
       const attachment = async <T>(key: string) => {
         try {
@@ -233,6 +259,7 @@ export async function storagePanel(store: GalleryStore, refresh: () => Promise<v
         );
         const track = await attachment('input:' + id);
         studio(path, id, scene, track);
+        await drain();
         if (draftIds.has(id)) {
           const draft = await attachment<NonNullable<typeof scene>>('scene-draft:' + id);
           if (draft) studio(path + 'draft/', id, draft, undefined);
@@ -251,7 +278,13 @@ export async function storagePanel(store: GalleryStore, refresh: () => Promise<v
       }
       add('learning.json', JSON.stringify(learning));
       finish(true);
+      await drain();
       if (!root.open) return;
+      if (folder) {
+        packs.textContent = folder.name + ' · 已写入 ' + written + ' 包，恢复时请选中所有分包。';
+        if (skipped.length) error.textContent = '部分记录未能备份 ' + skipped.join(', ');
+        return;
+      }
       packs.textContent =
         parts.length +
         L(' 包，共 ', ' ZIPs, total ') +

@@ -20,7 +20,7 @@ import {typescriptParser} from './typescriptLanguage.js';
 import {LANGUAGE_LABELS} from './model.js';
 import { hlslParser } from './hlslLanguage.js';
 
-export const BUILTINS = ['iResolution', 'iTime', 'iTimeDelta', 'iFrame', 'iFrameRate', 'iMouse', 'iGyro','iAudioBands','iOrientation','iAccelerometer','audioFFT','audioWave', 'iDate', 'iSampleRate', 'iChannelResolution', 'iChannelTime', 'iParams', 'iChannel0', 'iChannel1', 'iChannel2', 'iChannel3', 'iSampler', 'channel0', 'channel1', 'channel2', 'channel3'];
+export const BUILTINS = ['iResolution', 'iTime', 'iTimeDelta', 'iFrame', 'iFrameRate', 'iMouse', 'iGyro','iGesture','iAudioBands','iOrientation','iAccelerometer','audioFFT','audioWave', 'iDate', 'iSampleRate', 'iChannelResolution', 'iChannelTime', 'iParams', 'iChannel0', 'iChannel1', 'iChannel2', 'iChannel3', 'iSampler', 'channel0', 'channel1', 'channel2', 'channel3'];
 const keywords = new Set('fn var let const override struct return if else for while loop continuing break continue switch case default discard enable requires diagnostic true false'.split(' '));
 const types = /^(?:[fiub]32|f16|bool|vec[234][fhiu]?|mat[234]x[234][fh]?|array|ptr|atomic|sampler|texture_\w+)$/;
 export const wgslParser: StreamParser<{ depth: number }> = {

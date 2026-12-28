@@ -110,6 +110,8 @@ function parseTrack(item: { track?: unknown }) {
       !Number.isFinite(frame?.t) ||
       frame.t < 0 ||
       frame.t < previous ||
+      (frame.gesture !== undefined &&
+        (!Array.isArray(frame.gesture) || frame.gesture.length !== 3 || !frame.gesture.every(Number.isFinite))) ||
       !Array.isArray(frame.keyboard) ||
       frame.keyboard.length !== 96 ||
       !frame.keyboard.every((v: number) => Number.isInteger(v) && v >= 0 && v <= 255) ||
@@ -152,7 +154,20 @@ async function projectStep(entry: ProjectFile, all: Files): Promise<RestoreStep>
       const reason = ['before-conversion', 'before-restore', 'draft-checkpoint', 'saved'].includes(meta?.reason)
         ? meta.reason
         : 'before-restore';
-      return (archive) => archive.checkpoint(p, reason, pass, meta);
+      const path = 'versions/' + order + '/',
+        raw = all.get(path + 'scene.json'),
+        capture = all.get(path + 'input.json');
+      const scene = raw
+        ? await sceneData(
+            all,
+            path,
+            await json(raw),
+            { name: p.name, passes: p.passes.filter((v) => v.enabled).map((v) => v.id) },
+            true,
+          )
+        : undefined;
+      const files = { ...scene, ...(capture ? { track: parseTrack(await json(capture)) } : {}) };
+      return (archive) => archive.checkpoint(p, reason, pass, meta, raw || capture ? files : undefined);
     },
   };
 }

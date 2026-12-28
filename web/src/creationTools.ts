@@ -1,3 +1,4 @@
+import {deliveryOptions} from './deliveryOptions.js'
 import {snippetInfo,insertSnippet} from './snippets.js';
 import type {CodeId} from './model.js';
 import { icon } from './icons.js';
@@ -15,7 +16,7 @@ import {translateHlsl} from './hlsl.js';
 import {translateWgsl} from './wgsl.js';
 import {builtinTexture} from '../../shared/dist/domain/builtinTextures.js';
 import {DEFAULT_HYA_EXPORT,hyaExportOptions} from '../../shared/dist/domain/hyaExport.js';
-import {BatchZip} from './batchZip.js';
+import {diskOption,BatchZip} from './batchZip.js';
 import {compatibility} from './hyaCompatibility.js';
 const L=localizeText;
 export interface CreationPorts extends ProductPorts{library:CreationLibrary;selection():{text:string;from:number;to:number}}
@@ -134,6 +135,7 @@ export function installCreationTools(p:CreationPorts){
   checks.append(el('summary','导出兼容性检查'),status);
   checks.open=true;
   replay.field.disabled=!p.runtime()?.input.track.length;
+  const disk=diskOption(),delivery=deliveryOptions(p.app.snapshot());
   const variants=input('批量包含全部参数预设','','checkbox')
   const movie=action('下载 3 秒预览视频',async()=>{
     if(!player||player.signal.aborted)throw Error('请先预览 HYA')
@@ -148,7 +150,7 @@ export function installCreationTools(p:CreationPorts){
   const code=[sourceOf(project,'common'),...visual.map(v=>sourceOf(project,v.id))].join('\n').replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g,'');
   const notes:string[]=[];
   if(/\biGyro\b/.test(code))notes.push(L('陀螺仪需要播放器传入 readGyro，未提供时为零。','Gyroscope needs player readGyro, otherwise zero.'));
-  if(/\b(iAudio\w*|audioFFT|audioWave|iOrientation|iAccelerometer)\b/.test(code))notes.push(L('音频、加速度与姿态仅限工作台，导出值为零。','Audio, acceleration and orientation are studio only and export as zero.'));
+  if(/\b(iAudio\w*|audioFFT|audioWave|iGesture|iOrientation|iAccelerometer)\b/.test(code))notes.push(L('音频、双指手势、加速度与姿态仅限工作台，导出值为零。','Audio, acceleration and orientation are studio only and export as zero.'));
   if(hya)settings.append(budget,...notes.map(n=>el('p',n,'muted')));
   let projectBytes:number|undefined;
   const preflight=(issues:string[])=>{status.textContent=compatibility(p.app.state.project,issues,notes,Number(inputs[0]!.value),Number(inputs[1]!.value),p.runtime()?.status().bufferFormat).join('\n')};
@@ -214,6 +216,8 @@ export function installCreationTools(p:CreationPorts){
    view.error.textContent = t('正在编译并打包…');
    try {
     const {snapshot,matches:current}=p.app.renderingSnapshot();
+    const archive=new BatchZip();
+    if(multiple&&disk.field.checked)await archive.openFolder('ShaderLab-HYA');
     const matches=()=>current()&&view.root.isConnected;
     const options = hya ? hyaExportOptions({width:Number(inputs[0]!.value),height:Number(inputs[1]!.value),duration:Number(inputs[2]!.value),loop:loop.checked,unlimited:unlimited.checked}) : undefined;
     if(!hya && p.app.state.compile.acceptedRevision!==p.app.state.revision)await p.compile();
@@ -235,6 +239,8 @@ export function installCreationTools(p:CreationPorts){
      if (!matches()) throw Error(t('作品已修改，已取消导出'));
      const {createHyaAsset} = await import('./hyaPackage.js');
      if (!matches()) throw Error(t('作品已修改，已取消导出'));
+     const policy=await delivery.read(options!.duration,options!.unlimited===true,!!mode);
+     if(!matches())return;
      if(multiple){
       const list=sizes.field.value.trim().split(/[,，;\n]+/).map(item=>{
         const m=/^\s*(\d+)\s*[x×X]\s*(\d+)\s*$/.exec(item);
@@ -242,26 +248,25 @@ export function installCreationTools(p:CreationPorts){
         return hyaExportOptions({...options,width:Number(m[1]),height:Number(m[2])});
       });
       if(list.length>8||new Set(list.map(v=>v.width+'x'+v.height)).size!==list.length)throw Error(L('请填写 1–8 个不同的尺寸','Enter 1–8 distinct sizes'));
-      const archive=new BatchZip();
       const presets=variants.field.checked?manifest.presets:[]
       for(const [i,variant] of [undefined,...presets].entries())for(const size of list){
         if(!matches())return;
         const parameters=manifest.parameters.map(v=>({...v,value:variant?.values[v.slot]??v.value}))
-        const item=createHyaAsset({...snapshot,parameters},{...manifest,parameters},size,include.checked);
-        archive.add((variant?'preset-'+i+'-':'')+size.width+'x'+size.height+'-'+item.filename,item.bytes);
+        const item=createHyaAsset({...snapshot,parameters},{...manifest,parameters},size,include.checked,policy.metadata);
+        await archive.append((variant?'preset-'+i+'-':'')+size.width+'x'+size.height+'-'+item.filename,item.bytes);
         await new Promise(resolve=>setTimeout(resolve,0));
       }
-      if(matches()){archive.save(view.body,p.download,'ShaderLab-HYA');view.error.textContent=L('已导出 ','Exported ')+list.length*(1+presets.length)+' HYA';}
+      if(matches()){await archive.save(view.body,p.download,'ShaderLab-HYA');view.error.textContent=L('已导出 ','Exported ')+list.length*(1+presets.length)+' HYA';}
       return;
      }
-     const asset = createHyaAsset(snapshot, manifest, options, include.checked);
+     const asset = createHyaAsset(snapshot, manifest, options, include.checked,policy.metadata);
      stats.textContent='HYA · '+(asset.bytes.byteLength/1024).toFixed(1)+' KiB';
      try{localStorage.setItem(key,JSON.stringify({...options,startTime,lock:lock.checked,include:include.checked}));}catch{}
      if(mode){
        const {verify}=await import('./hyaVerify.js');
        if(!matches())return;
        player=new AbortController();
-       await verify(p,snapshot,asset,options!,startTime,replay.field.checked,mode==='pack',player,pair,matches);
+       await verify(p,snapshot,asset,options!,startTime,replay.field.checked,mode==='pack',player,pair,matches,policy);
        view.error.textContent='检测完成';return;
      }
      if(play){const {previewHya}=await import('./hyaPreview.js');if(!matches())return;player=new AbortController();canvas.hidden=false;const signal=player.signal;
@@ -302,7 +307,7 @@ export function installCreationTools(p:CreationPorts){
     movie.classList.add('hya-video')
     const check=action('多时间点检测 · JSON',()=>generate(false,false,'check')),pack=action('导出素材交付包',()=>generate(false,false,'pack'));
     check.id='hya-check';pack.id='hya-delivery';
-    view.body.append(preview,button,comparison,saveCover,movie,canvas,pair,cadence,description,settings,checks,replay.row,el('small','前 3 秒内按 30 FPS 重放，比较 5 帧。交付包包含 HYA、封面、WebM、参数与报告。'),check,pack,device,sizes.row,batch)
+    view.body.append(preview,button,comparison,saveCover,movie,canvas,pair,cadence,description,settings,checks,delivery.panel,replay.row,el('small','默认按 30 FPS 重放前 3 秒，比较 5 帧。交付包包含 HYA、封面、WebM、参数与报告。'),check,pack,device,sizes.row,disk.row,batch)
   }
   else view.body.append(field,select,description,button);
   update();

@@ -3,6 +3,7 @@ import type { KeyboardState } from './keyboardTexture.js';
 import type { GyroVector } from '../../shared/dist/domain/gyroscope.js';
 
 export type Sample = {
+  gesture?: GyroVector;
   t: number;
   mouse: number[];
   gyro: GyroVector;
@@ -15,6 +16,7 @@ export class StudioInput {
   mouse = [0.5, 0.5, 0, 0];
   spin: [number, number, number] = [0, 0, 0];
   gain = 1;
+  gesture: GyroVector=[1,0,0];
   keys = new Set<number>();
   track: (Sample & { keyboard: Uint8Array })[] = [];
   recording = false;
@@ -52,11 +54,11 @@ export class StudioInput {
     } else {
       this.replayIndex = -1;
       sample = {
-        t: time,
+        t: time,gesture:this.gesture,
         mouse: this.sim ? this.mouse : mouse,
         gyro: this.motion(sensor),
         acc: sensor.acceleration,
-        rotation: sensor.orientation,
+        rotation: this.sim?[...this.spin]:sensor.orientation,
         keys: this.sim ? [...this.keys] : [],
       };
     }
@@ -151,6 +153,7 @@ export class Spectrum {
     }
     data.set(sample.acc, 4100);
     data.set(sample.rotation, 4104);
+    data.set(sample.gesture??[1,0,0],4108);
     return data;
   }
   stop() {

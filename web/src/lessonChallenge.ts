@@ -45,6 +45,10 @@ export const concepts: Record<string, string> = {
 };
 export function diagnosticLesson(message: string) {
   if (/derivative|dpdx|dpdy|fwidth|uniform control flow|导数/i.test(message)) return 'functions';
+  if (/normalize|normal vector|法线/i.test(message))return 'normals';
+  if (/reflect|反射/i.test(message))return 'reflection';
+  if (/sin\b|cos\b|iTime|动画/i.test(message))return 'animation';
+  if (/smoothstep|\bmix\b|\bclamp\b/i.test(message))return 'functions';
   if (/texture|sampler|纹理|采样/i.test(message)) return 'textures';
   if (/channel|pass|反馈|通道/i.test(message)) return 'workflow-passes';
   if (/vector|vec[234]|swizzle|component|分量/i.test(message)) return 'coordinates';

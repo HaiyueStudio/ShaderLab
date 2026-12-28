@@ -52,7 +52,7 @@ export function findAcross(app: ShaderApplication, editor: EditorView, selectPas
       );
     }
   };
-  const apply = action(L('全部替换', 'Replace all'), () => {
+  const apply = action(L('全部替换', 'Replace all'), async () => {
     if (owner !== app.state.session || !query.field.value) return;
     if (mode === 'rename' && !isIdentifier(replace.field.value))
       throw Error(L('无效标识符', 'Invalid identifier'));
@@ -75,6 +75,8 @@ export function findAcross(app: ShaderApplication, editor: EditorView, selectPas
       return { id, code: parts.join('') + source.slice(last) };
     });
     if (!confirm(L('确认替换全部匹配项？', 'Replace all matches?') + ' ' + hits.length)) return;
+    await app.checkpoint();
+    if(!view.root.open||owner!==app.state.session)return;
     for (const change of changes) app.setSource(change.id, change.code, languageOf(project, change.id));
     selectPass(app.state.activePass);
     view.root.close();
