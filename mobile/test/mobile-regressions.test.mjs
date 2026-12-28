@@ -120,7 +120,7 @@ test('F077 automatic compile and scale stay guarded until an explicit command in
   assert.equal(editor.guarded, true);
 });
 test('F078 source-only history restore pairs draft and checkpoint with their own scene data', async () => {
-  const { NativeStudio } = load('studio');
+  const { NativeStudio } = load('studio',load('../../web/src/portablePack',{crc32,utf8Bytes}));
   const studio = new NativeStudio('p', () => {}),
     buttons = [];
   studio.camera.radius = 3;
@@ -224,7 +224,7 @@ test('F082 drag coalesces updates, releases exactly once, and cancels disposed w
 });
 
 test('F083 native writer splits big attachments, checks final size and reads one part at a time', async () => {
-  const codec = load('library-pack', { crc32, utf8Bytes });
+  const codec = load('../../web/src/portablePack', { crc32, utf8Bytes });
   const writes = [],
     file = { size: 0 },
     calls = [];

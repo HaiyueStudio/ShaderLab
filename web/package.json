@@ -19,7 +19,7 @@
     "preview": "npm run build:app && node ../scripts/run-editor-app-kit.mjs preview",
     "test": "npm run build:types && node --test test/*.test.mjs",
     "test:browser": "npm run build:app && npm run test:workbench && npm run test:studio && npm run test:tutorial && npm run test:continuity && node ../test/shared-ui/browser.mjs && node ../test/shared-ui/legacy-browser.mjs",
-    "test:workbench": "node test/workbench-browser.mjs && node test/hya-export-browser.mjs && node test/hya-clock-browser.mjs && node test/authoring-extensions-browser.mjs && node test/creative-tools-browser.mjs && node test/lan-browser.mjs",
+    "test:workbench": "node test/workbench-browser.mjs && node test/portable-browser.mjs && node test/hya-export-browser.mjs && node test/hya-clock-browser.mjs && node test/authoring-extensions-browser.mjs && node test/creative-tools-browser.mjs && node test/lan-browser.mjs",
     "test:continuity": "node test/continuity-browser.mjs && node test/workspace-authoring-browser.mjs",
     "test:tutorial": "node test/tutorial-interactive-browser.mjs && node test/tutorial-plots-browser.mjs",
     "test:studio": "node test/studio-browser.mjs && node test/advanced-browser.mjs && node test/production-flow-browser.mjs && node test/refinement-browser.mjs",

@@ -48,7 +48,7 @@ type Pipeline = {
 type PipelineCache = { samplers: GPUBindGroupEntry[]; code: string; common: string; dimensions: string; layout: GPUBindGroupLayout; pipeline: GPURenderPipeline; diagnostics: ShaderDiagnostic[] };
 type InputBinding = { views: GPUTextureView[]; group: GPUBindGroup };
 export type Prepared = {
-    gyro: boolean;
+    gyro: boolean;extended?:boolean;
     generation: number;
     project: ShaderProject;
     passes: Pipeline[];
@@ -71,6 +71,48 @@ export interface EmbeddedShaderPreview {
 }
 export class NativeShaderRuntime {
   studio?:NativeStudio;
+  private signals=new Float32Array(32);
+  private clearedSpectrum=true;
+  private touchExtent=[1,1];
+  azimuth=0;
+  audioInput?:import('./spectrum').AudioInput;
+  motion=false;
+  smoothing=.25;
+  private filtered=new Float32Array(12);
+  private baseline=new Float32Array(12);
+  simulation?:number[];
+  calibrate(){this.baseline.set(this.filtered)}
+  resetMotion(){this.baseline.fill(0);this.filtered.fill(0)}
+  enableMotion(value:boolean){this.motion=value;this.gyro?.stop();this.gyro=undefined;this.resetMotion();this.syncCamera()}
+  canListen(){return !this.dead&&this.captureVisible&&this.playing}
+  stopAudio(){
+    const a=this.audioInput;this.audioInput=undefined;
+    if(!a)return;
+    try{a.source.stop?.()}catch(e){console.warn('音频输入停止失败',e)}
+    if(!this.dead)this.invalidateInput()
+  }
+  private sampleInputs(time:number){
+    const out=this.signals;out.fill(0);
+    if(this.motion){
+      this.gyro?.motion?.(out);
+      for(let i=0;i<11;i++){
+        this.filtered[i]+=this.smoothing*(out[i]!-this.filtered[i]!);
+        out[i]=this.filtered[i]!-this.baseline[i]!
+      }
+    }
+    if(this.simulation)out.set(this.simulation,4);
+    this.studio?.pointer.write(out,this.touchExtent[0]!,this.touchExtent[1]!);
+    out[3]=this.pencil===undefined?0:1+this.pencil;out[7]=this.azimuth;
+    if(this.audioInput&&!this.studio?.replay&&!this.studio?.frozen){
+        const bins=this.audioInput.frame(time,out);
+        this.device.queue.writeBuffer(this.gestureBuffer!,144,bins);
+        this.clearedSpectrum=false;
+    }else if(!this.clearedSpectrum){
+        this.device.queue.writeBuffer(this.gestureBuffer!,144,new Float32Array(1024));
+        this.clearedSpectrum=true;
+    }
+    return out
+  }
   pencil?:number;
   private gestureBuffer?:GPUBuffer;
   private gestureData=new Float32Array(4);
@@ -253,7 +295,7 @@ export class NativeShaderRuntime {
     async initialize() {
         if (this.dead) return false;
         const d = this.device;
-        const createGestureBuffer=()=>d.createBuffer({size:16,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
+        const createGestureBuffer=()=>d.createBuffer({size:4240,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
         this.profiler=new PassProfiler(d,false); // Native bridge timestamp sampling is opt-in only after device qualification.
         this.sampler = d.createSampler({ minFilter: 'linear', magFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat' });
         this.frameLayout = d.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', minBindingSize: FRAME_BYTES } }] });
@@ -305,6 +347,24 @@ export class NativeShaderRuntime {
           return {...result,cube:sources.length===6,owned:true};
         }catch(e){result?.texture.destroy();throw e;}
     }
+    captureSurface?:()=>string;
+    orbitFrame(view:{radius:number;theta:number;phi:number},cycle:number){
+        this.camera.set(view.radius,view.theta+Math.PI*2*cycle,view.phi);
+    }
+    async capture(){
+        if(this.mode!=='scene')return this.readImage();
+        const url=await new Promise<string>((resolve,reject)=>{
+            const clean=()=>{clearTimeout(timer);this.engine.off('after-update',finish)};
+            const finish=()=>{clean();try{
+                const data=this.captureSurface?.();
+                if(!data?.startsWith('data:image/'))throw Error('设备不支持读取场景画面');
+                resolve(data)
+            }catch(e){reject(e)}};
+            const timer=setTimeout(()=>{clean();reject(Error('请先显示预览画布，再截取场景'))},5000);
+            this.engine.on('after-update',finish);this.requestFrame()
+        });
+        return this.image(url)
+    }
     async image(source: string): Promise<{
         width: number;
         height: number;
@@ -352,7 +412,7 @@ export class NativeShaderRuntime {
         const live=()=>{if(this.dead)throw Error('预览会话已失效。');};
         live();
         const generation = ++this.generation;
-        const next: Prepared = { gyro: usesGyro(snapshot), generation, project: snapshot, passes: [], images: new Map(), videos: new Map(), diagnostics: await refreshProjectSources(snapshot, this.hlsl, this.wgsl) };
+        const next: Prepared = { gyro: usesGyro(snapshot),extended:[snapshot.common,...snapshot.passes.map(p=>p.code)].some(code=>/\b(i(?:Accelerometer|Gravity|Orientation|Touches|TouchCount|PencilAzimuth|AudioBands|AudioLevel|Beat|BeatPhase)|audio(?:FFT|Wave))\b/.test(code)), generation, project: snapshot, passes: [], images: new Map(), videos: new Map(), diagnostics: await refreshProjectSources(snapshot, this.hlsl, this.wgsl) };
         live();
         if (next.diagnostics.length)
             throw new NativeCompileError(next.diagnostics);
@@ -379,7 +439,7 @@ export class NativeShaderRuntime {
                 const custom=!nativeModule&&pass.sampling?.some(Boolean);
                 if(nativeModule&&pass.sampling?.some(Boolean))next.diagnostics.push({pass:pass.id,line:1,column:1,severity:'warning',message:'HLSL / Slang · 使用默认纹理采样'});
                 const samplers=custom?channelSamplers(this.device,pass):[];
-                const layout = this.device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } }, ...binding.dimensions.map((viewDimension, i) => ({ binding: i + 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' as const, viewDimension } })),...samplers.map(({binding})=>({binding,visibility:GPUShaderStage.FRAGMENT,sampler:{type:'filtering' as const}})),{binding:9,visibility:GPUShaderStage.FRAGMENT,buffer:{type:"uniform",minBindingSize:16}}] });
+                const layout = this.device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } }, ...binding.dimensions.map((viewDimension, i) => ({ binding: i + 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' as const, viewDimension } })),...samplers.map(({binding})=>({binding,visibility:GPUShaderStage.FRAGMENT,sampler:{type:'filtering' as const}})),{binding:9,visibility:GPUShaderStage.FRAGMENT,buffer:{type:"uniform",minBindingSize:4240}}] });
                 const wrapped = wrapShader(pass, snapshot.common, snapshot.parameters,0,"native");
                 this.device.pushErrorScope('validation');
                 const module = this.device.createShaderModule({ label: 'ShaderLab.' + pass.id, code: custom?sampledCode(wrapped.code,pass):wrapped.code });
@@ -532,6 +592,7 @@ export class NativeShaderRuntime {
         this.dirty=true;
         return true;
     }
+    playRate=1;
     private render(delta: number, exportIndex?: number) {
         if (!this.active || this.dead)
             return;
@@ -542,7 +603,7 @@ export class NativeShaderRuntime {
         this.stepPending = false;
         let pendingEncoder: GPUCommandEncoder | undefined;
         if (advance || (this.dirty&&step!==undefined)) {
-            const dt = exportIndex!==undefined ? delta : advance ? Math.min(.1, Math.max(0, step??0)) : 0;
+            const dt = exportIndex!==undefined ? delta : advance ? Math.min(.1, Math.max(0, step??0))*(this.offscreenRendering?1:this.playRate) : 0;
             if(exportIndex!==undefined) {
                 this.frame=exportIndex;
                 this.time=exportIndex*delta;
@@ -556,12 +617,14 @@ export class NativeShaderRuntime {
             }
             const encoder = this.device.createCommandEncoder();
             const sensor=this.gyro?.read()??NO_GYRO;
-            const sample=this.studio?.sample(this.time,this.mouse.slice(),sensor,this.keyboard,this.offscreenRendering);
+            const extra=this.studio&&this.gestureBuffer&&(this.active.extended||this.studio.recording||this.audioInput||this.motion||this.simulation||!this.clearedSpectrum)?this.sampleInputs(this.time):undefined;
+            const sample=this.studio?.sample(this.time,this.mouse.slice(),sensor,this.keyboard,this.offscreenRendering,extra);
+            if(this.active.extended&&this.gestureBuffer)this.device.queue.writeBuffer(this.gestureBuffer,16,sample?.signals??this.signals.fill(0));
             this.uploadKeyboard();
             const gyro=sample?.gyro??sensor;
             if(this.gestureBuffer){
                 const signal=sample?.gesture??[1,0,0];
-                const tilt=this.pencil===undefined||this.studio?.replay||this.studio?.frozen?0:Math.fround(1+this.pencil)
+                const tilt=sample?.signals?.[3]??(this.pencil===undefined||this.studio?.replay||this.studio?.frozen?0:Math.fround(1+this.pencil))
                 if(tilt!==this.gestureData[3]||signal.some((v,i)=>Math.fround(v)!==this.gestureData[i])){
                     this.gestureData[3]=tilt;
                     this.gestureData.set(signal);this.device.queue.writeBuffer(this.gestureBuffer,0,this.gestureData);
@@ -674,7 +737,7 @@ export class NativeShaderRuntime {
     }
     touch(action:string,id:number,x:number,y:number,w:number,h:number){
         if(this.studio){
-            this.studio.pointer.update(action,id,x,y);
+            this.touchExtent=[w,h];this.studio.pointer.update(action,id,x,y);
             this.invalidateInput();
             if(action==='up'&&this.syncView())this.studio.changed();
         }
@@ -706,21 +769,21 @@ export class NativeShaderRuntime {
         }
     }
     invalidateInput(){this.dirty=true;this.requestFrame();}
-    releaseInput() { this.pencil=undefined;this.studio?.pointer.clear(); this.finishTouch(true); this.keyboard.release(); this.dirty = true; }
+    releaseInput() { this.playRate=1;this.pencil=undefined;this.studio?.pointer.clear(); this.finishTouch(true); this.keyboard.release(); this.dirty = true; }
     trimCaches(){this.pipelineCache.clear();this.inputBindings=new WeakMap();this.presentBindings=new WeakMap();this.policy?.pressure(Date.now());}
     private syncCamera() {
         const enabled = this.playing && this.captureVisible && !this.dead;
         this.cameraInput.configure(this.active ? cameraFacing(this.active.project) : null, enabled);
-        if (enabled && (this.active?.gyro||this.studio?.recording) && !this.offscreenRendering) {
-            try { this.gyro ??= startGyroscope(); }
+        if (enabled && (this.motion||this.active?.gyro||this.studio?.recording) && !this.offscreenRendering) {
+            try { this.gyro ??= startGyroscope(this.motion); }
             catch { /* No motion access. The frame keeps its zero vector. */ }
         } else {
             this.gyro?.stop();
             this.gyro = undefined;
         }
     }
-    setCaptureVisible(value: boolean) { if(value!==this.captureVisible)this.frameRate.reset();this.captureVisible = value; this.syncCamera(); }
-    setPlaying(value: boolean) { if(value!==this.playing){this.frameRate.reset();this.policy?.reset();}this.playing = value; this.syncCamera(); this.requestFrame(); }
+    setCaptureVisible(value: boolean) { if(value!==this.captureVisible)this.frameRate.reset();this.captureVisible = value;if(!value&&this.audioInput?.source.stop)this.stopAudio(); this.syncCamera(); }
+    setPlaying(value: boolean) { if(value!==this.playing){this.frameRate.reset();this.policy?.reset();}this.playing = value;if(!value&&this.audioInput?.source.stop)this.stopAudio(); this.syncCamera(); this.requestFrame(); }
     step() { this.setPlaying(false); this.stepPending = true; this.requestFrame(); }
     private resetClock(){
       if(this.studio)this.studio.cursor=-1;
@@ -755,7 +818,7 @@ export class NativeShaderRuntime {
     dispose() {
         if (this.dead) return;
         if(this.hold!==undefined)clearTimeout(this.hold);
-        this.dead = true; ++this.generation; this.orbit?.dispose();
+        this.dead = true;this.stopAudio(); ++this.generation; this.orbit?.dispose();
         if(this.subscribed){this.engine.off('update',this.onUpdate);this.subscribed=false;}
         // Host destroys the device immediately after this hook. Do not enqueue
         // a queue fence whose deferred callback would run on a destroyed device.

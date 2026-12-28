@@ -38,3 +38,28 @@ export function deviceLink(link: string) {
   if (!match) throw Error('请粘贴桌面端生成的完整设备链接');
   return { origin: match[1]!, token: match[2]! };
 }
+
+export const sizes = [
+  '512×512',
+  '1280×720',
+  '720×1280',
+  '1920×1080',
+  '1080×1920',
+  '1024×1024',
+  '2048×2048',
+  '自定义',
+] as const;
+export function movieSpec(width: number, height: number, seconds: number, fps: number, kind: string) {
+  if (![width, height].every((n) => Number.isInteger(n) && n >= 2 && n <= 2048 && !(n % 2)))
+    throw Error('宽高需为 2–2048 的偶数');
+  if (![15, 24, 25, 30, 60].includes(fps) || !(seconds >= 1 && seconds <= 60)) throw Error('请检查帧率与时长');
+  const frames = Math.round(seconds * fps);
+  if (kind !== 'MP4' && frames > 300) throw Error('图集或序列帧最多 300 帧');
+  return { width, height, frames, fps };
+}
+export function sampleFrames(text: string) {
+  const list = text.split(/[,，]/).map((t) => (t.trim() ? Number(t) : NaN));
+  if (list.length > 8 || list.some((n) => !Number.isInteger(n) || n < 0 || n > 600))
+    throw Error('请输入 1–8 个帧号，范围 0–600');
+  return [...new Set(list)].sort((a, b) => a - b);
+}

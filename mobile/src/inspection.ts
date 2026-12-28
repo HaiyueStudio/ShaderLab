@@ -77,3 +77,38 @@ export function stepFrame(time: number, fps: number, direction: number) {
   const position = time * fps;
   return Math.max(0, direction < 0 ? Math.ceil(position - 1e-6) - 1 : Math.floor(position + 1e-6) + 1);
 }
+
+export function magnify(data: ImageData, x: number, y: number) {
+  const width = 135,
+    pixels = new Uint8Array(width * width * 4);
+  for (let j = 0; j < width; j++)
+    for (let i = 0; i < width; i++) {
+      const u = Math.max(0, Math.min(data.width - 1, x + Math.floor(i / 15) - 4));
+      const v = Math.max(0, Math.min(data.height - 1, y + Math.floor(j / 15) - 4));
+      const from = 4 * (v * data.width + u),
+        at = 4 * (j * width + i);
+      if (Math.max(Math.abs(i - 67), Math.abs(j - 67)) === 8) pixels.set([255, 165, 30, 255], at);
+      else if (
+        data.raw &&
+        (!Number.isFinite(data.raw[from]) ||
+          !Number.isFinite(data.raw[from + 1]) ||
+          !Number.isFinite(data.raw[from + 2]) ||
+          !Number.isFinite(data.raw[from + 3]))
+      )
+        pixels.set([255, 0, 255, 255], at);
+      else pixels.set(data.pixels.subarray(from, from + 4), at);
+    }
+  return { width, height: width, pixels };
+}
+export function shaderCost(code: string) {
+  const src = mask(code);
+  const count = (re: RegExp) => src.match(re)?.length ?? 0;
+  return (
+    '采样调用 ' +
+    count(/\b(?:texture\w*|channel[0-3])\s*\(/g) +
+    ' · 循环 ' +
+    count(/\b(?:for|while|loop)\b/g) +
+    ' · 分支 ' +
+    count(/\b(?:if|switch)\b/g)
+  );
+}

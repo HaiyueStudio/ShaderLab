@@ -895,6 +895,13 @@ async function start() {
   bind('import-project', () => $<HTMLInputElement>('project-input').click());
   $<HTMLInputElement>('project-input').onchange = () => { void run(async () => {
     const input = $<HTMLInputElement>('project-input'), files=Array.from(input.files??[]),file = files[0]; input.value = ''; if (!file) return;
+    if(/\.hybackup$/i.test(file.name)){
+      if(files.length!==1)throw Error('每次请选择一个 App 工程包');
+      const {restoreMobile}=await import('./portableBridge.js');
+      const count=await restoreMobile(store,file);
+      if(count){await refreshSavedWorks();notice('已恢复 '+count+' 条记录到本地作品库')}
+      return;
+    }
     if(/\.zip$/i.test(file.name)){
       const {restoreBackup}=await import('./backupRestore.js');
       const warnings:string[]=[];let restored:string[]=[];
@@ -1031,6 +1038,13 @@ async function start() {
     parameters: () => { void run(productTools.parameters); },
     hya: () => { void run(() => creationTools.engineExport(true)); },
     project: () => { void run(() => { sharedUI?.controller.flushEdits(); exportProject(); }); },
+    portable:()=>void run(async()=>{
+      sharedUI?.controller.flushEdits();
+      const {toMobile}=await import('./portableBridge.js');
+      const doc=app.snapshot(),r=workspace.runtime;
+      if(r?.projectId!==doc.id)throw Error('请先运行当前作品');
+      download(toMobile(doc,r.sceneSnapshot(),r.input.track),basename()+'.hybackup','application/octet-stream')
+    }),
     full:()=>void run(async()=>{
       sharedUI?.controller.flushEdits();
       const snapshot=workspace.document.serialize(),name=basename();

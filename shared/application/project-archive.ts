@@ -410,7 +410,7 @@ export class ProjectArchive {
     })
   }
   /** Import into fresh IDs in a single transaction. Never trust archive keys, ownership or save tokens. */
-  async importBundle(records:readonly unknown[],entries:ReadonlyMap<string,unknown>,validateFiles:(files:VersionFiles)=>void){
+  async importBundle(records:readonly unknown[],entries:ReadonlyMap<string,unknown>,validateFiles:(files:VersionFiles,id:string)=>void){
     return this.backend.run(async tx=>{
       if(!records.length||records.length>5000)throw Error('无效的备份数量');
       const imported:string[]=[];
@@ -436,7 +436,7 @@ export class ProjectArchive {
             const ref=source.files?.[field]
             if(ref!==undefined)files[field]=read(ref)
           }
-          validateFiles(files)
+          validateFiles(files,id)
           const snap=await this.snapshot(tx,r,project)
           await this.attach(tx,r,snap,files)
           r.name=project.name

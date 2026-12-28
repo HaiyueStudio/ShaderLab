@@ -1,4 +1,5 @@
 "CFBundleDisplayName" = "ShaderLab";
-"NSMotionUsageDescription" = "iGyro を使用するシェーダーにデバイスの回転角速度を提供します。";
+"NSMotionUsageDescription" = "回転、加速度、重力、端末の姿勢をシェーダーに提供します。";
+"NSMicrophoneUsageDescription" = "有効にすると、マイクの音量と周波数を端末内で解析し、シェーダーの動きに反映します。";
 "NSCameraUsageDescription" = "選択した Buffer または Image エフェクトのテクスチャ入力に、カメラのリアルタイム映像を使います。映像はこのデバイス内でのみ処理します。";
 "NSPhotoLibraryAddUsageDescription" = "作成したシェーダー画像を写真に保存します。";

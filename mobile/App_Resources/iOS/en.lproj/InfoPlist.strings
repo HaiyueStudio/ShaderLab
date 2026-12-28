@@ -1,4 +1,5 @@
 "CFBundleDisplayName" = "ShaderLab";
-"NSMotionUsageDescription" = "Provide device rotation rates to shaders that use iGyro.";
+"NSMotionUsageDescription" = "Provide rotation, acceleration, gravity and orientation data to shaders.";
+"NSMicrophoneUsageDescription" = "When enabled, the app analyzes microphone levels and frequency data on this device to animate shaders.";
 "NSCameraUsageDescription" = "Use live camera video as a texture input for the Buffer or Image effect you select. Camera frames stay on this device.";
 "NSPhotoLibraryAddUsageDescription" = "Save the shader image you create to Photos.";

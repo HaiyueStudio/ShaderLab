@@ -1,6 +1,6 @@
 import { ApplicationSettings, Image, TextView } from '@nativescript/core';
 import { hasFeedback } from '../../../web/src/exportPlan.js';
-import { stepFrame } from '../inspection';
+import { stepFrame, magnify, shaderCost } from '../inspection';
 import { linkModules, type Module } from '../../../web/src/moduleLinker.js';
 import { urls } from '../../../web/src/projectAnalysis.js';
 import { languageOf } from '../../../shared/dist/domain/sourceLanguage.js';
@@ -67,6 +67,11 @@ function view(u: StudioUI) {
   image.height = 220;
   image.stretch = 'aspectFit';
   u.add(image);
+  const lens = new Image();
+  lens.height = 135;
+  lens.stretch = 'aspectFit';
+  u.add(lens);
+  u.label('轻点画面取样，放大周围 9 × 9 像素。浮点无效值标为洋红。');
   const info = u.label(''),
     x = u.input('U', 0.5),
     y = u.input('V', 0.5);
@@ -80,12 +85,30 @@ function view(u: StudioUI) {
   const draw = (data: Pixels) => {
     current = data;
     const point = inspectPixel(data, ...xy());
+    lens.imageSource = previewSource(u.r, magnify(data, point.x, data.height - 1 - point.y));
     info.text = data.width + ' × ' + data.height + ' · ' + JSON.stringify(point);
     image.imageSource = previewSource(
       u.r,
       grading(data, space(), number(ev, -16, 16), number(gamma, 0.1, 5), tone(), channel()),
     );
   };
+  image.on('tap', (raw) => {
+    if (!current || u.closed) return;
+    const e = raw as import('@nativescript/core').TapGestureEventData;
+    const bounds = image.getActualSize(),
+      scale = Math.min(bounds.width / current.width, bounds.height / current.height);
+    if (!(scale > 0)) return;
+    const a = (e.getX() - bounds.width / 2) / (current.width * scale) + 0.5,
+      b = (e.getY() - bounds.height / 2) / (current.height * scale) + 0.5;
+    if (a < 0 || b < 0 || a > 1 || b > 1) return;
+    x.text = a.toFixed(6);
+    y.text = b.toFixed(6);
+    try {
+      draw(current);
+    } catch (e) {
+      u.note(String(e));
+    }
+  });
   u.button('刷新取样和显示', () => {
     if (current) draw(current);
   });
@@ -100,6 +123,33 @@ export function debuggerPanel(u: StudioUI) {
     fps = u.input('步进 FPS', 30);
   const render = async () => preview.draw(await r.readImage(pass()));
   u.button('读取当前帧', render);
+  u.button('比较两个 Pass · 左右分隔', async () => {
+    const a = await r.readImage(pass()),
+      b = await r.readImage('image');
+    if (a.width !== b.width || a.height !== b.height) throw Error('请选择与 Image 相同分辨率的 Pass');
+    const pixels = b.pixels.slice();
+    for (let j = 0; j < a.height; j++) {
+      const pos = j * a.width * 4;
+      pixels.set(a.pixels.subarray(pos, pos + 4 * Math.floor(a.width / 2)), pos);
+    }
+    preview.draw({ width: a.width, height: a.height, pixels });
+    u.note('左侧 ' + pass() + ' · 右侧 Image');
+  });
+  u.button('分析各 Pass 的源码与 CPU 编码耗时', async () => {
+    const enabled = r.profiler.enabled;
+    r.profiler.enabled = true;
+    try {
+      await new Promise((done) => setTimeout(done, 400));
+      u.assert();
+      u.label('静态统计不展开循环。运行预览时采集 CPU 耗时。');
+      for (const p of u.app.state.project.passes.filter((p) => p.enabled)) {
+        const time = r.profiler.timings.find((t) => t.pass === p.id);
+        u.label(p.id + ' · ' + shaderCost(p.code) + (time ? ' · ' + time.milliseconds.toFixed(3) + ' ms' : ''));
+      }
+    } finally {
+      r.profiler.enabled = enabled;
+    }
+  });
   const step = async (delta: number) => {
     const rate = number(fps, 10, 120),
       status = r.status(),

@@ -1,3 +1,4 @@
+import { trackEditor } from './track-editor';
 import { Dialogs, Image, ImageSource, ApplicationSettings } from '@nativescript/core';
 import { NativeCanvasTextures } from '@haiyue/native/engine';
 import type { ShaderParameter, Ease } from '../../../shared/dist/domain/parameters.js';
@@ -42,6 +43,7 @@ export function plot(u: StudioUI, values: number[], dots: number[] = []) {
 type Keys = NonNullable<ShaderParameter['keys']>;
 const lock = new WeakMap<StudioUI, Set<number>>();
 export function timeline(u: StudioUI) {
+  const clipboard: { keys: Keys; kind?: string } = { keys: [] };
   const doc = u.app.snapshot(),
     params = doc.parameters ?? [];
   let selected = params[0]?.slot,
@@ -66,7 +68,8 @@ export function timeline(u: StudioUI) {
       u.note('已定位到 ' + t.toFixed(3) + ' s · 反馈缓存已重置');
     };
     const time = u.input('播放头 · 秒', cursor.toFixed(3));
-    u.slider(0, end, cursor, (t) => {
+    u.slider(0, 1000, Math.round((cursor * 1000) / end), (v) => {
+      const t = (v * end) / 1000;
       time.text = t.toFixed(3);
       if (p) u.note(p.name + ' = ' + animatedValue(p, t));
     });
@@ -148,6 +151,25 @@ export function timeline(u: StudioUI) {
     u.select('切换缓动', ['linear', 'in', 'out', 'smooth', 'hold', 'bezier'] as const, 'linear', (v) => {
       easingText.text = easing = v;
     });
+    u.button('预览贝塞尔曲线', () => {
+      const [a, b, c, d] = curve.text.split(',').map(Number);
+      if (![a, b, c, d].every((v) => Number.isFinite(v) && v! >= 0 && v! <= 1)) throw Error('请填写 4 个 0–1 的控制点');
+      const cubic = (t: number, x: number, y: number) => 3 * (1 - t) ** 2 * t * x + 3 * (1 - t) * t * t * y + t ** 3;
+      plot(
+        u,
+        Array.from({ length: 121 }, (_, i) => {
+          let l = 0,
+            h = 1;
+          for (let n = 0; n < 15; n++) {
+            const t = (h + l) / 2;
+            if (cubic(t, a!, c!) < i / 120) l = t;
+            else h = t;
+          }
+          return cubic((h + l) / 2, b!, d!);
+        }),
+      );
+      easingText.text = easing = 'bezier';
+    });
     for (const k of keys)
       u.button(k.time + ' s  ·  ' + k.value + '  ·  ' + (k.ease ?? 'linear'), () => {
         editing = k.time;
@@ -183,6 +205,7 @@ export function timeline(u: StudioUI) {
       const a = number(start, 0, 3600);
       return [a, number(finish, a, 3600)];
     };
+    trackEditor(u, p, end, time, seek, update, span, clipboard);
     const chosen = () => {
       const [a, b] = span();
       return new Set(keys.filter((k) => k.time >= a && k.time <= b).map((k) => k.time));
@@ -273,7 +296,34 @@ export function recordings(u: StudioUI) {
     play();
     await u.close();
   });
-  const fields = ['鼠标 X', '鼠标 Y', '陀螺仪 X', '陀螺仪 Y', '陀螺仪 Z', '缩放', '旋转', '压力', '按键数'];
+  const fields = [
+    '鼠标 X',
+    '鼠标 Y',
+    '陀螺仪 X',
+    '陀螺仪 Y',
+    '陀螺仪 Z',
+    '缩放',
+    '旋转',
+    '压力',
+    '按键数',
+    '加速度 X',
+    '加速度 Y',
+    '加速度 Z',
+    '俯仰',
+    '横滚',
+    '偏航',
+    '重力 X',
+    '重力 Y',
+    '重力 Z',
+    '低频',
+    '中频',
+    '高频',
+    '音量',
+    '起音',
+    '节拍相位',
+    '触点数',
+    '笔尖方位',
+  ];
   const selected = u.select('信号', fields, fields[0]!);
   const samples = () =>
     take.frames

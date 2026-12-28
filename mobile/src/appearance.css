@@ -12,3 +12,8 @@ Page.labLight .body Button.example-card-target { background-color:transparent; }
 Page.labLight .editor-code { background-color:#10132f; }
 Page.labLight .editor-preview { background-color:#151a39; }
 Page.labLight .editor-output-heading { background-color:#242752; }
+
+Page.largeType .body Label, Page.largeType .body Button, Page.largeType .body TextField { font-size:17; }
+Page.largeType .body Label.muted {font-size:15;}
+Page.largeType .body Label.section {font-size:21;}
+Page.labLight .editor-code Label, Page.labLight .editor-preview Label {color:#eef0ff;}

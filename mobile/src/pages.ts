@@ -1,3 +1,4 @@
+import {remedy} from './authoring'
 import {withTransfer,releaseTransfer} from './platform/temporary'
 import {bindAppearance} from './platform/appearance'
 import {dropFiles,indexProjects,widgetAvailable,widgetSnapshot,type Launch} from './platform/launch'
@@ -6,7 +7,7 @@ import {QuickControls} from './platform/quick-controls'
 import {design,designs,daily} from './creative'
 import {PRACTICE_STORAGE,PRACTICE_CHALLENGES,parsePracticeRecords} from '../../shared/dist/domain/practice.js'
 import {diagnosticLesson} from '../../web/src/lessonChallenge.js'
-import {manageLibrary,shareBundle} from './platform/library';
+import {dailyBackup,manageLibrary,shareBundle} from './platform/library';
 import {codeBar} from './platform/code-bar';
 import {manual,markRun,eventLog,manage,performancePanel} from './platform/performance';
 import {estimate} from './preview-policy';
@@ -40,7 +41,7 @@ import {openStudio} from './platform/studio-tools';
 import {NativeStudio} from './studio';
 import {showNativeDrafts,showNativeTrash,showNativeHistory,reviewNativeConversion} from './platform/recovery';
 import {EditorKeyboardHost,type EditorCommand} from './platform/editor-keyboard';
-import {openNativeSearch,focusNativeLine,nativeComposing,nativeSelection} from './platform/editor-tools';
+import {openNativeSearch,focusNativeLine,nativeComposing,nativeSelection,selectNativeRange} from './platform/editor-tools';
 import {validateRecovery} from './platform/recovery-validation';
 import {shaderPreviewModes} from '../../shared/dist/views/presentation.js';
 import {shaderAppearance,shaderTheme} from '../../shared/dist/views/presentation.js';
@@ -62,7 +63,7 @@ import { TrailingTask } from './platform/trailing-task';
 import { observeEditorDocument } from './platform/editor-document';
 import { validateNativeLifetimes } from './platform/lifecycle-validation';
 import { preparedPreview } from '../../shared/dist/ports/preparedPreview.js';
-import { ApplicationSettings, Application, Page, Frame, GridLayout, StackLayout, ScrollView, Label, Button, TextView, TextField, Switch, ActionBar, ActionItem, NavigationButton, Image, ImageSource, Color, Utils, knownFolders, path, File, Dialogs, isAndroid, type View, type TouchGestureEventData } from '@nativescript/core';
+import { ApplicationSettings, Application, Page, Frame, Slider, GridLayout, StackLayout, ScrollView, Label, Button, TextView, TextField, Switch, ActionBar, ActionItem, NavigationButton, Image, ImageSource, Color, Utils, knownFolders, path, File, Dialogs, isAndroid, type View, type TouchGestureEventData } from '@nativescript/core';
 import { Canvas } from '@nativescript/canvas';
 import { NativeRenderHost, NativeTouchInput, NativeCanvasTextures } from '@haiyue/native/engine';
 import { NativeDesktopInput } from '@haiyue/native/input/desktop';
@@ -251,7 +252,12 @@ export function galleryPage() {
     paintNativeIcon(search,'search',18,'12 center');
     search.paddingLeft=40;search.paddingRight=12;search.style.placeholderColor=new Color(shaderAppearance.color.muted);search.autocorrect=false;search.autocapitalizationType='none';search.returnKeyType='search';search.on('returnPress',()=>search.dismissSoftInput());
     GridLayout.setColumn(search,2);worksHeading.addChild(search);content.addChild(worksHeading);
-    const filters=button('筛选与排序',async()=>{const choice=await pickNative(filters,'筛选与排序',[{value:'favorite',label:t('只看收藏')},{value:'updated',label:t('最近更新')},{value:'oldest',label:t('最早更新')},{value:'name',label:t('按名称')},{value:'folder',label:t('文件夹')},{value:'tag',label:t('标签')},{value:'clear',label:t('清除筛选')}]);if(choice==='favorite')filter.favorites=!filter.favorites;else if(choice==='folder'||choice==='tag'){const value=await Dialogs.prompt({title:t(choice==='folder'?'文件夹':'标签'),defaultText:filter[choice]??'',okButtonText:t('确定'),cancelButtonText:t('取消')});if(value.result)filter[choice]=value.text.trim();}else if(choice==='clear'){filter.favorites=false;filter.folder='';filter.tag='';search.text='';}else if(choice)filter.sort=choice as NonNullable<LibraryFilter['sort']>;renderWorks();});content.addChild(filters);search.on('textChange',()=>{filter.query=search.text??'';renderWorks();});
+    let ordering='';
+    const folders=new StackLayout();folders.orientation='horizontal';
+    const strip=new ScrollView();strip.orientation='horizontal';strip.content=folders;content.addChild(strip);
+    const resume=button('继续上次创作',()=>lastOpen?.());let lastOpen:(()=>Promise<void>)|undefined;
+    resume.visibility='collapse';content.addChild(resume);
+    const filters=button('筛选与排序',async()=>{const choice=await pickNative(filters,'筛选与排序',[{value:'favorite',label:t('只看收藏')},{value:'updated',label:t('最近更新')},{value:'passes',label:'按 Pass 数量'},{value:'language',label:'按着色器语言'},{value:'oldest',label:t('最早更新')},{value:'name',label:t('按名称')},{value:'folder',label:t('文件夹')},{value:'tag',label:t('标签')},{value:'clear',label:t('清除筛选')}]);if(choice)ordering=choice;if(choice==='passes'||choice==='language'){}else if(choice==='favorite')filter.favorites=!filter.favorites;else if(choice==='folder'||choice==='tag'){const value=await Dialogs.prompt({title:t(choice==='folder'?'文件夹':'标签'),defaultText:filter[choice]??'',okButtonText:t('确定'),cancelButtonText:t('取消')});if(value.result)filter[choice]=value.text.trim();}else if(choice==='clear'){filter.favorites=false;filter.folder='';filter.tag='';search.text='';}else if(choice)filter.sort=choice as NonNullable<LibraryFilter['sort']>;renderWorks();});content.addChild(filters);search.on('textChange',()=>{filter.query=search.text??'';renderWorks();});
     const works = new HYNativeCardGrid({minCardWidth:260,maxColumns:3,gap:12});works.id='gallery-works';
     content.addChild(button('作品管理、备份与导出中心',()=>manageLibrary(p,projects,refresh)));
     content.addChild(works);
@@ -265,11 +271,20 @@ export function galleryPage() {
         const version=++refreshVersion;
         const result=await projects.listSummaries();
         if(!galleryActive||version!==refreshVersion)return;
-        worksCache=result.works;if(!result.unreadable.length||!ApplicationSettings.getBoolean('shaderlab.spotlight',false))void indexProjects(worksCache.map(w=>w.project));unreadableWorks=result.unreadable.length;renderWorks();
+        worksCache=result.works;
+        if(worksCache.length)void dailyBackup(projects).catch(e=>{if(galleryActive)console.warn('本机备份失败',e)});
+        folders.removeChildren();for(const item of new Set(['',...worksCache.map(w=>w.project.library?.folder??'')])){
+           folders.addChild(button(item||'全部文件夹',()=>{filter.folder=item;renderWorks()}))
+        }
+        if(!result.unreadable.length||!ApplicationSettings.getBoolean('shaderlab.spotlight',false))void indexProjects(worksCache.map(w=>w.project));unreadableWorks=result.unreadable.length;renderWorks();
     }
     function renderWorks() {
         if(!galleryActive)return;
         const version=++renderVersion,items:View[]=[],saved=filterLibrary(worksCache,filter);
+        if(ordering==='passes')saved.sort((a,b)=>b.passCount-a.passCount);
+        if(ordering==='language')saved.sort((a,b)=>a.imageLanguage.localeCompare(b.imageLanguage));
+        lastOpen=undefined;resume.visibility='collapse';
+        const last=ApplicationSettings.getString('library.lastId','');
         if(unreadableWorks)items.push(label(t('有 {count} 个作品暂时无法读取，原始数据已保留。',{count:unreadableWorks}),'muted',false));
         if(!saved.length&&!unreadableWorks)items.push(label('点击编辑器里的“保存”，作品才会出现在这里。','muted'));
         for(const work of saved) {
@@ -279,6 +294,15 @@ export function galleryPage() {
         const art=new GridLayout();art.backgroundColor=new Color(shaderAppearance.color.input);const image=new Image();image.stretch='aspectFill';image.accessibilityHidden=true;image.id='work-preview-'+project.id;art.addChild(image);
         const placeholder=label('正在生成预览…','muted');placeholder.textAlignment='center';placeholder.verticalAlignment='middle';art.addChild(placeholder);card.addChild(art);
         const show=(url:string)=>{try{const source=ImageSource.fromBase64Sync(url.slice(url.indexOf(',')+1));if(!source||source.width<=0)return false;image.imageSource=source;placeholder.visibility='collapse';return true;}catch{return false;}};
+        if(!work.usesCamera&&!manual(project.id)&&!ApplicationSettings.getBoolean('shaderlab.reduceMotion',false))art.on('longPress',()=>{
+            if(!galleryActive||version!==renderVersion)return;
+            if(!previews||previews.closed)previews=new NativeGalleryPreviews(root,projects,id=>{
+                if(manual(id))return;
+                const k='shaderlab.thumbnail.'+id;ApplicationSettings.setBoolean(k,true);
+                return ()=>ApplicationSettings.remove(k)
+            });
+            previews.enqueue(project.id,url=>{if(version===renderVersion)show(url)},()=>{},true)
+        });
         if(work.usesCamera)placeholder.text=t('暂无预览');
         else if(!thumbnail||!show(thumbnail)){
             if(manual(project.id))placeholder.text='安全模式 · 不自动生成预览';
@@ -309,9 +333,12 @@ export function galleryPage() {
                     if(choice==='draft'){navigate(()=>editorPage(draft.project,false,draft.pass,draft.identity));return;}
                 }
                 const savedProject=await currentProject();
-                if(galleryActive)navigate(()=>editorPage(savedProject));
+                const pass=ApplicationSettings.getString('library.lastPass','image');
+                const target=last===project.id&&pass&&savedProject.passes.some(p=>p.enabled&&p.id===pass)?pass as CodeId:undefined;
+                if(galleryActive)navigate(()=>editorPage(savedProject,false,target));
             }finally{opening=false;}
         };
+        if(last===project.id){lastOpen=openWork;resume.text='继续创作 · '+project.name;resume.visibility='visible'}
         const open=button('',openWork,'example-card-target',false);open.accessibilityLabel=project.name;footer.addChild(open);
         const openArt=button('',openWork,'example-card-target',false);openArt.accessibilityHidden=true;art.addChild(openArt);
         const remove = imageButton('trash','删除作品',()=>deleteProject(project));
@@ -482,6 +509,11 @@ class MobileEditor {
     private loadStudio(recovered?:string){
       this.quick?.hide(true);
       if(this.studio){
+        if(this.runtime){
+          this.runtime.stopAudio?.()
+          this.runtime.enableMotion?.(false)
+          this.runtime.simulation=undefined
+        }
         this.guarded=this.guarded||manual(this.session.project.id);
         if(this.guarded){this.audio?.pause();this.runtime?.setPlaying(false);this.syncCapture()}
       }
@@ -518,22 +550,33 @@ class MobileEditor {
     private previewVisible = true;
     private foreground = true;
     private statsAt=0;private fullPreview=false;private previousPane?:MobilePane;private fullscreenButton?:HYNativeButton;private previewControls?:GridLayout;private previewOutput?:Button;private playbackBar?:GridLayout;
-    private productPorts():NativeProductPorts{return{page:this.page,app:this.session.application,runtime:()=>this.runtime,compile:()=>this.compile(),changed:()=>this.draft(),flush:()=>this.shared?.controller.flushEdits(),fullscreen:()=>this.presentation()};}
-    private async studioTools(){
+    private productPorts():NativeProductPorts{return{page:this.page,app:this.session.application,runtime:()=>this.runtime,compile:()=>this.compile(),changed:()=>this.draft(),flush:()=>this.shared?.controller.flushEdits(),advanced:()=>this.studioTools(true),fullscreen:()=>this.presentation()};}
+    private async studioTools(exports:boolean|'timeline'|'debug'=false){
       this.shared?.controller.flushEdits();await this.loaded;
       const runtime=this.runtime;if(!runtime?.studio)throw Error('请等待预览初始化');
       openStudio({...this.creationPorts(),projects,studio:this.studio,renderer:runtime,imageDataUrl,
         refresh:()=>{this.showSource();this.renderChannels();this.draft();},
         jump:(id,line)=>{this.session.pass=id;this.showSource();this.select('code');setTimeout(()=>{if(!this.disposed)focusNativeLine(this.editor,line,1);},80);},
-        history:()=>this.history()});
+        history:()=>this.history()},exports);
     }
     private creationPorts():NativeCreationPorts{
       const hlsl:HlslTranslator=(source,options)=>this.compiler.hlsl(source,options);
       const builtin=async(id:string)=>dataUrl(path.join(knownFolders.currentApp().path,'assets',builtinTexture(id).file),'image/png');
       return{...this.productPorts(),library:projects.creations,selection:()=>{const r=nativeSelection(this.editor);return (this.editor.text??'').slice(r.start,r.end);},open:async project=>{if(this.session.dirty)await this.session.application.saveDraft();this.session.open(project);await this.loadStudio();this.showSource();this.renderChannels();this.draft();await this.compile();},manifest:project=>createEngineManifest(project,hlsl,this.wgslCompiler,builtin),package:(project,target)=>createEnginePackage(project,hlsl,this.wgslCompiler,builtin,target)};
     }
-    private presentation(){this.editor.dismissSoftInput();this.fullPreview=!this.fullPreview;if(this.fullPreview){this.previousPane=this.pane;this.select('preview');}else{this.select(this.previousPane??'preview');this.previousPane=undefined;}this.root.getChildAt(0).visibility=this.fullPreview?'collapse':'visible';this.status.visibility=this.fullPreview?'collapse':'visible';this.syncPreviewChrome();this.layout();}
-    private syncPreviewChrome(){if(this.fullscreenButton){this.fullscreenButton.backgroundImage='~/assets/gallery-actions/'+(this.fullPreview?'fullscreen-exit':'fullscreen')+'.png';this.fullscreenButton.accessibilityLabel=t(this.fullPreview?'退出全屏':'全屏预览');}if(this.previewControls){this.previewControls.columns=this.fullPreview?'44':'110,8,44';this.previewControls.width=this.fullPreview?44:162;if(this.fullscreenButton)GridLayout.setColumn(this.fullscreenButton,this.fullPreview?0:2);}if(this.modeButton)this.modeButton.visibility=this.fullPreview?'collapse':'visible';if(this.previewOutput)this.previewOutput.visibility=this.fullPreview?'collapse':'visible';if(this.playbackBar)this.playbackBar.visibility=this.fullPreview?'collapse':'visible';this.preview.padding=this.fullPreview?0:8;}
+    private hud?:Label
+    private clean=false
+    private immersiveGestures=ApplicationSettings.getBoolean('lab.gestures',false)
+    private gestureTimer?:ReturnType<typeof setTimeout>
+    private immersion(){
+      if(!this.fullPreview)return
+      this.clean=!this.clean
+      if(this.previewControls)this.previewControls.visibility=this.clean?'collapse':'visible'
+      if(this.quick){this.quick.hide();this.quick.button.visibility=this.clean?'collapse':'visible'}
+      if(this.hud)this.hud.visibility=this.clean?'collapse':'visible'
+    }
+    private presentation(){clearTimeout(this.gestureTimer);if(this.runtime)this.runtime.playRate=1;if(this.clean)this.immersion();this.editor.dismissSoftInput();this.fullPreview=!this.fullPreview;if(this.fullPreview){this.previousPane=this.pane;this.select('preview');}else{this.select(this.previousPane??'preview');this.previousPane=undefined;}this.root.getChildAt(0).visibility=this.fullPreview?'collapse':'visible';this.status.visibility=this.fullPreview?'collapse':'visible';this.syncPreviewChrome();this.layout();}
+    private syncPreviewChrome(){if(this.fullscreenButton){this.fullscreenButton.backgroundImage='~/assets/gallery-actions/'+(this.fullPreview?'fullscreen-exit':'fullscreen')+'.png';this.fullscreenButton.accessibilityLabel=t(this.fullPreview?'退出全屏':'全屏预览');}if(this.previewControls){this.previewControls.columns=this.fullPreview?'44':'110,8,44';this.previewControls.width=this.fullPreview?44:162;if(this.fullscreenButton)GridLayout.setColumn(this.fullscreenButton,this.fullPreview?0:2);}if(this.modeButton)this.modeButton.visibility=this.fullPreview?'collapse':'visible';if(this.previewOutput)this.previewOutput.visibility=this.fullPreview?'collapse':'visible';if(this.playbackBar)this.playbackBar.visibility=this.fullPreview?'collapse':'visible';this.preview.padding=this.fullPreview?0:8;if(this.hud)this.hud.visibility=this.fullPreview?'visible':'collapse';}
 
     private playingButton!: Button;
     private unlisten = () => { };
@@ -676,7 +719,8 @@ class MobileEditor {
         const saveOff=this.shared?this.shared.controller.subscribe(state=>saveIndicator(state)+':'+saveMessage(state),()=>this.syncTabSaveState()):this.session.application.subscribe(()=>this.syncTabSaveState());
         const compileLabel=()=>{const status=this.session.application.state.compile.status;this.compileState.text=t(status==='ready'?'已编译':status==='compiling'?'正在编译…':status==='failed'?'编译失败':'代码已修改');this.compileState.color=new Color(status==='failed'?shaderAppearance.color.danger:status==='ready'?shaderAppearance.color.saved:shaderAppearance.color.muted);this.outputLog.visibility=status==='failed'||this.outputExpanded?'visible':'collapse';this.codeChrome?.setErrors(this.session.application.state.compile.diagnostics.filter(d=>d.pass===this.session.pass&&d.severity==='error').map(d=>d.line));};
         const compileOff=this.session.application.select(state=>state.compile.status,compileLabel);
-        const localeOff=onLocaleChange(()=>{compileLabel();this.renderChannels();this.syncTabSaveState();this.updateMode();this.localizeCodeActions?.();});
+        const localeOff=onLocaleChange(()=>{compileLabel();this.renderChannels();if(this.rail?.visibility==='visible')this.wideControls(true,true)
+        this.syncTabSaveState();this.updateMode();this.localizeCodeActions?.();});
         this.unlisten = () => { dropOff();stopLifecycle();localeOff();compileOff();saveOff();stateOff(); };
         this.layout();
     }
@@ -697,7 +741,7 @@ class MobileEditor {
             this.dispose(); });
         const lowMemory=()=>{this.runtime?.trimCaches();eventLog('内存警告');this.message('内存紧张，已清理预览缓存')};
         Application.on(Application.lowMemoryEvent,lowMemory);
-        const suspend = () => {this.guard();if(this.studio.recording)this.studio.changed();if(this.session.dirty)void this.session.application.saveDraft().catch(error=>this.message(String(error)));this.foreground = false; this.shared?.suspend(); this.audio?.pause(); this.runtime?.releaseInput(); this.syncCapture(); };
+        const suspend = () => {this.guard();if(this.studio.recording)this.studio.changed();if(this.session.dirty)void this.session.application.saveDraft().catch(error=>this.message(String(error)));clearTimeout(this.gestureTimer);if(this.runtime)this.runtime.playRate=1;this.foreground = false; this.shared?.suspend(); this.audio?.pause(); this.runtime?.releaseInput(); this.syncCapture(); };
         Application.on(Application.suspendEvent, suspend);
         const resume = () => { if(this.runtime?.status().ready)this.guard(this.session.project.id); this.foreground = true; this.shared?.resume(); this.syncCapture(); };
         Application.on(Application.resumeEvent, resume);
@@ -759,6 +803,17 @@ class MobileEditor {
           this.session.application.dispatch({type:'preview.play',value:playing})
           if(playing)this.startSound();else this.audio?.pause()
         })
+        const hud=this.hud=label('','muted',false)
+        hud.visibility='collapse';hud.verticalAlignment='top';hud.horizontalAlignment='left';hud.margin=8;hud.padding=8;hud.backgroundColor=new Color('#bb101122')
+        hud.on('tap',()=>void perform(async()=>{
+          const c=await pickNative(hud,'全屏设置',[
+           {label:this.immersiveGestures?'关闭全屏手势':'启用单击隐藏、双击播放和长按慢放',value:'gesture'},
+           {label:'横向画幅',value:'wide'},{label:'纵向画幅',value:'tall'},{label:'自适应',value:'auto'}
+          ])
+          if(c==='gesture'){this.immersiveGestures=!this.immersiveGestures;ApplicationSettings.setBoolean('lab.gestures',this.immersiveGestures)}
+          else if(c){this.stage=c;this.layout()}
+        }))
+        surface.addChild(hud)
         surface.addChild(this.quick.button);surface.addChild(this.quick.panel)
         const playback=this.playbackBar=new GridLayout();playback.columns='*,auto';playback.className='editor-playback';const toolbar=new GridLayout();playback.addChild(toolbar);this.shared.mount('toolbar',toolbar);
         const stats=new StackLayout();stats.verticalAlignment='middle';stats.paddingLeft=4;this.time.fontSize=11;this.fps.fontSize=11;this.time.textAlignment=this.fps.textAlignment='right';stats.addChild(this.time);stats.addChild(this.fps);GridLayout.setColumn(stats,1);playback.addChild(stats);GridLayout.setRow(playback,1);this.preview.addChild(playback);
@@ -793,7 +848,61 @@ class MobileEditor {
         GridLayout.setRow(help, 3);
         this.preview.addChild(help);
     }
+    private stage='auto';
     private floating=false;
+    private rail?:ScrollView;
+    private divider?:Label;
+    private railShown=ApplicationSettings.getBoolean('shaderlab.rail',true)
+    private railKey=''
+    private wideControls(wide:boolean,split:boolean){
+      if(split&&!this.divider){
+        const grip=this.divider=label('⋮','section',false)
+        grip.width=18;grip.margin=0;grip.horizontalAlignment='right';grip.verticalAlignment='middle';grip.height=72;grip.textAlignment='center';grip.style.zIndex=40;grip.backgroundColor=new Color('#343765')
+        grip.accessibilityLabel='拖动调整预览宽度'
+        let base=0
+        grip.on('pan',raw=>{
+         const e=raw as import('@nativescript/core').PanGestureEventData
+         if(e.state===1)base=this.preview.getActualSize().width
+         if(e.state===2){
+           this.ratio=Math.min(.68,Math.max(.32,(base+e.deltaX)/Math.max(1,this.panes.getActualSize().width-(this.rail?.visibility==='visible'?208:0))))
+           this.layout()
+         }
+         if(e.state===3)ApplicationSettings.setNumber('shaderlab.split',this.ratio)
+        })
+        this.panes.addChild(grip)
+      }
+      if(this.divider)this.divider.visibility=split?'visible':'collapse'
+      if(this.rail)this.rail.visibility=wide?'visible':'collapse'
+      if(!wide)return
+      if(!this.rail){this.rail=new ScrollView();GridLayout.setColumn(this.rail,2);this.panes.addChild(this.rail)}
+      const app=this.session.application,ps=app.state.project.parameters??[]
+      const key=JSON.stringify([app.state.session,this.session.tabs,this.session.pass,ps])
+      if(key===this.railKey)return
+      this.railKey=key
+      const list=new StackLayout();list.padding=8;this.rail.content=list
+      list.addChild(label('工程 · Pass','section'))
+      for(const pass of this.session.tabs)list.addChild(button((pass===this.session.pass?'● ':'')+PASS_LABELS[pass],()=>{this.session.pass=pass;this.showSource();this.renderChannels();this.layout()},'',false))
+      list.addChild(button('参数与预设',()=>{nativeParameters(this.productPorts())}))
+      for(const p of ps){
+       if(p.kind!=='float')continue
+       const title=label(p.name+' · '+p.value,'muted',false),slider=new Slider()
+       slider.minValue=0;slider.maxValue=Math.ceil((p.max!-p.min!)/p.step!);slider.value=Math.round((Number(p.value)-p.min!)/p.step!)
+       slider.accessibilityLabel=p.name
+       slider.on('valueChange',()=>{
+         if(this.disposed||this.rail?.content!==list)return
+         const value=Number(Math.min(p.max!,p.min!+Math.round(slider.value)*p.step!).toFixed(7))
+         const params=(app.snapshot().parameters??[]).map(v=>v.slot===p.slot?{...v,value}:v)
+         const change=app.configureParameters(params)
+         title.text=p.name+' · '+value
+         if(change.recompile)void perform(()=>this.compile());else this.runtime?.setParameters(params)
+         this.draft()
+       })
+       list.addChild(title);list.addChild(slider)
+      }
+      list.addChild(button('时间轴与关键帧',()=>this.studioTools('timeline')))
+      list.addChild(button('调试与取色',()=>this.studioTools('debug')))
+      list.addChild(button('导出队列',()=>this.studioTools(true)))
+    }
     private ratio=ApplicationSettings.getNumber('shaderlab.split',0);
     private miniScale=ApplicationSettings.getNumber('shaderlab.miniScale',.45);
     private miniHandle?:Label;
@@ -801,8 +910,9 @@ class MobileEditor {
     private miniY=0;
     private async chooseLayout(){
       if(this.wideLayout){
-        const choice=await pickNative(this.editor,'预览宽度',[35,45,55,65].map(n=>({value:String(n),label:n+'%'})))
-        if(choice){this.ratio=Number(choice)/100;ApplicationSettings.setNumber('shaderlab.split',this.ratio)}
+        const choice=await pickNative(this.editor,'预览宽度',[...[35,45,55,65].map(n=>({value:String(n),label:n+'%'})),{value:'rail',label:'显示 / 隐藏宽屏侧栏'}])
+        if(choice==='rail'){this.railShown=!this.railShown;ApplicationSettings.setBoolean('shaderlab.rail',this.railShown)}
+        else if(choice){this.ratio=Number(choice)/100;ApplicationSettings.setNumber('shaderlab.split',this.ratio)}
       }else{
         if(!this.previewSurface)return;
         this.floating=!this.floating;this.select('code')
@@ -876,12 +986,22 @@ class MobileEditor {
         this.highlighter = bindShaderHighlight(this.editor, () => this.session.language);
         const bar=codeBar(this.editor,()=>this.session.language,source=>{
             this.session.setSource(source);this.showSource();this.draft()
-        },()=>void perform(()=>this.chooseLayout()));
+        },()=>void perform(()=>this.chooseLayout()),{
+ app:this.session.application,page:this.page,compile:()=>this.compile(),tools:()=>void perform(()=>this.codeTools(this.editor)),
+ jump:(id,line)=>{this.session.pass=id;this.showSource();this.renderChannels();focusNativeLine(this.editor,line)}
+ });
         this.code.rows='auto,auto,*,auto,auto,auto';
         GridLayout.setRow(bar,5);this.code.addChild(bar)
         this.editor.on('textChange', () => { if (this.changing)
             return; try {
             const before=this.session.source,after=this.editor.text??'';if(before===after)return;let start=0,endBefore=before.length,endAfter=after.length;while(start<endBefore&&start<endAfter&&before[start]===after[start])start++;while(endBefore>start&&endAfter>start&&before[endBefore-1]===after[endAfter-1]){endBefore--;endAfter--;}
+            if(after.slice(start,endAfter)==='\n'&&endBefore===start&&!nativeComposing(this.editor)){
+              const indent=(before.slice(0,start).split('\n').at(-1)?.match(/^\s*/)?.[0]??'')+(/[({[]\s*$/.test(before.slice(0,start))?'  ':'')
+              if(indent){
+                const next=after.slice(0,endAfter)+indent+after.slice(endAfter)
+                this.session.setSource(next);this.showSource();this.draft();selectNativeRange(this.editor,endAfter+indent.length);return
+              }
+            }
             const group=Math.max(endBefore-start,endAfter-start)<=4&&!/[\n\r]/.test(before.slice(start,endBefore)+after.slice(start,endAfter));
             this.session.setSource(after,this.session.language,group);
             this.draft();
@@ -911,7 +1031,9 @@ class MobileEditor {
         else if(choice==='声音'){if(this.audio?.playing)this.audio.pause();else this.startSound();}
         else if(choice==='Shader 键盘')this.keyboard();
     }
-    private showSource() { this.changing = true; this.editor.text = this.session.source; this.language.text = LANGUAGE_LABELS[this.session.language]; this.language.accessibilityLabel = this.language.text; this.tabs.removeChildren();this.activeCodeTab=undefined;
+    private showSource() {
+        if(!this.validate){ApplicationSettings.setString('library.lastId',this.session.project.id);ApplicationSettings.setString('library.lastPass',this.session.pass)}
+        this.changing = true; this.editor.text = this.session.source; this.language.text = LANGUAGE_LABELS[this.session.language]; this.language.accessibilityLabel = this.language.text; this.tabs.removeChildren();this.activeCodeTab=undefined;
         for (const id of this.session.tabs) {
             const tab=button(PASS_LABELS[id], () => { this.session.pass = id; this.showSource(); this.renderChannels(); }, '');
             nativeTab(tab,id===this.session.pass);tab.on('loaded',()=>nativeTab(tab,id===this.session.pass));
@@ -964,7 +1086,10 @@ class MobileEditor {
         if(this.previewSurface){
             this.preview.rows=split?'auto,auto,auto,*':'*,auto,auto';
             const height=split?Math.max(120,Math.round(Math.min(Math.max(120,bounds.height-channelHeight-72),(bounds.width*layout.previewFraction-16)*.75))):'auto';
-            if(this.previewSurface.height!==height)this.previewSurface.height=height;
+            if(this.fullPreview&&this.stage!=='auto'){
+              const ratio=this.stage==='wide'?16/9:9/16,w=Math.min(bounds.width,ratio*bounds.height)
+              this.previewSurface.width=w;this.previewSurface.height=w/ratio
+            }else{this.previewSurface.width='auto';if(this.previewSurface.height!==height)this.previewSurface.height=height;}
         }
         this.navigation.visibility=split||this.fullPreview?'collapse':'visible';if(this.codeRun)this.codeRun.visibility=split?'collapse':'visible';
         const moved=this.wideLayout!==split||this.channelScroll.parent!==(split?this.preview:this.panes);
@@ -976,7 +1101,9 @@ class MobileEditor {
         const channelSize=split?channelHeight:'auto';if(this.channelScroll.height!==channelSize)this.channelScroll.height=channelSize;
         if(moved||columnsChanged)this.renderChannels();
         for(const {pane,view} of this.paneButtons)nativeTab(view,this.pane===pane,true);
-        this.panes.columns=split?Math.round(layout.previewFraction*100)+'*,'+Math.round((1-layout.previewFraction)*100)+'*':'*';
+        const rail=split&&bounds.width>=1060&&this.railShown
+        this.panes.columns=split?Math.round(layout.previewFraction*100)+'*,'+Math.round((1-layout.previewFraction)*100)+'*'+(rail?',208':''):'*';
+        this.wideControls(rail,split);
         this.preview.visibility=mini||split||this.pane==='preview'?'visible':'collapse';this.code.visibility=split||this.pane==='code'?'visible':'collapse';this.codeChrome?.setVisible(this.code.visibility==='visible');this.channelScroll.visibility=split||this.pane==='channels'?'visible':'collapse';GridLayout.setColumn(this.code,split?1:0);
         const visible=this.preview.visibility==='visible';if(this.previewVisible!==visible){this.previewVisible=visible;this.syncCapture();if(!visible)this.hiddenRelease=this.host?.pausePresentation();else{this.hiddenRelease?.();this.hiddenRelease=undefined;this.host?.requestFrame();}}
     }
@@ -985,9 +1112,16 @@ class MobileEditor {
             return;
         this.canvas.on('touch',raw=>{
           const event=raw as TouchGestureEventData;
+          if(this.fullPreview&&this.immersiveGestures&&this.runtime){
+            const r=this.runtime
+            clearTimeout(this.gestureTimer)
+            if(event.action==='down')this.gestureTimer=setTimeout(()=>{if(!this.disposed&&this.fullPreview)r.playRate=.2},460)
+            if(event.action==='up'||event.action==='cancel')r.playRate=1
+          }
           const point=isAndroid?undefined:event.getActivePointers()[0]?.ios as UITouch|undefined;
           const force=isAndroid?event.android?.getPressure?.():point?.maximumPossibleForce?point.force/point.maximumPossibleForce:0;
           if(this.runtime)this.runtime.pencil=point?.type===2&&event.action!=='up'&&event.action!=='cancel'?Math.PI/2-point.altitudeAngle:undefined
+          if(this.runtime)this.runtime.azimuth=point&&this.runtime.pencil!==undefined?point.azimuthAngleInView(point.view):0
           this.studio.pointer.pressure=event.action==='up'||event.action==='cancel'?0:Math.min(1,Math.max(0,force||0));
         });
         this.touch = new NativeTouchInput(this.canvas, event => { if (!['down', 'move', 'up', 'cancel'].includes(event.action)) {
@@ -999,6 +1133,7 @@ class MobileEditor {
         let owner:NativeShaderRuntime|undefined,sound:NativeSoundStream|undefined;
         const touch=this.touch;let desktop:NativeDesktopInput|undefined;
         this.host = new NativeRenderHost(this.canvas, text => {if(this.canvas===bound)this.message(text)}, { diagnosticName: 'shaderlab', diagnosticIntervalFrames: 0, canvasInput: this.touch.target as unknown as HTMLCanvasElement, needsAnimationFrame: () => this.previewVisible && ((this.runtime?.playing ?? false)||!!this.runtime?.hasPendingGpuWork), prepareScene: async (engine) => { if(guiComparisonRequested())this.guiFrameProbe=installFrameProbe(engine); if(this.disposed||bound!==this.canvas)return;const runtime = owner = this.runtime = new NativeShaderRuntime(engine, () => this.host?.requestFrame(), (this.touch!.orbitTarget ?? this.touch!.target) as unknown as HTMLCanvasElement, (code, options) => this.compiler.hlsl(code, options), undefined, this.wgslCompiler); this.runtime.onCameraError = message => { this.message(message); this.shared?.controller.report(message); }; this.syncCapture(); configurePreviewExperiment(this.runtime, engine); if(!await runtime.initialize()||this.disposed||this.runtime!==runtime)return;runtime.setMSAA(preferences().msaa);await this.loaded;if(this.disposed||this.runtime!==runtime)return;
+        runtime.captureSurface=()=>{if(this.disposed||this.canvas!==bound||!this.foreground)throw Error('画布已关闭');return bound.toDataURL('image/png')};
         const monitor=this.validate?undefined:manage(runtime);
         if(!this.validate)void engine.device.lost?.then(()=>{
             if(this.disposed||bound!==this.canvas)return;
@@ -1006,7 +1141,7 @@ class MobileEditor {
             this.message('图形设备已断开。可从预览与诊断重建。');
             if(this.foreground)void perform(()=>this.rebuild());
         });
-        runtime.onFrame=()=>{const state=runtime.status(),now=Date.now();monitor?.(now);if(state.playing&&now<this.statsAt)return;this.statsAt=now+250;const text=state.playing&&!state.fps?'— FPS':`${Math.round(state.fps)} FPS`;if(this.fps.text!==text)this.fps.text=text;const time=state.time.toFixed(2)+' s';if(this.time.text!==time)this.time.text=time;}; this.audio = sound = new NativeSoundStream((start, count) => runtime.sound(start, count), message => this.message(message)); try {
+        runtime.onFrame=()=>{const state=runtime.status(),now=Date.now();monitor?.(now);if(state.playing&&now<this.statsAt)return;this.statsAt=now+250;if(this.fullPreview&&this.hud&&!this.clean)this.hud.text=Math.round(state.fps)+' FPS · '+state.width+'×'+state.height+' · '+(state.fps?(1000/state.fps).toFixed(1):'—')+' ms/帧 · 设置';const text=state.playing&&!state.fps?'— FPS':`${Math.round(state.fps)} FPS`;if(this.fps.text!==text)this.fps.text=text;const time=state.time.toFixed(2)+' s';if(this.time.text!==time)this.time.text=time;}; this.audio = sound = new NativeSoundStream((start, count) => runtime.sound(start, count), message => this.message(message)); try {
                 if(this.guarded){runtime.setPlaying(false);this.message('安全模式 · 已暂停自动运行。请检查源码后点击运行。');}
                 else await this.compile();
             }
@@ -1015,7 +1150,21 @@ class MobileEditor {
             } return { product: 'ShaderLab', passes: this.session.tabs }; }, bindInput: () => ({ suspend: () => { this.touch?.suspend(); this.desktop?.suspend(); this.runtime?.releaseInput(); }, resume: () => { this.touch?.resume(); this.desktop?.resume(); }, dispose: () => { touch.dispose(); desktop?.dispose(); }, snapshot: () => touch.snapshot() }), disposeScene: () => { this.guiFrameProbe?.dispose(); sound?.dispose(); owner?.dispose(); } });
         const names = ['ArrowLeft', 'ArrowUp', 'ArrowRight', 'ArrowDown', ' ', ...'abcdefghijklmnopqrstuvwxyz', ...'0123456789'];
         desktop=this.desktop = new NativeDesktopInput(this.canvas, { bindings: names.map(key => ({ key })), enabled: () => this.previewVisible && !this.disposed, onKey: event => { const code = keyCode(event.key); this.pulse(code); return true; } });
-        this.canvas.on('tap', () => this.desktop?.focus());
+        let lastTap=0
+        this.canvas.on('tap',()=>{
+          this.desktop?.focus()
+          if(!this.fullPreview||!this.immersiveGestures)return
+          const now=Date.now()
+          if(now-lastTap<290){
+            lastTap=0
+            const value=!this.session.application.state.playing
+            this.session.application.dispatch({type:'preview.play',value})
+            if(value)this.startSound();else this.audio?.pause()
+          }else{
+            lastTap=now
+            setTimeout(()=>{if(lastTap===now&&!this.disposed&&this.fullPreview&&this.immersiveGestures)this.immersion()},300)
+          }
+        })
         if(nativeLanguagesRequested())void validateNativeLanguages({page:this.page,app:this.session.application,store:projects,runtime:()=>this.runtime,language:this.language,editor:this.editor,sync:()=>this.showSource(),codePane:()=>this.select('code'),previewPane:()=>this.select('preview'),disposed:()=>this.disposed});
         else if(this.validate&&guiComparisonRequested()){
             const run=async()=>{while(!this.runtime||!this.guiFrameProbe){if(this.disposed)return;await new Promise(r=>setTimeout(r,50));}
@@ -1083,6 +1232,7 @@ class MobileEditor {
           this.startSound();
           if(this.startWithControls){this.startWithControls=false;this.quick?.show()}
         }else{
+          items.addChild(label(remedy(this.diagnostics.text),'muted'))
           const lesson=diagnosticLesson(this.diagnostics.text)
           if(lesson)items.addChild(button('查看相关教程',()=>this.page.frame.navigate({create:()=>tutorialChapter(lesson)})))
         }
@@ -1197,7 +1347,7 @@ class MobileEditor {
         body.addChild(label('按住虚拟按键，写入 256 × 3 键盘纹理。', 'muted'));
         keyboardRows(body,()=>this.runtime);
     hyShowNativeOverlay(this.page,{title:t('Shader 键盘'),content:body,theme:shaderTheme,kind:'sheet',height:600,closeLabel:t('关闭'),onClosed:()=>{if(!this.disposed){this.runtime?.releaseInput();this.host?.requestFrame();}}}); }
-    private async tools(anchor:View) { const choice=await pickNative(anchor,'作品操作',['创作工作台','预览与诊断','创作素材库','导出到引擎','导出 HYA 素材','参数与预设','整理作品','画面与 Pass 调试','分享与展示','投稿官方示例','重命名','导出作品','导入作品','保存截图到照片','分享截图','分享作品卡片',...(!isAndroid&&widgetAvailable()?['更新桌面快照','清除桌面快照']:[]),'导出 Sound WAV'].map(value=>({value,label:t(value)}))); if (choice === '重命名') {
+    private async tools(anchor:View) { const choice=await pickNative(anchor,'作品操作',['创作工作台','预览与诊断','创作素材库','导出到引擎','导出 HYA 素材','参数与预设','整理作品','画面与 Pass 调试','分享与展示','投稿官方示例','重命名','导出作品','导入作品','保存截图到照片','分享截图','分享作品卡片','设为作品封面',...(!isAndroid&&widgetAvailable()?['更新桌面快照','清除桌面快照']:[]),'导出 Sound WAV'].map(value=>({value,label:t(value)}))); if (choice === '重命名') {
         const result = await Dialogs.prompt({ title: t('作品名称'), defaultText: this.session.project.name, okButtonText: t('确定'), cancelButtonText: t('取消') });
         if (result.result) { this.session.application.dispatch({type:'project.rename',name:result.text.trim()||'Untitled shader'}); if(!this.shared)this.title.text=result.text; }
     }
@@ -1208,7 +1358,13 @@ class MobileEditor {
       }
     }
     else if(choice==='清除桌面快照'){widgetSnapshot();this.message('已清除快照，等待系统刷新')}
-    else if(choice==='分享作品卡片')await this.screenshot(true,true);
+    else if(choice==='设为作品封面'){
+if(!this.runtime?.status().ready||this.session.dirty||cameraFacing(this.session.project))throw Error('请先保存并运行不含相机的工程');
+const project=this.session.application.snapshot(),url=await projectThumbnail(this.runtime,true);
+if(!await projects.updateThumbnail(project,url))throw Error('工程已更改，请重新保存');
+this.message('已更新作品封面')
+}
+else if(choice==='分享作品卡片')await this.screenshot(true,true);
     else if(choice==='预览与诊断')performancePanel(this.page,this.runtime,()=>void perform(()=>this.rebuild()));
     else if(choice==='创作工作台')await this.studioTools();else if(choice==='创作素材库')await nativeCreationLibrary(this.creationPorts());
     else if(choice==='导出到引擎')nativeEngineExport(this.creationPorts());else if(choice==='导出 HYA 素材')nativeEngineExport(this.creationPorts(),true);
@@ -1243,7 +1399,7 @@ class MobileEditor {
     }
     }
     private async screenshot(share: boolean,card=false) { if (!this.runtime)
-        throw Error('预览尚未就绪'); const image = await this.runtime.readImage(), raster = new NativeCanvasTextures(this.runtime.engine.device); try {
+        throw Error('预览尚未就绪'); const image = await this.runtime.capture(), raster = new NativeCanvasTextures(this.runtime.engine.device); try {
         const caption=card?Math.max(48,Math.round(image.width*.135)):0;
         const canvas = raster.createCanvas2D(image.width, image.height+caption), ctx = canvas.getContext('2d');
         if (!ctx)
@@ -1275,7 +1431,7 @@ class MobileEditor {
     lifecycleReferences(){const device=this.runtime?.engine.device as any,context=(this.canvas as any)._gpuContext;return Object.fromEntries(Object.entries({editor:this,page:this.page,canvas:this.canvas,host:this.host,runtime:this.runtime,engine:this.runtime?.engine,device,nativeDevice:device?.native,queue:device?.queue,nativeQueue:device?.queue?.native,context,nativeContext:context?.native}).filter(([,value])=>!!value).map(([key,value])=>[key,new WeakRef(value!)]));}
     lifecycleProbe(){return {disposed:this.disposed,pageLoaded:this.page.isLoaded,pageNative:!!this.page.nativeViewProtected,canvasNative:!!this.canvas.nativeViewProtected,engineState:this.runtime?.engine.state,frame:this.runtime?.status().frame??0,shared:this.shared?.diagnostics(),scheduledCallbacks:this.host?.renderingSnapshot().scheduledCallbacks};}
     private dispose() { if (this.disposed)
-        return; this.disposed = true; this.guard(); this.quick?.hide(true); this.highlighter?.dispose();this.codeChrome?.dispose(); if (this.layoutTimer)
+        return; this.disposed = true;clearTimeout(this.gestureTimer); this.guard(); this.quick?.hide(true); this.highlighter?.dispose();this.codeChrome?.dispose(); if (this.layoutTimer)
         clearTimeout(this.layoutTimer);this.channelDrawer?.close(); this.draftTask.dispose(); if(this.session.dirty)void this.saveStudioDraft(this.session.application.snapshot(), this.session.pass,this.session.application.state.session).catch(() => { });else if(this.edited)void projects.ready().then(()=>projects.archive.discardDraft(this.session.project.id,this.session.application.state.session)).catch(()=>{});
         // Finish frame/device cleanup before PlatformView
         // removal tears down the native Canvas context.

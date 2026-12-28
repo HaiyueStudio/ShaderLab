@@ -36,6 +36,8 @@ var<private> iGyro: vec3f;
 var<private> iAccelerometer: vec3f;
 var<private> iOrientation: vec3f; var<private> iGesture: vec3f; var<private> iPencil: vec2f;
 var<private> iAudioBands: vec3f;
+var<private> iGravity: vec3f; var<private> iTouches: array<vec2f,4>; var<private> iTouchCount:i32;
+var<private> iPencilAzimuth:f32; var<private> iAudioLevel:f32; var<private> iBeat:f32; var<private> iBeatPhase:f32;
 var<private> iDate: vec4f;
 var<private> iSampleRate: f32;
 var<private> iChannelResolution: array<vec3f, 4>;
@@ -59,10 +61,10 @@ export function wrapShader(pass: RenderPass, common = '', parameters?:readonly S
   let header = HEADER;
   const signals=studio===true && pass.id!=='sound';
   const gesture=studio==='native' && pass.id!=='sound';
-  if(gesture)header+='\n@group(2) @binding(9) var<uniform> hy_gesture:vec4f;\n';
+  if(gesture)header+='\nstruct HyInputs {xyz:vec3f,w:f32,acc:vec4f,ori:vec4f,gravity:vec4f,touch01:vec4f,touch23:vec4f,bands:vec4f,beat:vec4f,spare:vec4f,audio:array<vec4f,256>}\n@group(2) @binding(9) var<uniform> hy_gesture:HyInputs;\n';
   if(signals)header+='\n@group(2) @binding(9) var iAudio: texture_2d<f32>;\n';
   for(const [name,y] of [['audioFFT',0],['audioWave',1]] as const)
-    header+='\nfn '+name+'(x:f32)->f32 {return '+(signals?'textureLoad(iAudio,vec2i(i32(clamp(x,0.,1.)*511.),'+y+'),0).x':'0.0')+';}\n';
+    header+='\nfn '+name+'(x:f32)->f32 {return '+(gesture?'hy_gesture.audio['+(y*128)+'+i32(clamp(x,0.,1.)*511.)/4][i32(clamp(x,0.,1.)*511.)%4]':signals?'textureLoad(iAudio,vec2i(i32(clamp(x,0.,1.)*511.),'+y+'),0).x':'0.0')+';}\n';
   resolveChannelBindings(pass, common).dimensions.forEach((dimension, index) => {
     if (dimension !== 'cube') return;
     header = header.replace(`var iChannel${index}: texture_2d<f32>`, `var iChannel${index}: texture_cube<f32>`);
@@ -93,7 +95,7 @@ export function wrapShader(pass: RenderPass, common = '', parameters?:readonly S
   iFrameRate = hy_uniforms.timing.z;
   iSampleRate = hy_uniforms.timing.w;
   iMouse = hy_uniforms.mouse;
-  ${gesture?'iGesture=hy_gesture.xyz; iPencil=select(vec2f(0.), vec2f(hy_gesture.z,hy_gesture.w-1.),hy_gesture.w>=1.);':''}${signals?'iAudioBands=textureLoad(iAudio,vec2i(0,2),0).xyz; iAccelerometer=textureLoad(iAudio,vec2i(1,2),0).xyz; iOrientation=textureLoad(iAudio,vec2i(2,2),0).xyz; iGesture=textureLoad(iAudio,vec2i(3,2),0).xyz;':''}
+  ${gesture?'iGesture=hy_gesture.xyz; iGravity=hy_gesture.gravity.xyz;iTouchCount=i32(hy_gesture.gravity.w);iTouches=array<vec2f,4>(hy_gesture.touch01.xy,hy_gesture.touch01.zw,hy_gesture.touch23.xy,hy_gesture.touch23.zw);iAccelerometer=hy_gesture.acc.xyz;iOrientation=hy_gesture.ori.xyz;iPencilAzimuth=hy_gesture.ori.w;iAudioBands=hy_gesture.bands.xyz;iAudioLevel=hy_gesture.bands.w;iBeat=hy_gesture.beat.x;iBeatPhase=hy_gesture.beat.y; iPencil=select(vec2f(0.), vec2f(hy_gesture.xyz.z,hy_gesture.w-1.),hy_gesture.w>=1.);':''}${signals?'iAudioBands=textureLoad(iAudio,vec2i(0,2),0).xyz; iAccelerometer=textureLoad(iAudio,vec2i(1,2),0).xyz; iOrientation=textureLoad(iAudio,vec2i(2,2),0).xyz; iGesture=textureLoad(iAudio,vec2i(3,2),0).xyz;':''}
   iGyro = vec3f(hy_uniforms.channelResolution[0].w, hy_uniforms.channelResolution[1].w, hy_uniforms.channelResolution[2].w);
   iDate = hy_uniforms.date;
   for (var i = 0u; i < 4u; i++) {

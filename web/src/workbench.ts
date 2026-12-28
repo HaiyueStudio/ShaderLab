@@ -9,6 +9,7 @@ export function installWorkbench(options: {
   hya(): void;
   project(): void;
   full():void;
+  portable():void;
   engine(): void;
   glsl(): void;
   image(): void;
@@ -60,6 +61,7 @@ export function installWorkbench(options: {
     ['hya', '导出 HYA 素材', 'Shader · 参数 · 纹理', options.hya],
     ['project', '工程文件', '.hyshader', options.project],
     ['full','完整工程','ZIP · 场景 · 输入录制',options.full],
+    ['mobile','App 工程包','.hybackup · 当前作品与录制',options.portable],
     ['engine', '引擎组件', 'ZIP', options.engine],
     ['glsl', '导出到 Shadertoy', 'GLSL', options.glsl],
     ['image', '保存 PNG 图像', 'PNG', options.image],

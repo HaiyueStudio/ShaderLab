@@ -1,4 +1,13 @@
-import { File, Switch, GridLayout, Dialogs, type Page } from '@nativescript/core';
+import {
+  ApplicationSettings,
+  knownFolders,
+  path,
+  File,
+  Switch,
+  GridLayout,
+  Dialogs,
+  type Page,
+} from '@nativescript/core';
 import { transferPath, withTransfer } from './temporary';
 import { readBundle, writeBundle } from './library-io';
 import { validateAttachments, PACK_LIMIT } from '../library-pack';
@@ -24,7 +33,17 @@ export async function restoreBundle(file: string, store: MobileProjects) {
   if (
     !(await Dialogs.confirm({
       title: '恢复 ' + records.length + ' 个作品记录？',
-      message: '将以新编号导入，保留原作品。仅打开你信任的备份。恢复后首次打开将暂停预览。',
+      message:
+        records
+          .slice(0, 6)
+          .map((r) => String((r as { name?: string })?.name ?? '').slice(0, 60))
+          .join('\n') +
+        '\n' +
+        mb(File.fromPath(file).size) +
+        ' · ' +
+        entries.size +
+        ' 份附件\n' +
+        '将以新编号导入，保留原作品。仅打开你信任的备份。恢复后首次打开将暂停预览。',
       okButtonText: '恢复',
       cancelButtonText: '取消',
     }))
@@ -33,6 +52,29 @@ export async function restoreBundle(file: string, store: MobileProjects) {
   const ids = await store.archive.importBundle(records, entries, validateAttachments);
   for (const id of ids) markRun(id, true);
   return ids.length;
+}
+const autoKey = 'library.daily',
+  stamp = 'library.lastBackup';
+let writing = false;
+const localFile = (slot: number) => path.join(knownFolders.documents().path, 'library-' + slot + '.hybackup');
+export async function dailyBackup(store: MobileProjects, force = false) {
+  if (writing) throw Error('备份写入中');
+  if (
+    !force &&
+    (!ApplicationSettings.getBoolean(autoKey, false) || Date.now() - ApplicationSettings.getNumber(stamp, 0) < 86400000)
+  )
+    return;
+  writing = true;
+  try {
+    const slot = 1 - ApplicationSettings.getNumber('library.slot', 0);
+    const output = localFile(slot);
+    if (File.exists(output)) await File.fromPath(output).remove();
+    await writeBundle(output, await store.archive.bundle());
+    ApplicationSettings.setNumber('library.slot', slot);
+    ApplicationSettings.setNumber(stamp, Date.now());
+  } finally {
+    writing = false;
+  }
 }
 export async function manageLibrary(page: Page, store: MobileProjects, refresh: () => Promise<void>) {
   await store.ready();
@@ -134,6 +176,25 @@ export async function manageLibrary(page: Page, store: MobileProjects, refresh: 
       'muted',
     ),
   );
+  const daily = new Switch();
+  daily.checked = ApplicationSettings.getBoolean(autoKey, false);
+  daily.on('checkedChange', () => ApplicationSettings.setBoolean(autoKey, daily.checked));
+  ui.addChild(text('每天进入作品库后自动备份一次 · 本机轮换保留两份，卸载会丢失'));
+  ui.addChild(daily);
+  const last = ApplicationSettings.getNumber(stamp, 0);
+  if (last) ui.addChild(text('最近本机备份 · ' + new Date(last).toLocaleString()));
+  add('立即备份到本机', async () => {
+    await dailyBackup(store, true);
+    note.text = '已写入本机备份';
+  });
+  add('恢复最近本机备份', async () => {
+    const file = localFile(ApplicationSettings.getNumber('library.slot', 0));
+    if (!File.exists(file) || !ApplicationSettings.getNumber(stamp, 0)) throw Error('暂无本机备份');
+    if (await restoreBundle(file, store)) {
+      await refresh();
+      await reload();
+    }
+  });
   add('整库备份', () => shareBundle(store));
   add('备份选中作品', () =>
     shareBundle(

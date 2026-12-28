@@ -1,21 +1,25 @@
 import { duplicateProject } from '../../../shared/dist/domain/library.js';
-import { ApplicationSettings, getFileAccess, File, Dialogs } from '@nativescript/core';
+import { StackLayout, ApplicationSettings, getFileAccess, File, Dialogs } from '@nativescript/core';
 import { pickFile, dataUrl } from '../files';
 import { inspectProject, compactAssets, references, urls } from '../../../web/src/projectAnalysis.js';
 import { withControl } from '../../../shared/dist/domain/parameters.js';
 import { StudioUI, number, type StudioPorts } from './studio-ui';
 import { delivery, queue } from './delivery';
+import { inputs } from './inputs';
 import { device } from './device';
 import { modules, debuggerPanel, texturePanel } from './studio-debug';
 import { timeline, recordings } from './timeline';
 import { defaults } from '../studio';
-export function openStudio(p: StudioPorts) {
-  return new StudioUI(p, home);
+export function openStudio(p: StudioPorts, exports: boolean | 'timeline' | 'debug' = false) {
+  const ui = new StudioUI(p, home);
+  if (exports) ui.show(exports === 'debug' ? debuggerPanel : exports === 'timeline' ? timeline : queue);
+  return ui;
 }
 function home(u: StudioUI) {
   const tools: [string, string, () => unknown][] = [
     ['创作', '场景、UV 与手势', () => u.show(scene)],
     ['创作', '复合参数与驱动', () => u.show(controls)],
+    ['创作', '音频、传感器与触控', () => u.show(inputs)],
     ['创作', 'WGSL 模块库', () => u.show(modules)],
     ['动画', '时间轴与动画片段', () => u.show(timeline)],
     ['动画', '交互录制与回放', () => u.show(recordings)],
@@ -52,6 +56,20 @@ function home(u: StudioUI) {
   const write = (key: string, names: string[]) => ApplicationSettings.setString('studio.' + key, names.join('|'));
   const pins = read('pins'),
     history = read('recent');
+  const query = u.input('搜索工具');
+  const matches = new StackLayout();
+  u.add(matches);
+  query.on('textChange', () => {
+    matches.removeChildren();
+    const key = query.text?.trim().toLowerCase();
+    if (!key) return;
+    for (const [group, name, run] of tools)
+      if ((group + name).toLowerCase().includes(key)) {
+        const b = u.button(name, run);
+        (b.parent as import('@nativescript/core').StackLayout).removeChild(b);
+        matches.addChild(b);
+      }
+  });
   const draw = (item: (typeof tools)[number]) => {
     const [, name, run] = item;
     const btn = u.button(name, () => {

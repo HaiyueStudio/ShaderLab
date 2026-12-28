@@ -2,8 +2,8 @@ import type { VersionFiles } from '../../shared/dist/application/project-archive
 import type { KeyboardState } from '../../web/src/keyboardTexture.js';
 import type { GyroVector } from '../../shared/dist/domain/gyroscope.js';
 import type { Transform } from '../../web/src/meshTools.js';
-export type NativeFrame = { t: number; mouse: number[]; gyro: GyroVector; gesture: GyroVector; keyboard: Uint8Array };
-export type Take = { name: string; frames: NativeFrame[] };
+import { pack, unpack, type NativeFrame, type Take } from '../../web/src/portablePack.js';
+export { pack, unpack, validateTrack, type NativeFrame, type Take } from '../../web/src/portablePack.js';
 export const defaults = (): Transform => ({ x: 1, y: 1, u: 0, v: 0, angle: 0, wire: false });
 export class PointerState {
   private points = new Map<number, [number, number]>();
@@ -32,68 +32,21 @@ export class PointerState {
     const t = theta - this.angle;
     this.gesture = [d / this.start, Math.atan2(Math.sin(t), Math.cos(t)), this.pressure];
   }
+  write(out: Float32Array, w: number, h: number) {
+    let n = 0;
+    for (const [x, y] of this.points.values()) {
+      if (n === 4) break;
+      out[12 + n * 2] = x / Math.max(1, w);
+      out[13 + n * 2] = 1 - y / Math.max(1, h);
+      n++;
+    }
+    out[11] = n;
+  }
   clear() {
     this.points.clear();
     this.start = this.pressure = 0;
     this.gesture = [1, 0, 0];
   }
-}
-const stride = 144;
-export function pack(takes: Take[]) {
-  const total = takes.reduce((n, t) => n + t.frames.length, 0);
-  if (takes.length > 12 || takes.some((t) => t.frames.length > 18000)) throw Error('录制最多 12 条，每条最多 18000 帧');
-  const buffer = new ArrayBuffer(total * stride);
-  let pos = 0;
-  for (const t of takes)
-    for (const f of t.frames) {
-      new Float64Array(buffer, pos, 1)[0] = f.t;
-      new Float32Array(buffer, pos + 8, 10).set([...f.mouse, ...f.gyro, ...f.gesture]);
-      new Uint8Array(buffer, pos + 48, 96).set(f.keyboard);
-      pos += stride;
-    }
-  return buffer;
-}
-export function validateTrack(items: { name: string; count: number }[], buffer: ArrayBuffer) {
-  if (
-    !Array.isArray(items) ||
-    items.length > 12 ||
-    items.some((t) => typeof t.name !== 'string' || !Number.isInteger(t.count) || t.count < 0 || t.count > 18000) ||
-    buffer.byteLength !== items.reduce((n, t) => n + t.count * stride, 0)
-  )
-    throw Error('录制附件损坏');
-  const times = new Float64Array(buffer);
-  const values = new Float32Array(buffer);
-  let pos = 0;
-  for (const item of items) {
-    let last = -1;
-    for (let i = 0; i < item.count; i++, pos += stride) {
-      const t = times[pos / 8]!;
-      if (!Number.isFinite(t) || t < 0 || t < last) throw Error('录制数据无效');
-      last = t;
-      for (let j = 2; j < 12; j++)
-        if (!Number.isFinite(values[pos / 4 + j])) throw Error('录制数据无效');
-    }
-  }
-}
-export function unpack(items: { name: string; count: number }[], buffer: ArrayBuffer) {
-  validateTrack(items, buffer);
-  let pos = 0;
-  return items.map((item) => {
-    const frames = Array.from({ length: item.count }, (): NativeFrame => {
-      const t = new Float64Array(buffer, pos, 1)[0],
-        v = new Float32Array(buffer, pos + 8, 10),
-        keyboard = new Uint8Array(buffer, pos + 48, 96);
-      pos += stride;
-      return {
-        t,
-        mouse: Array.from(v.subarray(0, 4)),
-        gyro: [v[4], v[5], v[6]],
-        gesture: [v[7], v[8], v[9]],
-        keyboard,
-      };
-    });
-    return { name: item.name, frames };
-  });
 }
 export class NativeStudio {
   base: string | null = null;
@@ -218,7 +171,14 @@ export class NativeStudio {
     this.changed();
   }
   private keyVersion = -1;
-  sample(t: number, mouse: number[], gyro: GyroVector, keyboard: KeyboardState, offscreen: boolean): NativeFrame {
+  sample(
+    t: number,
+    mouse: number[],
+    gyro: GyroVector,
+    keyboard: KeyboardState,
+    offscreen: boolean,
+    signals?: Float32Array,
+  ): NativeFrame {
     const frames = this.track;
     if (this.frozen) {
       keyboard.restore(this.frozen.keyboard, [], 0, 0);
@@ -235,6 +195,7 @@ export class NativeStudio {
     }
     const f: NativeFrame = {
       t,
+      signals: signals?.slice(),
       mouse: this.remote?.mouse ?? mouse,
       gyro: this.remote?.gyro ?? this.simulator ?? gyro,
       gesture: [this.pointer.gesture[0], this.pointer.gesture[1], this.pointer.pressure],

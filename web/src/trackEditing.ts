@@ -5,9 +5,12 @@ type Sample = {
   gesture?: GyroVector;
   keys?: number[];
   keyboard?: Uint8Array;
+  signals?: Float32Array;
   t: number;
 };
 export function channel(frame: Sample, index: number) {
+  if (index >= 9)
+    return frame.signals?.[[0, 1, 2, 4, 5, 6, 8, 9, 10, 20, 21, 22, 23, 24, 25, 11, 7][index - 9] ?? -1] ?? 0;
   return (
     [
       frame.mouse[0],

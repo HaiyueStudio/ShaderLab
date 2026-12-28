@@ -18,7 +18,9 @@ const key = 'shaderlab.preview.quality.v1',
   safe = 'shaderlab.preview.safe',
   journal = 'shaderlab.preview.events';
 export const manual = (id: string) =>
-  prefs.getBoolean(safe, false) || prefs.getBoolean('shaderlab.running.' + id, false) || prefs.getBoolean('shaderlab.thumbnail.' + id, false);
+  prefs.getBoolean(safe, false) ||
+  prefs.getBoolean('shaderlab.running.' + id, false) ||
+  prefs.getBoolean('shaderlab.thumbnail.' + id, false);
 export function markRun(id: string, active: boolean) {
   const k = 'shaderlab.running.' + id;
   if (active) prefs.setBoolean(k, true);
@@ -197,19 +199,35 @@ export function performancePanel(page: Page, r?: NativeShaderRuntime, reset?: ()
     },
     err,
   );
+  for (const [key, title] of [
+    ['shaderlab.large', '放大界面文字'],
+    ['shaderlab.reduceMotion', '减少动态预览'],
+  ] as const) {
+    const caption = () => title + ' · ' + (prefs.getBoolean(key, false) ? '开' : '关');
+    const btn = action(
+      ui,
+      caption(),
+      () => {
+        prefs.setBoolean(key, !prefs.getBoolean(key, false));
+        btn.text = caption();
+        setAppearance(appearance());
+      },
+      err,
+    );
+  }
   const scheme = action(
     ui,
-    '作品库外观 · ' + appearance(),
+    '界面外观 · ' + appearance(),
     async () => {
       const value = await pickNative(
         scheme,
-        '作品库外观',
+        '界面外观',
         ['深色', '浅色', '跟随系统'].map((value) => ({ label: value, value })),
         appearance(),
       );
       if (value) {
         setAppearance(value);
-        scheme.text = '作品库外观 · ' + value;
+        scheme.text = '界面外观 · ' + value;
       }
     },
     err,

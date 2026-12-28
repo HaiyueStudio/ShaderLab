@@ -14,6 +14,7 @@ import { NativeRenderHost, NativeTouchInput } from '@haiyue/native/engine';
 import { Canvas } from '@nativescript/canvas';
 import { makeTutorialProject } from '../../../shared/dist/domain/tutorials/tutorialLabs.js';
 import { TUTORIAL_CHAPTERS } from '../../../shared/dist/domain/tutorials/tutorialContent.js';
+import {utf8Bytes} from '../../../shared/dist/domain/engineExport.js';
 import { LEARNING_STORAGE, parseLearning, practiceForChapter } from '../../../shared/dist/domain/learning.js';
 import { parsePracticeRecords, PRACTICE_STORAGE } from '../../../shared/dist/domain/practice.js';
 import { lessonExperiment } from '../../../web/src/tutorialExperiments.js';
@@ -132,6 +133,100 @@ export function studyIndex(ports: TutorialPorts, content: StackLayout, open: Ope
           status.text = next.reason;
           add(next.chapter.title, () => page.frame.navigate({ create: () => ports.chapter(next.chapter.id) }));
         }
+        const total = TUTORIAL_CHAPTERS.length;
+        const done = items.filter((i) => learned.includes(i.chapter.id)).length;
+        content.addChild(
+          text(
+            '已完成 ' +
+              done +
+              ' / ' +
+              total +
+              ' 章 · 练习通过 ' +
+              Object.values(records).filter((r) => r.passed).length +
+              ' 项',
+            'section',
+          ),
+        );
+        const today = items.filter(({ chapter, book: b }) => !learned.includes(chapter.id) || b.failed);
+        if (today.length) {
+          const item = today[Math.floor(Date.now() / 86400000) % today.length]!;
+          add('今日挑战 · ' + item.chapter.title, () =>
+            page.frame.navigate({ create: () => lessonLab(ports, item.chapter.id) }),
+          );
+        }
+        add('导出学习进度与笔记', async () => {
+          const f = knownFolders.temp().getFile('ShaderLab-study.json');
+          const json = JSON.stringify({
+            format: 'ShaderLab-study-1',
+            learning: { chapters: learned },
+            practice: records,
+            notes: Object.fromEntries(items.map(({ chapter, book: b }) => [chapter.id, b])),
+          });
+          if (utf8Bytes(json).length > 8 * 1024 * 1024)
+            throw Error('进度包超过 8 MiB，请清理部分代码片段');
+          await f.writeText(json);
+          await shareFile(f.path);
+        });
+        add('合并学习进度与笔记', async () => {
+          const path = await pickFile('project');
+          if (!path) return;
+          const file = File.fromPath(path);
+          if (file.size > 8 * 1024 * 1024) throw Error('进度包超过 8 MiB');
+          const data = JSON.parse(await file.readText());
+          if (data?.format !== 'ShaderLab-study-1' || !Array.isArray(data.learning?.chapters))
+            throw Error('请选择 ShaderLab 学习进度 JSON');
+          const incoming = parseLearning(JSON.stringify(data.learning)).chapters;
+          const progress = parsePracticeRecords(JSON.stringify(data.practice ?? {}));
+          if (
+            !(await Dialogs.confirm(
+              '合并 ' +
+                incoming.length +
+                ' 章学习记录和 ' +
+                Object.keys(progress).length +
+                ' 项练习？保留本机笔记与练习源码。',
+            ))
+          )
+            return;
+          const local = parsePracticeRecords(ApplicationSettings.getString(PRACTICE_STORAGE, '{}'));
+          for (const [key, v] of Object.entries(progress)) {
+            const before = local[key];
+            local[key] = before
+              ? {
+                  ...before,
+                  best: Math.max(before.best, v.best),
+                  passed: v.passed || before.passed,
+                  attempts: Math.max(before.attempts ?? 0, v.attempts ?? 0),
+                }
+              : v;
+          }
+          for (const {
+            chapter: { id },
+          } of items) {
+            const prev = book(id),
+              next = data.notes?.[id] as Book | undefined;
+            if (!next || typeof next.note !== 'string' || !Array.isArray(next.clips)) continue;
+            const clips = next.clips.filter(
+              (c) =>
+                c &&
+                typeof c.code === 'string' &&
+                c.code.length <= 100000 &&
+                typeof c.pass === 'string' &&
+                typeof c.time === 'string',
+            );
+            put(bookKey(id), {
+              ...prev,
+              note: prev.note || next.note.slice(0, 50000),
+              star: prev.star || next.star === true,
+              checks: prev.checks || next.checks === true,
+              failed: prev.failed ?? next.failed === true,
+              clips: [...prev.clips, ...clips.filter((c) => !prev.clips.some((v) => v.code === c.code))].slice(0, 12),
+            });
+          }
+          const known = new Set(items.map((i) => i.chapter.id));
+          put(LEARNING_STORAGE, { chapters: [...new Set([...learned, ...incoming.filter((id) => known.has(id))])] });
+          put(PRACTICE_STORAGE, local);
+          status.text = '学习记录已合并，重新进入学习工作台可查看最新进度';
+        });
         add('分享 Markdown 笔记', async () => {
           const f = knownFolders.temp().getFile('ShaderLab-notes.md');
           await f.writeText(markdown(TUTORIAL_CHAPTERS.map((chapter) => ({ chapter, book: book(chapter.id) }))));

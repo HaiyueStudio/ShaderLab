@@ -1,3 +1,4 @@
+import { assistants, type AssistPorts } from './assist';
 import {
   ApplicationSettings,
   Dialogs,
@@ -17,6 +18,7 @@ export function codeBar(
   language: () => ShaderLanguage,
   change: (s: string) => void,
   layout: () => void,
+  ports: AssistPorts,
 ) {
   const view = new ScrollView(),
     line = new StackLayout();
@@ -49,6 +51,7 @@ export function codeBar(
     line.addChild(b);
     return b;
   };
+  const adjust = assistants(editor, ports, change, add);
   for (const [name, value, hint] of [
     ['( )', '(|)', '圆括号'],
     ['{ }', '{|}', '花括号'],
@@ -112,6 +115,7 @@ export function codeBar(
     if (v.scale > 0) zoom(start * v.scale, v.state === 3);
   });
   editor.on('longPress', () => {
+    if (!nativeComposing(editor) && adjust()) return;
     if (!nativeComposing(editor) && definition(editor.text ?? '', nativeSelection(editor).start)) void lookup();
   });
   return view;
