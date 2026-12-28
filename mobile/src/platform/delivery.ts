@@ -128,7 +128,7 @@ export function delivery(u: StudioUI) {
   u.button('运行播放器并对比', () => run(false));
   u.button('生成并分享交付包', () => run(true));
 }
-type Job = {
+export type Job = {
   id: string;
   name: string;
   kind: 'MP4' | 'PNG' | '图集';

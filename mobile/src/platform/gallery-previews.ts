@@ -22,7 +22,7 @@ export class NativeGalleryPreviews {
   private pending=new Map<string,{done:(url:string)=>void;failed:()=>void}>();private running=false;closed=false;
   private ready:Promise<NativeShaderRuntime>;private rejectReady:(error:Error)=>void=()=>{};private cancel:Promise<never>;private rejectCancel:(error:Error)=>void=()=>{};
   private timeout:ReturnType<typeof setTimeout>;
-  constructor(private root:GridLayout,private store:MobileProjects){
+  constructor(private root:GridLayout,private store:MobileProjects,private begin:(id:string)=>(()=>void)|undefined){
     this.cancel=new Promise((_,reject)=>{this.rejectCancel=reject;});void this.cancel.catch(()=>{});
     this.ready=new Promise((resolve,reject)=>{this.rejectReady=reject;this.canvas.once('loaded',()=>{
       if(this.closed)return;
@@ -39,11 +39,13 @@ export class NativeGalleryPreviews {
     if(this.running||this.closed)return;this.running=true;
     try{const runtime=await Promise.race([this.ready,this.cancel]);runtime.setExportSize({width:256,height:160});
       while(this.pending.size&&!this.closed){const [id,job]=this.pending.entries().next().value!;this.pending.delete(id);
+        let finish:(()=>void)|undefined;
         try{const work=await Promise.race([this.store.loadWork(id),this.cancel]);if(!work||this.closed)throw Error('Preview unavailable');
           if(work.thumbnail){job.done(work.thumbnail);continue;}
+          finish=this.begin(id);if(!finish){job.failed();continue;}
           const url=await Promise.race([(async()=>{await runtime.compile(work.project);if(this.closed)throw Error('Preview closed');for(let i=0;i<12;i++){runtime.renderExportFrame(i,60);if(i%3===2)await new Promise(r=>setTimeout(r,0));if(this.closed)throw Error('Preview closed');}return projectThumbnail(runtime);})(),this.cancel]);
           if(!this.closed){const accepted=await this.store.updateThumbnail(work.project,url);if(!this.closed){if(accepted)job.done(url);else job.failed();}}
-        }catch{if(!this.closed)job.failed();}
+        }catch{if(!this.closed)job.failed();}finally{finish?.();}
       }
     }catch{for(const job of this.pending.values())job.failed();}
     finally{this.running=false;this.dispose();}

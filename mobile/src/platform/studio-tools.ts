@@ -1,5 +1,5 @@
 import { duplicateProject } from '../../../shared/dist/domain/library.js';
-import { getFileAccess, File, Dialogs } from '@nativescript/core';
+import { ApplicationSettings, getFileAccess, File, Dialogs } from '@nativescript/core';
 import { pickFile, dataUrl } from '../files';
 import { inspectProject, compactAssets, references, urls } from '../../../web/src/projectAnalysis.js';
 import { withControl } from '../../../shared/dist/domain/parameters.js';
@@ -13,35 +13,81 @@ export function openStudio(p: StudioPorts) {
   return new StudioUI(p, home);
 }
 function home(u: StudioUI) {
+  const tools: [string, string, () => unknown][] = [
+    ['创作', '场景、UV 与手势', () => u.show(scene)],
+    ['创作', '复合参数与驱动', () => u.show(controls)],
+    ['创作', 'WGSL 模块库', () => u.show(modules)],
+    ['动画', '时间轴与动画片段', () => u.show(timeline)],
+    ['动画', '交互录制与回放', () => u.show(recordings)],
+    ['调试', '变量监视、单帧与色彩', () => u.show(debuggerPanel)],
+    ['调试', '纹理检查', () => u.show(texturePanel)],
+    [
+      '工程',
+      '另存为副本（含附件）',
+      async () => {
+        u.r.syncView();
+        const copy = duplicateProject(u.app.snapshot(), crypto.randomUUID(), new Date().toISOString());
+        await u.p.projects.archive.saveChecked(copy, null, undefined, undefined, false, u.s.snapshot());
+        u.note('已保存副本 · ' + copy.name);
+      },
+    ],
+    [
+      '工程',
+      '版本历史与选择性恢复',
+      async () => {
+        await u.close();
+        await u.p.history();
+      },
+    ],
+    ['工程', '工程健康检查', () => u.show(health)],
+    ['工程', '工程资源', () => u.show(resources)],
+    ['交付', 'HYA 验证与交付', () => u.show(delivery)],
+    ['交付', '导出队列与图集', () => u.show(queue)],
+    ['设备', '局域网联调', () => u.show(device)],
+  ];
+  const read = (key: string): string[] =>
+    ApplicationSettings.getString('studio.' + key, '')!
+      .split('|')
+      .filter(Boolean);
+  const write = (key: string, names: string[]) => ApplicationSettings.setString('studio.' + key, names.join('|'));
+  const pins = read('pins'),
+    history = read('recent');
+  const draw = (item: (typeof tools)[number]) => {
+    const [, name, run] = item;
+    const btn = u.button(name, () => {
+      write('recent', [name, ...history.filter((n) => n !== name)].slice(0, 3));
+      return run();
+    });
+    btn.accessibilityHint = '长按切换收藏';
+    btn.on('longPress', () => {
+      write('pins', pins.includes(name) ? pins.filter((n) => n !== name) : [name, ...pins]);
+      u.show(home);
+    });
+  };
   u.label(u.app.state.project.name, 'section');
-  u.button('场景、UV 与手势', () => u.show(scene));
-  u.button('复合参数与驱动', () => u.show(controls));
-  u.button('另存为副本（含附件）', async () => {
-    u.r.syncView();
-    const copy = duplicateProject(u.app.snapshot(), crypto.randomUUID(), new Date().toISOString());
-    await u.p.projects.archive.saveChecked(copy, null, undefined, undefined, false, u.s.snapshot());
-    u.note('已保存副本 · ' + copy.name);
-  });
-  u.button('版本历史与选择性恢复', async () => {
-    await u.close();
-    await u.p.history();
-  });
-  u.button('工程健康检查', () => u.show(health));
-  u.button('工程资源', () => u.show(resources));
-  u.button('时间轴与动画片段', () => u.show(timeline));
-  u.button('交互录制与回放', () => u.show(recordings));
-  u.button('WGSL 模块库', () => u.show(modules));
-  u.button('变量监视、单帧与色彩', () => u.show(debuggerPanel));
-  u.button('纹理检查', () => u.show(texturePanel));
-  u.button('HYA 验证与交付', () => u.show(delivery));
-  u.button('导出队列与图集', () => u.show(queue));
-  u.button('局域网联调', () => u.show(device));
+  u.label('长按工具可收藏或取消收藏');
+  for (const [title, items] of [
+    ['收藏', pins],
+    ['最近使用', history.filter((n) => !pins.includes(n))],
+  ] as const) {
+    if (items.length) u.label(title, 'section');
+    for (const name of items) {
+      const entry = tools.find((t) => t[1] === name);
+      if (entry) draw(entry);
+    }
+  }
+  for (const group of new Set(tools.map((t) => t[0]))) {
+    u.label(group, 'section');
+    tools.filter((t) => t[0] === group).forEach(draw);
+  }
 }
 function scene(u: StudioUI) {
   const s = u.s;
   u.r.syncView();
   u.label('轻点模型触发 iMouse，长按后拖动沿表面绘制，直接拖动旋转视角。');
-  u.label('iGesture.xyz · 双指缩放、旋转弧度、触压。iGyro.xyz · 角速度 rad/s');
+  u.label(
+    'iGesture.xyz · 双指缩放、旋转弧度、触压。iGyro.xyz · 角速度 rad/s。iPencil.xy · Apple Pencil 压力与偏离垂直方向的弧度，仅实时预览',
+  );
   const info = u.label('');
   const tick = () => {
     const f = s.last;

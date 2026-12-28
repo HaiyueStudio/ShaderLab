@@ -34,7 +34,7 @@ var<private> iFrameRate: f32;
 var<private> iMouse: vec4f;
 var<private> iGyro: vec3f;
 var<private> iAccelerometer: vec3f;
-var<private> iOrientation: vec3f; var<private> iGesture: vec3f;
+var<private> iOrientation: vec3f; var<private> iGesture: vec3f; var<private> iPencil: vec2f;
 var<private> iAudioBands: vec3f;
 var<private> iDate: vec4f;
 var<private> iSampleRate: f32;
@@ -93,7 +93,7 @@ export function wrapShader(pass: RenderPass, common = '', parameters?:readonly S
   iFrameRate = hy_uniforms.timing.z;
   iSampleRate = hy_uniforms.timing.w;
   iMouse = hy_uniforms.mouse;
-  ${gesture?'iGesture=hy_gesture.xyz;':''}${signals?'iAudioBands=textureLoad(iAudio,vec2i(0,2),0).xyz; iAccelerometer=textureLoad(iAudio,vec2i(1,2),0).xyz; iOrientation=textureLoad(iAudio,vec2i(2,2),0).xyz; iGesture=textureLoad(iAudio,vec2i(3,2),0).xyz;':''}
+  ${gesture?'iGesture=hy_gesture.xyz; iPencil=select(vec2f(0.), vec2f(hy_gesture.z,hy_gesture.w-1.),hy_gesture.w>=1.);':''}${signals?'iAudioBands=textureLoad(iAudio,vec2i(0,2),0).xyz; iAccelerometer=textureLoad(iAudio,vec2i(1,2),0).xyz; iOrientation=textureLoad(iAudio,vec2i(2,2),0).xyz; iGesture=textureLoad(iAudio,vec2i(3,2),0).xyz;':''}
   iGyro = vec3f(hy_uniforms.channelResolution[0].w, hy_uniforms.channelResolution[1].w, hy_uniforms.channelResolution[2].w);
   iDate = hy_uniforms.date;
   for (var i = 0u; i < 4u; i++) {

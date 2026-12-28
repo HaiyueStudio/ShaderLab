@@ -14,7 +14,7 @@ import type {NativeShaderRuntime} from '../gpu-runtime';
 import {writeBytes,shareFile} from '../files';
 import {encodeVideo} from './video-export';
 const L=localizeText;
-export function text(value:string,cls=''){const v=new Label();v.text=value;v.className=cls;v.textWrap=true;v.marginBottom=10;return v;}
+export function text(value:string,cls=''){const v=new Label();v.text=value;v.className=cls;v.textWrap=true;v.iosAccessibilityAdjustsFontSize=true;v.iosAccessibilityMaxFontScale=1.6;v.marginBottom=10;return v;}
 export function body(){const v=new StackLayout();v.padding=16;return v;}
 export function field(host:StackLayout,name:string,value:string){host.addChild(text(name,'muted'));const input=new TextField();input.text=value;input.autocorrect=false;input.autocapitalizationType='none';input.marginBottom=10;input.accessibilityLabel=name;host.addChild(input);return input;}
 export function action(host:StackLayout,name:string,run:()=>unknown,error:Label,id?:string,icon?:'add'){const b=nativeAction(name,false,icon);if(id)b.id=b.accessibilityIdentifier=id;b.on('tap',()=>{if(!b.isEnabled)return;b.isEnabled=false;void Promise.resolve().then(run).catch(e=>error.text=String(e instanceof Error?e.message:e)).finally(()=>b.isEnabled=true);});host.addChild(b);return b;}

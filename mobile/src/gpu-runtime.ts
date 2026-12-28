@@ -1,3 +1,4 @@
+import type {PreviewPolicy} from './preview-policy';
 import {sceneUV} from '../../web/src/scenePointer.js';
 import {channelSamplers,mipGenerator,sampledCode} from '../../web/src/sampling.js';
 import {targetSpec} from '../../shared/dist/domain/bufferSpec.js';
@@ -70,6 +71,7 @@ export interface EmbeddedShaderPreview {
 }
 export class NativeShaderRuntime {
   studio?:NativeStudio;
+  pencil?:number;
   private gestureBuffer?:GPUBuffer;
   private gestureData=new Float32Array(4);
   private lighting?:EnvironmentLight;
@@ -220,6 +222,8 @@ export class NativeShaderRuntime {
     constructor(readonly engine: HaiyueEngine, readonly requestFrame: () => void, private readonly orbitTarget: HTMLCanvasElement, private readonly hlsl?: HlslTranslator, private readonly embedded?: EmbeddedShaderPreview, private readonly wgsl?: WgslTranslator) { this.bufferFormat = engine.device.features.has('float32-filterable') ? 'rgba32float' : 'rgba16float'; }
     private get device() { return this.engine.device; }
     private subscribed = false;
+    policy?:PreviewPolicy;
+    private liveScale=1;
     private readonly onUpdate = ({detail}:{detail:{delta:number}}) => this.render(detail.delta / 1000);
     private watchPass?:PassId;
     private detached=false;
@@ -493,24 +497,28 @@ export class NativeShaderRuntime {
         }
     }
     private resize() { if (!this.active)
-        return; const size = this.exportSize ?? this.embedded?.size() ?? {width:this.engine.width,height:this.engine.height}; const scale = this.exportSize ? 1 : this.active.project.preview.scale; const factor = this.detached&&this.exportSize?1:Math.min(scale, 1280 / Math.max(size.width, size.height), Math.sqrt(786432 / (size.width * size.height))); const width = Math.max(1, Math.floor(size.width * factor)), height = Math.max(1, Math.floor(size.height * factor)); if (width === this.width && height === this.height && this.targets.size)
+        return; const size = this.exportSize ?? this.embedded?.size() ?? {width:this.engine.width,height:this.engine.height}; if(!this.exportSize&&!this.studio?.recording&&this.playing)this.liveScale=this.policy?.scale??1;
+        const scale = this.exportSize ? 1 : Math.min(this.liveScale,this.active.project.preview.scale); const factor = this.detached&&this.exportSize?1:Math.min(scale, 1280 / Math.max(size.width, size.height), Math.sqrt(786432 / (size.width * size.height))); const width = Math.max(1, Math.floor(size.width * factor)), height = Math.max(1, Math.floor(size.height * factor)); if (width === this.width && height === this.height && this.targets.size)
         return; this.clearTargets(); this.width = width; this.height = height;
         for (const {pass} of this.active.passes) {
             const spec=targetSpec(pass,width,height,this.bufferFormat);
             const format=pass.id===this.watchPass?this.bufferFormat:pass.id==='image'&&!this.embedded?'rgba8unorm-srgb':spec.format;
             this.targets.set(pass.id, [this.texture(spec.width,spec.height,format),this.texture(spec.width,spec.height,format)]);
         }
-        this.frame = 0; this.time = 0; this.dirty = true;
+        if(!this.policy || this.exportSize){this.frame = 0; this.time = 0;}
+        this.dirty = true;
     }
     private render(delta: number, exportIndex?: number) {
         if (!this.active || this.dead)
             return;
         this.resize();
-        const advance = this.playing || this.stepPending;
+        const step=this.playing&&this.policy&&!this.offscreenRendering
+            ?this.policy.tick(delta,this.stepPending||!this.frame||this.pressPending||this.releaseAfterFrame):delta;
+        const advance = (this.playing && step!==undefined) || this.stepPending;
         this.stepPending = false;
         let pendingEncoder: GPUCommandEncoder | undefined;
-        if (advance || this.dirty) {
-            const dt = exportIndex!==undefined ? delta : advance ? Math.min(.1, Math.max(0, delta)) : 0;
+        if (advance || (this.dirty&&step!==undefined)) {
+            const dt = exportIndex!==undefined ? delta : advance ? Math.min(.1, Math.max(0, step??0)) : 0;
             if(exportIndex!==undefined) {
                 this.frame=exportIndex;
                 this.time=exportIndex*delta;
@@ -529,7 +537,9 @@ export class NativeShaderRuntime {
             const gyro=sample?.gyro??sensor;
             if(this.gestureBuffer){
                 const signal=sample?.gesture??[1,0,0];
-                if(signal.some((v,i)=>Math.fround(v)!==this.gestureData[i])){
+                const tilt=this.pencil===undefined||this.studio?.replay||this.studio?.frozen?0:Math.fround(1+this.pencil)
+                if(tilt!==this.gestureData[3]||signal.some((v,i)=>Math.fround(v)!==this.gestureData[i])){
+                    this.gestureData[3]=tilt;
                     this.gestureData.set(signal);this.device.queue.writeBuffer(this.gestureBuffer,0,this.gestureData);
                 }
             }
@@ -672,7 +682,8 @@ export class NativeShaderRuntime {
         }
     }
     invalidateInput(){this.dirty=true;this.requestFrame();}
-    releaseInput() { this.studio?.pointer.clear(); this.finishTouch(true); this.keyboard.release(); this.dirty = true; }
+    releaseInput() { this.pencil=undefined;this.studio?.pointer.clear(); this.finishTouch(true); this.keyboard.release(); this.dirty = true; }
+    trimCaches(){this.pipelineCache.clear();this.inputBindings=new WeakMap();this.presentBindings=new WeakMap();this.policy?.pressure(Date.now());}
     private syncCamera() {
         const enabled = this.playing && this.captureVisible && !this.dead;
         this.cameraInput.configure(this.active ? cameraFacing(this.active.project) : null, enabled);
@@ -685,7 +696,7 @@ export class NativeShaderRuntime {
         }
     }
     setCaptureVisible(value: boolean) { if(value!==this.captureVisible)this.frameRate.reset();this.captureVisible = value; this.syncCamera(); }
-    setPlaying(value: boolean) { if(value!==this.playing)this.frameRate.reset();this.playing = value; this.syncCamera(); this.requestFrame(); }
+    setPlaying(value: boolean) { if(value!==this.playing){this.frameRate.reset();this.policy?.reset();}this.playing = value; this.syncCamera(); this.requestFrame(); }
     step() { this.setPlaying(false); this.stepPending = true; this.requestFrame(); }
     reset() { if(this.studio)this.studio.cursor=-1;this.frameRate.reset();this.frame = 0; this.time = 0; this.keyboard.reset(); this.dirty = true; this.clearTargets(); this.requestFrame(); }
     private releaseAfterGpu(release:()=>void) {

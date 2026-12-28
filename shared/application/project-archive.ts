@@ -1,7 +1,7 @@
 import {PASS_IDS,validateProject,codeTabs,cameraFacing,type ShaderProject,type TextureAsset,type CodeId,type ShaderLanguage} from '../domain/model.js';
 import {validateLibrary,type LibraryMetadata,type LibraryProject} from '../domain/library.js';
 import {languageOf} from '../domain/sourceLanguage.js';
-import {equalData} from '../domain/values.js';
+import {equalData,utf8Length} from '../domain/values.js';
 import type {ShaderEnvironment} from '../ports/services.js';
 import type {ArchiveBackend,ArchiveTransaction} from '../ports/archive.js';
 
@@ -373,6 +373,84 @@ export class ProjectArchive {
       }
       return removed;
     });
+  }
+  /** Collect immutable data once per reference, under one consistent archive read. */
+  async bundle(ids?:readonly string[],maxBytes=128*1024*1024) {
+    const selected=ids&&new Set(ids);
+    return this.backend.run(async tx=>{
+      const records:RecordEntry[]=[],entries=new Map<string,unknown>();
+      let used=0;
+      const charge=(n:number)=>{used+=n;if(used>maxBytes)throw Error('工程包超过 128 MiB，请分批选择作品或清理历史版本')};
+      for(const name of await tx.keys()){
+        if(!name.startsWith('record:')||selected&&!selected.has(name.slice(7)))continue;
+        const record=this.record(await tx.get(name));
+        if(!record)continue;
+        const item={...record,thumbnail:''};
+        if(item.draft){item.draft={...item.draft};delete item.draft.owner}
+        charge(utf8Length(JSON.stringify(item)));
+        records.push(item);
+        for(const ref of record.blobs){
+          if(entries.has(ref))continue;
+          const value=await tx.get(ref);
+          if(value===undefined)throw Error('作品附件缺失，未生成不完整的备份');
+          charge(value instanceof ArrayBuffer?value.byteLength:utf8Length(JSON.stringify(value)));
+          entries.set(ref,value)
+        }
+      }
+      if(!records.length||selected&&records.length!==selected.size)throw Error('请选择有效的作品');
+      return {records,entries}
+    })
+  }
+  /** Import into fresh IDs in a single transaction. Never trust archive keys, ownership or save tokens. */
+  async importBundle(records:readonly unknown[],entries:ReadonlyMap<string,unknown>,validateFiles:(files:VersionFiles)=>void){
+    return this.backend.run(async tx=>{
+      if(!records.length||records.length>5000)throw Error('无效的备份数量');
+      const imported:string[]=[];
+      const now=this.environment.clock.nowISO()
+      const next=()=>this.environment.ids.next()
+      let count=0
+      for(const raw of records){
+        const item=this.record(raw)
+        if(!item||(!item.saved&&!item.draft&&!item.versions.length))throw Error('备份缺少作品')
+        const id=next()
+        if(await tx.get(key(id))!==undefined)throw Error('作品编号冲突')
+        const r:RecordEntry={format:1,id,name:'',modifiedAt:now,thumbnail:'',versions:[],assetRefs:{},blobs:[]}
+        const read=(ref:string)=>{
+          if(typeof ref!=='string'||!entries.has(ref))throw Error('缺少附件')
+          return entries.get(ref)
+        }
+        const restore=async(source:Snapshot)=>{
+          if(++count>25000||!Array.isArray(source.assets)||source.assets.length>16||source.project.id!==item.id)throw Error('工程包索引错误')
+          const project=validateProject({...source.project,id,assets:source.assets.map(read)})
+          const files:VersionFiles={}
+          for(const field of ['model','sky','track','saved'] as const){
+            const ref=source.files?.[field]
+            if(ref!==undefined)files[field]=read(ref)
+          }
+          validateFiles(files)
+          const snap=await this.snapshot(tx,r,project)
+          await this.attach(tx,r,snap,files)
+          r.name=project.name
+          return snap
+        }
+        for(const v of item.versions){
+          if(!['saved','before-conversion','before-restore','draft-checkpoint'].includes(v.reason)||!Number.isFinite(Date.parse(v.createdAt)))throw Error('历史版本元数据错误')
+          const snapshot=await restore(v.snapshot)
+          const entry:Version={id:next(),snapshot,reason:v.reason,name:snapshot.project.name,createdAt:v.createdAt,pass:codeTabs(snapshot.project as ShaderProject).includes(v.pass)?v.pass:'image'}
+          this.describe(entry,v);r.versions.push(entry)
+        }
+        if(item.draft){
+          const snapshot=await restore(item.draft.snapshot)
+          r.draft={snapshot,identity:next(),at:now,pass:codeTabs(snapshot.project as ShaderProject).includes(item.draft.pass)?item.draft.pass:'image'}
+        }
+        if(item.saved){r.saved=await restore(item.saved);r.saveToken=next()}
+        if(r.draft)r.draft.base=token(r)
+        if(item.deletedAt)r.deletedAt=now
+        await this.writeAndPrune(tx,r)
+        imported.push(id)
+      }
+      return imported
+    })
   }
   async backup(emit:(group:string,project:ShaderProject,metadata?:VersionEntry,draftPass?:CodeId)=>void,includeHistory=false,drain? :()=>Promise<void>) {
     const read=this.backend.read?.bind(this.backend)??this.backend.run.bind(this.backend);

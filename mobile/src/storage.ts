@@ -28,6 +28,10 @@ export class MobileProjects {
     }
     await this.backend.run(tx=>tx.set('migrated',true));
   })().catch(error=>{this.migration=undefined;throw error;});}
+  async usage(){
+    const size=async(name:string)=>(await this.root.getFolder(name).getEntities()).reduce((n,f)=>n+(f instanceof File?f.size:0),0)
+    return {archive:await size('archive'),jobs:await size('exports')}
+  }
   async list(){await this.ready();return(await this.archive.list()).map(item=>item.project);}
   async listWorks(){await this.ready();return this.archive.list();}
   async listSummaries(){await this.ready();return this.archive.listSummaries();}

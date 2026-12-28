@@ -13,7 +13,7 @@ const C=shaderAppearance.color,L=localizeText;
 const nativeAction=(value:string,primary=false)=>localizedNativeText(rawAction(value,primary),messageSource(value));
 export interface TutorialPorts{project(project:import('./project').ShaderProject):Page;page(title:string):Page;chapter(id:string):Page;editor(id:string):Page;practice(id:string):Page}
 function identify<V extends View>(v:V,id:string):V{v.id=v.accessibilityIdentifier=id;return v;}
-function text(value:string,size=14,color:string=C.text,bold=false){const v=localizedNativeText(new Label(),messageSource(value));v.fontSize=size;v.color=new Color(color);v.fontWeight=bold?'bold':'normal';v.textWrap=true;v.textAlignment='left';v.margin=0;v.lineHeight=4;return v;}
+function text(value:string,size=14,color:string=C.text,bold=false){const v=localizedNativeText(new Label(),messageSource(value));v.fontSize=size;v.iosAccessibilityAdjustsFontSize=true;v.iosAccessibilityMaxFontScale=1.6;v.color=new Color(color);v.fontWeight=bold?'bold':'normal';v.textWrap=true;v.textAlignment='left';v.margin=0;v.lineHeight=4;return v;}
 function stack(gap=0){const v=new StackLayout();v.marginBottom=gap;return v;}
 function card(){const v=new GridLayout();v.backgroundColor=new Color(C.surface);v.borderColor=new Color(C.border);v.borderWidth=1;v.borderRadius=14;return v;}
 function section(title:string){const v=text(title,18,C.text,true);v.marginTop=26;v.marginBottom=14;return v;}

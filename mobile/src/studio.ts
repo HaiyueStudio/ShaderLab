@@ -53,7 +53,7 @@ export function pack(takes: Take[]) {
     }
   return buffer;
 }
-export function unpack(items: { name: string; count: number }[], buffer: ArrayBuffer) {
+export function validateTrack(items: { name: string; count: number }[], buffer: ArrayBuffer) {
   if (
     !Array.isArray(items) ||
     items.length > 12 ||
@@ -61,15 +61,28 @@ export function unpack(items: { name: string; count: number }[], buffer: ArrayBu
     buffer.byteLength !== items.reduce((n, t) => n + t.count * stride, 0)
   )
     throw Error('录制附件损坏');
+  const times = new Float64Array(buffer);
+  const values = new Float32Array(buffer);
+  let pos = 0;
+  for (const item of items) {
+    let last = -1;
+    for (let i = 0; i < item.count; i++, pos += stride) {
+      const t = times[pos / 8]!;
+      if (!Number.isFinite(t) || t < 0 || t < last) throw Error('录制数据无效');
+      last = t;
+      for (let j = 2; j < 12; j++)
+        if (!Number.isFinite(values[pos / 4 + j])) throw Error('录制数据无效');
+    }
+  }
+}
+export function unpack(items: { name: string; count: number }[], buffer: ArrayBuffer) {
+  validateTrack(items, buffer);
   let pos = 0;
   return items.map((item) => {
-    let last = -1;
     const frames = Array.from({ length: item.count }, (): NativeFrame => {
       const t = new Float64Array(buffer, pos, 1)[0],
         v = new Float32Array(buffer, pos + 8, 10),
         keyboard = new Uint8Array(buffer, pos + 48, 96);
-      if (!Number.isFinite(t) || t < 0 || t < last || !v.every(Number.isFinite)) throw Error('录制数据无效');
-      last = t;
       pos += stride;
       return {
         t,

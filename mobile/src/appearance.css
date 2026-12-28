@@ -1,0 +1,14 @@
+/* Bright page surfaces. The editor and GPU controls keep their dark preview palette. */
+Page.labLight { background-color:#f2f5fc; color:#161f39; }
+Page.labLight ActionBar { color:#1b2350; background-color:#ffffff; }
+Page.labLight .body Label { color:#222853; }
+Page.labLight .body Label.muted { color:#506084; }
+Page.labLight .body Label.section { color:#3f348b; }
+Page.labLight .body TextField { background-color:#ffffff; color:#18204b; border-color:#a0a9cc; }
+Page.labLight .body .card { background-color:#ffffff; border-color:#ced6ef; }
+Page.labLight .body Button { color:#282156; background-color:#e2e6fb; }
+Page.labLight .body Button.primary { color:#ffffff; background-color:#554cc6; }
+Page.labLight .body Button.example-card-target { background-color:transparent; }
+Page.labLight .editor-code { background-color:#10132f; }
+Page.labLight .editor-preview { background-color:#151a39; }
+Page.labLight .editor-output-heading { background-color:#242752; }

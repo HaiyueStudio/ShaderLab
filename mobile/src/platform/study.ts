@@ -70,6 +70,42 @@ export function studyIndex(ports: TutorialPorts, content: StackLayout, open: Ope
   const status = text('', 'muted');
   action(
     content,
+    '函数速查',
+    () =>
+      open(() => {
+        const { page, content, add } = sheet(ports, '函数速查');
+        const search = field(content, '函数名或用途', ''),
+          list = new StackLayout();
+        content.addChild(list);
+        const draw = () => {
+          list.removeChildren();
+          for (const [fn, note] of [
+            ['mix(a, b, t)', '插值 · 用 t 控制两种颜色或数值的权重'],
+            ['smoothstep(a, b, x)', '平滑过渡 · 在边界之间生成柔和遮罩'],
+            ['step(edge, x)', '阶跃 · x 小于边界时返回零，其他情况返回一'],
+            ['clamp(x, a, b)', '限制范围 · 避免颜色或参数越界'],
+            ['fract(x)', '重复与平铺 · 取 x 减去 floor(x) 的结果'],
+            ['length(p)', '距离 · 向量到原点的长度'],
+            ['normalize(v)', '方向 · 将非零向量缩放到单位长度'],
+            ['dot(a, b)', '点积 · 计算光照或方向相似度'],
+            ['fwidth(x)', '抗锯齿 · 计算相邻片元沿两轴的变化量绝对值之和'],
+            ['channel0(uv)', '纹理 · 读取第一个通道的颜色'],
+            ['iMouse.xy / iResolution.xy', '交互 · 将像素坐标换算到归一化坐标'],
+            ['iTimeDelta', '动画 · 相邻帧的时间间隔，单位秒'],
+          ]) {
+            if (!(fn + note).toLowerCase().includes((search.text ?? '').trim().toLowerCase())) continue;
+            list.addChild(text(fn, 'section'));
+            list.addChild(text(note));
+          }
+        };
+        search.on('textChange', draw);
+        draw();
+        return page;
+      }),
+    status,
+  );
+  action(
+    content,
     '复习建议、项目课与自编教程',
     () =>
       open(() => {

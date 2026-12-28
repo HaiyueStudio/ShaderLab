@@ -104,3 +104,24 @@ test('native scene picking uses transformed triangle UVs, ignores misses and ret
  r.playing=false;r.render(0);r.render(0);
  assert.deepEqual(samples,[[.25,.75,.25,.75],[.25,.75,-.25,-.75]]);
 });
+
+test('preview throttling holds the feedback frame and accumulates time without throttling exports',()=>{
+ const {runtime:r,writes}=fixture()
+ let calls=0
+ r.policy={tick:()=>[1/60,undefined,2/60][calls++],reset(){}}
+ r.render(1/60);r.render(1/60)
+ assert.equal(r.frame,1);assert.equal(r.time,0)
+ r.render(1/60)
+ assert.equal(r.frame,2);assert.equal(r.time,2/60)
+ r.clearTargets=()=>{}
+ r.renderExportFrame(5,25)
+ assert.equal(calls,3)
+ assert.equal(writes.filter(w=>w.kind==='frame').at(-1).data[5],5)
+})
+test('pencil packs pressure and tilt into the live gesture buffer and clears on release',()=>{
+ const {runtime:r,writes}=fixture(),{NativeStudio}=load('../src/studio.ts',()=>({}))
+ r.gestureBuffer={name:'gestures'};r.studio=new NativeStudio('test',()=>{})
+ r.pencil=.5;r.studio.pointer.pressure=.75;r.touch('down',1,25,50,100,100)
+ r.render(1/60);r.releaseInput();r.render(1/60)
+ assert.deepEqual(writes.filter(w=>w.kind==='gestures').map(w=>w.data),[[1,0,.75,1.5],[1,0,0,0]])
+})

@@ -7,6 +7,11 @@ const code = await build({
   stdin: {
     contents: `
  export * from './mobile/src/studio.ts'
+ export * from './mobile/src/code-actions.ts'
+ export * from './mobile/src/creative.ts'
+ export * from './mobile/src/preview-policy.ts'
+ export * from './mobile/src/library-pack.ts'
+ export * from './shared/dist/application/project-archive.js'
  export * from './mobile/src/lesson-input.ts'
  export * from './mobile/src/delivery-plan.ts'
  export * from './mobile/src/inspection.ts'
@@ -29,7 +34,7 @@ const code = await build({
   write: false,
 });
 const {
-  NativeStudio,
+  NativeStudio, editCode,definition,quality,PreviewPolicy,estimate,designs,design,daily,validateProject,ProjectArchive,encodePack,decodePack,validateAttachments,
   PointerState,
   pack,
   unpack,
@@ -180,3 +185,73 @@ test('keyboard lesson comparisons cover held directions and a toggled space key'
  assert.equal(pixels[2048+39*4],255);
  assert.equal(pixels[32*4],255);
 });
+
+test('portable backup round trip preserves binary attachments, drafts, history and distinct identities',async()=>{
+ const records=new Map()
+ let id=0
+ const db=new ProjectArchive({run:async fn=>{
+  const next=structuredClone(records)
+  const result=await fn({keys:async()=>[...next.keys()],get:async k=>next.get(k),set:async(k,v)=>next.set(k,v),remove:async k=>next.delete(k)})
+  records.clear();for(const [k,v] of next)records.set(k,v);return result
+ }},{ids:{next:()=>String(++id)},clock:{nowISO:()=>new Date().toISOString()}},30,true)
+ const p=createProject('中文 🌅'),s=new NativeStudio(p.id,()=>{}),keyboard=new KeyboardState()
+ s.capture('手势');s.sample(0,[.5,.25,0,0],[0,0,0],keyboard,false)
+ s.model=Uint8Array.of(1,2,3).buffer;s.sky=Uint8Array.of(2,3,4).buffer
+ const base=await db.saveChecked(p,null,undefined,'a',false,s.snapshot())
+ s.camera.radius=6;await db.draft({...p,name:'草稿'},'image','a',base,false,s.snapshot())
+ const bytes=encodePack(await db.bundle([p.id])),data=decodePack(bytes.buffer)
+ assert.equal([...data.entries.values()].filter(v=>v instanceof ArrayBuffer).length,3)
+ const [a]=await db.importBundle(data.records,data.entries,validateAttachments)
+ const [b]=await db.importBundle(data.records,data.entries,validateAttachments)
+ assert.notEqual(a,p.id);assert.notEqual(a,b)
+ assert.equal((await db.loadWork(a)).project.name,p.name)
+ assert.equal((await db.restoreDraft(a)).project.name,'草稿')
+ assert.equal((await db.versionFiles(a,undefined,true)).saved.camera.radius,6)
+ const versions=await db.history(a)
+ const saved=await db.versionFiles(a,versions[0].id)
+ assert.deepEqual(saved.model,s.model);assert.deepEqual(saved.sky,s.sky);assert.equal(saved.saved.camera.radius,3.6)
+ const fresh=new NativeStudio(a,()=>{});fresh.restore(saved)
+ assert.equal(fresh.track[0].mouse[1],.25)
+ const before=records.size
+ await assert.rejects(db.importBundle([...data.records,{}],data.entries,validateAttachments))
+ assert.equal(records.size,before)
+ await assert.rejects(db.importBundle(data.records,new Map(),validateAttachments))
+ await assert.rejects(db.bundle(undefined,1))
+ bytes[bytes.length-1]^=1
+ assert.throws(()=>decodePack(bytes.buffer))
+ assert.throws(()=>decodePack(bytes.buffer.slice(0,8)))
+})
+test('preview budget responds to sustained load, thermal state and pressure, preserving elapsed time',()=>{
+ const q=quality('bad setting'),p=new PreviewPolicy()
+ for(let i=0;i<3;i++)p.update(q,20,0,false,i*1000)
+ assert.equal(p.scale,.75)
+ for(let i=0;i<12;i++)p.update(q,60,0,false,4000+i*1000)
+ assert.equal(p.scale,1)
+ p.update(q,60,3,false,20000);assert.equal(p.scale,.25);assert.equal(p.fps,15)
+ p.pressure(25000);p.update(q,60,0,false,30000)
+ assert.equal(p.fps,30)
+ const steps=Array.from({length:60},()=>p.tick(1/60,false)).filter(n=>n!==undefined)
+ assert.equal(steps.length,30);assert.ok(Math.abs(steps.reduce((a,b)=>a+b,0)-1)<1e-6)
+ assert.equal(p.tick(1/60,true),1/60)
+ p.update({mode:'自定义',fps:120,scale:.75},60,0,true,65000)
+ assert.equal(p.fps,30);assert.equal(p.scale,.5)
+ assert.ok(estimate(createProject(),1280,720,'rgba16float')>0)
+})
+test('mobile keyboard edits preserve selection, paired delimiters and unicode boundaries',()=>{
+ assert.deepEqual(editCode('uv',0,2,'(|)'),{source:'(uv)',start:1,end:3})
+ assert.equal(editCode('a\nb\nc',0,4,'comment').source,'// a\n// b\nc')
+ assert.equal(editCode('  // a\n  // b',0,13,'comment').source,'  a\n  b')
+ assert.equal(editCode('a💡b',1,1,'right').start,3)
+ assert.equal(editCode('a💡b',3,3,'left').start,1)
+ assert.equal(editCode('abcd\nx',3,3,'down').start,6)
+ assert.equal(definition('let color = uv;\nreturn color;',25).line,1)
+})
+test('designer templates validate, keep stable controls and daily practice prioritizes missed attempts',()=>{
+ for(let i=0;i<designs.length;i++){
+ const p=validateProject(design(i));assert.equal(p.parameters.length,5)
+ assert.match(passOf(p,'image').code,/iParams\[4\]/)
+ }
+ const list=[{id:'x'},{id:'y'}]
+ assert.equal(daily(list,{x:{passed:false,attempts:1}},new Date()).id,'x')
+ assert.equal(daily(list,{x:{passed:true,attempts:1}},new Date()).id,'y')
+})
