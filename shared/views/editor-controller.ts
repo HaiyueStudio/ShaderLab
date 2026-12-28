@@ -6,6 +6,7 @@ import { getLocale, onLocaleChange, type Locale } from './i18n.js';
 
 /** Host mechanisms only. Document commands and their ordering live here. */
 export interface ShaderEditorPorts {
+  canCompile?(explicit: boolean): boolean;
   ensurePreview(): Promise<unknown>;
   flushEditor(): void;
   previewModeChanged(): void;
@@ -77,11 +78,12 @@ export class ShaderEditorController implements HYStore<ShaderEditorViewState, HY
     });
   }
   flushEdits(){this.flush();}
-  async compile(): Promise<boolean> {
+  async compile(explicit = false): Promise<boolean> {
     this.flush();
-    return this.compileFlushed();
+    return this.compileFlushed(explicit);
   }
-  private async compileFlushed(): Promise<boolean> {
+  private async compileFlushed(explicit = false): Promise<boolean> {
+    if (this.ports.canCompile?.(explicit) === false) return false;
     const { session, revision } = this.application.state;
     await this.ports.ensurePreview();
     // Initialization may complete after another project/edit or after this page exits.
@@ -134,7 +136,7 @@ export class ShaderEditorController implements HYStore<ShaderEditorViewState, HY
       else if (key === 'close') this.update({ informationOpen: false });
       else if (key === 'save') await this.save();
       else if (key === 'export') await this.exportProject();
-      else if (key === 'run') await this.compile();
+      else if (key === 'run') await this.compile(true);
       else if (key === 'play') { this.application.dispatch({ type:'preview.play',value:!this.application.state.playing }); this.ports.playbackChanged('play'); }
       else if (key === 'step' || key === 'reset') { this.application.dispatch({ type:key==='step'?'preview.step':'preview.reset' }); this.ports.playbackChanged(key); }
     };

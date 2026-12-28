@@ -7,21 +7,24 @@ export function editCode(
   command: string,
   language: ShaderLanguage = 'wgsl',
 ) {
-  const a = Math.min(source.length, Math.max(0, start)),
-    b = Math.max(a, Math.min(source.length, end)),
+  const boundary = (offset: number, direction = -1) => {
+    const x = Math.max(0, Math.min(source.length, offset));
+    return /[\ud800-\udbff]/.test(source.charAt(x - 1)) && /[\udc00-\udfff]/.test(source.charAt(x)) ? x + direction : x;
+  };
+  const a = boundary(start),
+    b = end <= start ? a : Math.max(a, boundary(end, 1)),
     selection = source.slice(a, b);
   const replace = (from: number, to: number, v: string, x: number, y = x) => ({
     source: source.slice(0, from) + v + source.slice(to),
     start: x,
     end: y,
   });
-  const move = (x: number) => ({ source, start: x, end: x });
+  const move = (x: number) => ({ source, start: boundary(x), end: boundary(x) });
   const left = source.slice(0, a).lastIndexOf('\n') + 1;
   if (command === 'left' || command === 'right') {
     const dir = command === 'left' ? -1 : 1;
-    let x = a !== b ? (dir < 0 ? a : b) : Math.max(0, Math.min(source.length, a + dir));
-    if (x > 0 && /[\udc00-\udfff]/.test(source.charAt(x))) x += dir;
-    return move(x);
+    if (a !== b) return move(dir < 0 ? a : b);
+    return move(boundary(a + dir, dir));
   }
   if (command === 'up' || command === 'down') {
     const next = source.indexOf('\n', a) + 1,

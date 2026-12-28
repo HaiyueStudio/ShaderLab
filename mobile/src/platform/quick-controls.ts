@@ -1,3 +1,4 @@
+import { sliderScale, PendingSeek } from '../slider-scale';
 import {
   Application,
   GridLayout,
@@ -29,6 +30,7 @@ export function feedback() {
 export class QuickControls {
   readonly button = nativeAction('调节');
   readonly panel = new GridLayout();
+  private seek?: PendingSeek;
   private timer?: ReturnType<typeof setTimeout>;
   constructor(
     private ports: NativeProductPorts,
@@ -48,7 +50,10 @@ export class QuickControls {
     this.panel.rows = 'auto,auto,auto';
     this.button.on('tap', () => this.show());
   }
-  hide() {
+  hide(discard = false) {
+    if (discard) this.seek?.cancel();
+    else this.seek?.flush();
+    this.seek = undefined;
     clearTimeout(this.timer);
     this.panel.visibility = 'collapse';
   }
@@ -60,6 +65,11 @@ export class QuickControls {
     const p = this.ports,
       r = p.runtime();
     if (!r?.status().ready) return;
+    this.hide();
+    const session = p.app.state.session;
+    const seek = (this.seek = new PendingSeek((seconds) => {
+      if (p.runtime() === r && p.app.state.session === session && !p.app.disposed) r.seek(seconds);
+    }));
     const project = p.app.state.project,
       fields = (project.parameters ?? []).filter((v) => v.kind === 'float' && !v.keys?.length && !v.driver);
     this.panel.removeChildren();
@@ -94,13 +104,19 @@ export class QuickControls {
       else r.setParameters(values);
       p.changed();
     };
+    let scale = sliderScale(0, 10, 0.001);
     const choose = (field?: ShaderParameter) => {
+      seek.flush();
       setting = true;
       target = field;
-      slider.minValue = field?.min ?? 0;
-      slider.maxValue = field?.max ?? Math.max(10, Math.ceil(r.status().time));
-      slider.value = field ? Number(field.value) : r.status().time;
-      display.text = slider.value.toFixed(2) + (field ? '' : ' s');
+      scale = field
+        ? sliderScale(field.min!, field.max!, field.step!, field.mapping)
+        : sliderScale(0, Math.max(10, Math.ceil(r.status().time)), 0.001);
+      const current = field ? Number(field.value) : r.status().time;
+      slider.minValue = 0;
+      slider.maxValue = scale.limit;
+      slider.value = scale.position(current);
+      display.text = current.toFixed(2) + (field ? '' : ' s');
       setting = false;
     };
     const add = (host: StackLayout, name: string, fn: () => unknown) => {
@@ -126,24 +142,27 @@ export class QuickControls {
       if (setting || this.panel.visibility !== 'visible') return;
       this.keep();
       if (target) {
-        const step = target.step!,
-          value = Math.min(
-            target.max!,
-            Math.max(target.min!, target.min! + Math.round((slider.value - target.min!) / step) * step),
-          );
+        const value = scale.value(slider.value);
         display.text = value.toFixed(2);
         update((p.app.state.project.parameters ?? []).map((v) => (v.slot === target!.slot ? { ...v, value } : v)));
       } else {
-        const seconds = slider.value;
+        const seconds = scale.value(slider.value);
         display.text = seconds.toFixed(2) + ' s';
         if (p.app.state.playing) this.play(false);
         if (hasFeedback(project.passes)) {
           display.text = '反馈重置';
         }
-        r.seek(seconds);
+        seek.request(seconds);
       }
     });
-    add(row, '播放 / 冻结', () => this.play(!p.app.state.playing));
+    slider.on('touch', (event) => {
+      const { action } = event as import('@nativescript/core').TouchGestureEventData;
+      if (action === 'up' || action === 'cancel') seek.flush();
+    });
+    add(row, '播放 / 冻结', () => {
+      seek.flush();
+      this.play(!p.app.state.playing);
+    });
     if (project.parameters?.some((v) => v.kind === 'color')) {
       for (const [i, pair] of palettes.entries()) {
         const b = add(row, ['薄荷', '日落', '深海', '霓虹'][i], () => {

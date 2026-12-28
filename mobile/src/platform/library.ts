@@ -1,6 +1,8 @@
-import { File, Switch, GridLayout, Dialogs, getFileAccess, knownFolders, path, type Page } from '@nativescript/core';
-import { encodePack, decodePack, validateAttachments, PACK_LIMIT } from '../library-pack';
-import { pickFile, shareFile, writeBytes } from '../files';
+import { File, Switch, GridLayout, Dialogs, type Page } from '@nativescript/core';
+import { transferPath, withTransfer } from './temporary';
+import { readBundle, writeBundle } from './library-io';
+import { validateAttachments, PACK_LIMIT } from '../library-pack';
+import { pickFile, shareFile } from '../files';
 import type { MobileProjects } from '../storage';
 import { action, body, panel, text } from './product-tools';
 import type { Job } from './delivery';
@@ -9,15 +11,16 @@ import { markRun } from './performance';
 const mb = (n: number) => (n / 1048576).toFixed(1) + ' MiB';
 export async function shareBundle(store: MobileProjects, ids?: string[]) {
   await store.ready();
-  const data = encodePack(await store.archive.bundle(ids));
-  const name = path.join(knownFolders.temp().path, 'ShaderLab-' + Date.now() + '.hybackup');
-  writeBytes(name, data);
-  await shareFile(name);
+  const pack = await store.archive.bundle(ids);
+  await withTransfer(transferPath('ShaderLab-' + Date.now() + '.hybackup'), async (file) => {
+    await writeBundle(file, pack);
+    await shareFile(file);
+  });
 }
 export async function restoreBundle(file: string, store: MobileProjects) {
   if (File.fromPath(file).size > PACK_LIMIT) throw Error('工程包超过 128 MiB');
   await store.ready();
-  const { records, entries } = decodePack(await getFileAccess().readBufferAsync(file));
+  const { records, entries } = readBundle(file);
   if (
     !(await Dialogs.confirm({
       title: '恢复 ' + records.length + ' 个作品记录？',
@@ -139,9 +142,10 @@ export async function manageLibrary(page: Page, store: MobileProjects, refresh: 
     ),
   );
   add('从工程包恢复', async () => {
-    const file = await pickFile('project');
-    if (!file || closed) return;
-    const count = await restoreBundle(file, store);
+    const file = await pickFile('backup');
+    if (!file) return;
+    const count = await withTransfer(file, async (path) => (closed ? 0 : restoreBundle(path, store)));
+    if (closed) return;
     if (count) {
       note.text = '已恢复 ' + count + ' 个记录';
       await refresh();

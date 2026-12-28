@@ -1,5 +1,6 @@
 /// <reference types="@nativescript/types-ios/lib/ios/objc-x86_64/objc!CoreSpotlight" />
-import { Application, ApplicationSettings, Dialogs, File, knownFolders, path, type View } from '@nativescript/core';
+import { Application, ApplicationSettings, Dialogs, File, path, type View } from '@nativescript/core';
+import { transferPath, releaseTransfer } from './temporary';
 import type { Launch } from './launch';
 const domain = 'studio.haiyue.shaderlab.works';
 function copy(url: NSURL) {
@@ -8,14 +9,28 @@ function copy(url: NSURL) {
   try {
     const source = File.fromPath(url.path);
     if (!source.size || source.size > 128 * 1024 * 1024) throw Error('文件为空或超过 128 MiB');
-    const file = path.join(knownFolders.temp().path, crypto.randomUUID() + '-' + url.lastPathComponent);
-    if (!NSFileManager.defaultManager.copyItemAtPathToPathError(url.path, file)) throw Error('复制文件失败');
-    return file;
+    const file = transferPath(url.lastPathComponent);
+    try {
+      if (!NSFileManager.defaultManager.copyItemAtPathToPathError(url.path, file)) throw Error('复制文件失败');
+      return file;
+    } catch (e) {
+      releaseTransfer(file);
+      throw e;
+    }
   } finally {
     if (access) url.stopAccessingSecurityScopedResource();
   }
 }
 export function installLaunch(open: (value: Launch) => void) {
+  const retry = () => {
+    if (
+      !ApplicationSettings.getBoolean('shaderlab.spotlight', false) &&
+      ApplicationSettings.getBoolean(pendingKey, false)
+    )
+      void indexProjects([]);
+  };
+  Application.on(Application.launchEvent, retry);
+  Application.on(Application.resumeEvent, retry);
   const intent = () => {
     const prefs = NSUserDefaults.standardUserDefaults;
     const key = 'studio.shaderlab.pendingIntent',
@@ -64,40 +79,55 @@ export function installLaunch(open: (value: Launch) => void) {
     ]);
   });
 }
+const pendingKey = 'shaderlab.spotlight.pendingRemoval';
 let signature = '',
-  chain = Promise.resolve();
-export function indexProjects(items: readonly { id: string; name: string }[]) {
-  if (typeof CSSearchableIndex === 'undefined' || !CSSearchableIndex.isIndexingAvailable()) return;
+  chain = Promise.resolve(true);
+type Work = { id: string; name: string };
+export function indexProjects(items: readonly Work[]): Promise<boolean> {
   const enabled = ApplicationSettings.getBoolean('shaderlab.spotlight', false);
   const list = enabled ? items.map(({ id, name }) => ({ id, name })) : [];
-  const key = JSON.stringify(list);
-  if (signature === key) return;
+  const key = JSON.stringify([enabled, list]);
+  if (signature === key) return chain;
+  if (!enabled) ApplicationSettings.setBoolean(pendingKey, true);
   signature = key;
   chain = chain
-    .then(
-      () =>
-        new Promise<void>((ok, fail) => {
-          const index = CSSearchableIndex.defaultSearchableIndex();
-          index.deleteSearchableItemsWithDomainIdentifiersCompletionHandler([domain], (e) => {
-            if (e) return fail(e);
-            if (!list.length) return ok();
-            const native = list.map((v) => {
-              const data = CSSearchableItemAttributeSet.alloc().initWithItemContentType('public.json');
-              data.title = v.name;
-              data.contentDescription = 'ShaderLab';
-              return CSSearchableItem.alloc().initWithUniqueIdentifierDomainIdentifierAttributeSet(
-                domain + ':' + v.id,
-                domain,
-                data,
-              );
-            });
-            index.indexSearchableItemsCompletionHandler(native, (error) => (error ? fail(error) : ok()));
-          });
-        }),
-    )
+    .then(async () => {
+      if (signature !== key) return false;
+      if (typeof CSSearchableIndex === 'undefined' || !CSSearchableIndex.isIndexingAvailable())
+        throw Error('系统索引暂不可用');
+      await replaceIndex(list);
+      if (signature === key) ApplicationSettings.remove(pendingKey);
+      return true;
+    })
     .catch(() => {
-      signature = '';
+      if (signature === key) signature = '';
+      return false;
     });
+  return chain;
+}
+function replaceIndex(list: Work[]) {
+  return new Promise<void>((ok, fail) => {
+    const index = CSSearchableIndex.defaultSearchableIndex();
+    index.deleteSearchableItemsWithDomainIdentifiersCompletionHandler([domain], (e) => {
+      if (e) return fail(e);
+      if (!list.length || !ApplicationSettings.getBoolean('shaderlab.spotlight', false)) return ok();
+      try {
+        const native = list.map((v) => {
+          const data = CSSearchableItemAttributeSet.alloc().initWithItemContentType('public.json');
+          data.title = v.name;
+          data.contentDescription = 'ShaderLab';
+          return CSSearchableItem.alloc().initWithUniqueIdentifierDomainIdentifierAttributeSet(
+            domain + ':' + v.id,
+            domain,
+            data,
+          );
+        });
+        index.indexSearchableItemsCompletionHandler(native, (error) => (error ? fail(error) : ok()));
+      } catch (error) {
+        fail(error);
+      }
+    });
+  });
 }
 @NativeClass()
 class Drop extends NSObject implements UIDropInteractionDelegate {
@@ -119,7 +149,7 @@ class Drop extends NSObject implements UIDropInteractionDelegate {
       try {
         if (err || !url) throw Error('无法导入拖入的文件');
         const file = copy(url);
-        setTimeout(() => this.receive?.(file), 0);
+        setTimeout(() => (this.receive ? this.receive(file) : releaseTransfer(file)), 0);
       } catch (e) {
         setTimeout(() => void Dialogs.alert(String(e)), 0);
       }

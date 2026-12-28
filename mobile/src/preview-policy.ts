@@ -27,6 +27,7 @@ export function estimate(p: ShaderProject, w: number, h: number, cap: 'rgba16flo
 }
 // Time-based hysteresis avoids repeatedly reallocating feedback textures on short stalls.
 export class PreviewPolicy {
+  preserveFeedback = false;
   scale = 1;
   fps = 60;
   reason = '';
@@ -70,6 +71,7 @@ export class PreviewPolicy {
               ? 1
               : q.scale;
     this.scale = Math.min(scale, heat >= 3 ? 0.25 : this.reason ? 0.5 : 1);
+    this.preserveFeedback = q.mode==='自动' && !this.reason;
     this.fps = fps;
   }
   reset() {

@@ -18,6 +18,11 @@ function draftIdentity(d:NonNullable<RecordEntry['draft']>){
 function token(record:RecordEntry):SaveBase {
   return record.saved ? record.saveToken ?? 'legacy:'+record.saved.project.updatedAt : null;
 }
+// Older archives kept an empty shell after the last draft was discarded.
+function emptyRecord(r:RecordEntry) {
+  return r.saved===undefined && r.draft===undefined && !r.versions.length &&
+    !r.blobs.length && !Object.keys(r.assetRefs).length && !r.saveToken;
+}
 export class SaveConflict extends Error {
   constructor(){super('此作品已在另一个窗口保存，请先比较版本。');}
 }
@@ -109,7 +114,9 @@ export class ProjectArchive {
     const used=new Set([r.saved,r.draft?.snapshot,...r.versions.map(v=>v.snapshot)].flatMap(s=>[...s?.assets??[],...Object.values(s?.files??{})]));
     const unused=r.blobs.filter(blob=>!used.has(blob));r.blobs=r.blobs.filter(blob=>used.has(blob));
     r.assetRefs=Object.fromEntries(Object.entries(r.assetRefs).filter(([,blob])=>used.has(blob)));
-    await tx.set(key(r.id),r);for(const blob of unused){await tx.remove(blob);this.assets.delete(blob);}
+    if(emptyRecord(r))await tx.remove(key(r.id));
+    else await tx.set(key(r.id),r);
+    for(const blob of unused){await tx.remove(blob);this.assets.delete(blob);}
   }
   async save(project:ShaderProject,thumbnail?:string){
     await this.saveChecked(project,undefined,thumbnail);
@@ -384,7 +391,8 @@ export class ProjectArchive {
       for(const name of await tx.keys()){
         if(!name.startsWith('record:')||selected&&!selected.has(name.slice(7)))continue;
         const record=this.record(await tx.get(name));
-        if(!record)continue;
+        if(!record||emptyRecord(record))continue;
+        if(!record.saved&&!record.draft&&!record.versions.length)throw Error('备份缺少作品');
         const item={...record,thumbnail:''};
         if(item.draft){item.draft={...item.draft};delete item.draft.owner}
         charge(utf8Length(JSON.stringify(item)));
@@ -411,6 +419,7 @@ export class ProjectArchive {
       let count=0
       for(const raw of records){
         const item=this.record(raw)
+        if(item&&emptyRecord(item))continue;
         if(!item||(!item.saved&&!item.draft&&!item.versions.length))throw Error('备份缺少作品')
         const id=next()
         if(await tx.get(key(id))!==undefined)throw Error('作品编号冲突')
@@ -444,11 +453,16 @@ export class ProjectArchive {
           r.draft={snapshot,identity:next(),at:now,pass:codeTabs(snapshot.project as ShaderProject).includes(item.draft.pass)?item.draft.pass:'image'}
         }
         if(item.saved){r.saved=await restore(item.saved);r.saveToken=next()}
-        if(r.draft)r.draft.base=token(r)
+        // Preserve conflicts without trusting incoming tokens as local identifiers.
+        if(r.draft){
+          const base=item.draft?.base
+          r.draft.base=base===undefined||base===token(item)?token(r):next()
+        }
         if(item.deletedAt)r.deletedAt=now
         await this.writeAndPrune(tx,r)
         imported.push(id)
       }
+      if(!imported.length)throw Error('备份没有可恢复的作品')
       return imported
     })
   }

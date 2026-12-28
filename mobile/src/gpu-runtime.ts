@@ -117,8 +117,20 @@ export class NativeShaderRuntime {
   private offscreenRendering=false;
   private exportSize:{width:number;height:number}|undefined;
   setExportSize(size:{width:number;height:number}|undefined){this.exportSize=size;this.dirty=true;}
+  private feedbackSources = new Set<PassId>();
   seek(seconds:number,fps=30){
-    this.setPlaying(false);this.reset();this.resize()
+    this.setPlaying(false);
+    this.resetClock();
+    const resized=this.resize();
+    // Every pass overwrites the next slot. Only prior-frame readers need a clear.
+    if(!resized && this.feedbackSources.size){
+      const encoder=this.device.createCommandEncoder();
+      for(const id of this.feedbackSources){
+        const old=this.targets.get(id)?.[this.current];
+        if(old)encoder.beginRenderPass({colorAttachments:[{view:old.view,loadOp:'clear',storeOp:'store',clearValue:[0,0,0,0]}]}).end();
+      }
+      this.device.queue.submit([encoder.finish()]);
+    }
     this.time=seconds;this.frame=Math.round(seconds*fps)
     this.offscreenRendering=true
     try{this.render(0)}finally{this.offscreenRendering=false;this.requestFrame()}
@@ -432,6 +444,10 @@ export class NativeShaderRuntime {
             if(this.cameraTexture){const texture=this.cameraTexture.texture;this.releaseAfterGpu(()=>texture.destroy());}
             this.cameraTexture = undefined; this.cameraTime = 0;
         }
+        this.feedbackSources.clear();
+        for(const {pass} of next.passes)for(const channel of pass.channels){
+          if(channel.kind==='buffer'&&!usesCurrentFrame(pass.id,channel.pass))this.feedbackSources.add(channel.pass);
+        }
         this.active = next;this.parametersData=parameterData(next.project.parameters); this.reset(); this.setMode(next.project.preview.mode, next.project.preview.mesh);
         this.syncCamera();
         if (old) this.release(old);
@@ -497,7 +513,11 @@ export class NativeShaderRuntime {
         }
     }
     private resize() { if (!this.active)
-        return; const size = this.exportSize ?? this.embedded?.size() ?? {width:this.engine.width,height:this.engine.height}; if(!this.exportSize&&!this.studio?.recording&&this.playing)this.liveScale=this.policy?.scale??1;
+        return; const size = this.exportSize ?? this.embedded?.size() ?? {width:this.engine.width,height:this.engine.height}; if(!this.exportSize&&!this.studio?.recording&&this.playing){
+          // Avoid destroying simulation history on transient automatic quality changes.
+          if(!this.feedbackSources.size||!this.targets.size||!this.policy?.preserveFeedback)
+            this.liveScale=this.policy?.scale??1;
+        }
         const scale = this.exportSize ? 1 : Math.min(this.liveScale,this.active.project.preview.scale); const factor = this.detached&&this.exportSize?1:Math.min(scale, 1280 / Math.max(size.width, size.height), Math.sqrt(786432 / (size.width * size.height))); const width = Math.max(1, Math.floor(size.width * factor)), height = Math.max(1, Math.floor(size.height * factor)); if (width === this.width && height === this.height && this.targets.size)
         return; this.clearTargets(); this.width = width; this.height = height;
         for (const {pass} of this.active.passes) {
@@ -505,15 +525,19 @@ export class NativeShaderRuntime {
             const format=pass.id===this.watchPass?this.bufferFormat:pass.id==='image'&&!this.embedded?'rgba8unorm-srgb':spec.format;
             this.targets.set(pass.id, [this.texture(spec.width,spec.height,format),this.texture(spec.width,spec.height,format)]);
         }
-        if(!this.policy || this.exportSize){this.frame = 0; this.time = 0;}
-        this.dirty = true;
+        if(!this.policy || this.exportSize || this.feedbackSources.size){
+          this.frame=0; this.time=0;
+          if(this.studio)this.studio.cursor=-1;
+        }
+        this.dirty=true;
+        return true;
     }
     private render(delta: number, exportIndex?: number) {
         if (!this.active || this.dead)
             return;
-        this.resize();
+        const resized=this.resize();
         const step=this.playing&&this.policy&&!this.offscreenRendering
-            ?this.policy.tick(delta,this.stepPending||!this.frame||this.pressPending||this.releaseAfterFrame):delta;
+            ?this.policy.tick(delta,!!resized||this.stepPending||!this.frame||this.pressPending||this.releaseAfterFrame):delta;
         const advance = (this.playing && step!==undefined) || this.stepPending;
         this.stepPending = false;
         let pendingEncoder: GPUCommandEncoder | undefined;
@@ -698,7 +722,11 @@ export class NativeShaderRuntime {
     setCaptureVisible(value: boolean) { if(value!==this.captureVisible)this.frameRate.reset();this.captureVisible = value; this.syncCamera(); }
     setPlaying(value: boolean) { if(value!==this.playing){this.frameRate.reset();this.policy?.reset();}this.playing = value; this.syncCamera(); this.requestFrame(); }
     step() { this.setPlaying(false); this.stepPending = true; this.requestFrame(); }
-    reset() { if(this.studio)this.studio.cursor=-1;this.frameRate.reset();this.frame = 0; this.time = 0; this.keyboard.reset(); this.dirty = true; this.clearTargets(); this.requestFrame(); }
+    private resetClock(){
+      if(this.studio)this.studio.cursor=-1;
+      this.frameRate.reset();this.frame=0;this.time=0;this.keyboard.reset();this.dirty=true;
+    }
+    reset() { this.resetClock(); this.clearTargets(); this.requestFrame(); }
     private releaseAfterGpu(release:()=>void) {
         void this.device.queue.onSubmittedWorkDone().then(release,release).catch(error=>console.warn('ShaderLab GPU cleanup:',error));
     }

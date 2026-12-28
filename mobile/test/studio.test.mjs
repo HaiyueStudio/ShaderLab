@@ -11,6 +11,8 @@ const code = await build({
  export * from './mobile/src/creative.ts'
  export * from './mobile/src/preview-policy.ts'
  export * from './mobile/src/library-pack.ts'
+ export * from './mobile/src/slider-scale.ts'
+ export * from './shared/dist/domain/sharing.js'
  export * from './shared/dist/application/project-archive.js'
  export * from './mobile/src/lesson-input.ts'
  export * from './mobile/src/delivery-plan.ts'
@@ -34,7 +36,7 @@ const code = await build({
   write: false,
 });
 const {
-  NativeStudio, editCode,definition,quality,PreviewPolicy,estimate,designs,design,daily,validateProject,ProjectArchive,encodePack,decodePack,validateAttachments,
+  NativeStudio, editCode,definition,quality,PreviewPolicy,estimate,designs,design,daily,validateProject,ProjectArchive,encodePack,decodePack,validateAttachments,readPack,packParts,sliderScale,crc32,
   PointerState,
   pack,
   unpack,
@@ -186,7 +188,7 @@ test('keyboard lesson comparisons cover held directions and a toggled space key'
  assert.equal(pixels[32*4],255);
 });
 
-test('portable backup round trip preserves binary attachments, drafts, history and distinct identities',async()=>{
+function archiveFixture(){
  const records=new Map()
  let id=0
  const db=new ProjectArchive({run:async fn=>{
@@ -194,6 +196,10 @@ test('portable backup round trip preserves binary attachments, drafts, history a
   const result=await fn({keys:async()=>[...next.keys()],get:async k=>next.get(k),set:async(k,v)=>next.set(k,v),remove:async k=>next.delete(k)})
   records.clear();for(const [k,v] of next)records.set(k,v);return result
  }},{ids:{next:()=>String(++id)},clock:{nowISO:()=>new Date().toISOString()}},30,true)
+ return {records,db}
+}
+test('portable backup round trip preserves binary attachments, drafts, history and distinct identities',async()=>{
+ const {records,db}=archiveFixture()
  const p=createProject('中文 🌅'),s=new NativeStudio(p.id,()=>{}),keyboard=new KeyboardState()
  s.capture('手势');s.sample(0,[.5,.25,0,0],[0,0,0],keyboard,false)
  s.model=Uint8Array.of(1,2,3).buffer;s.sky=Uint8Array.of(2,3,4).buffer
@@ -254,4 +260,82 @@ test('designer templates validate, keep stable controls and daily practice prior
  const list=[{id:'x'},{id:'y'}]
  assert.equal(daily(list,{x:{passed:false,attempts:1}},new Date()).id,'x')
  assert.equal(daily(list,{x:{passed:true,attempts:1}},new Date()).id,'y')
+})
+
+test('F075 discarded drafts and legacy empty shells cannot invalidate a full backup',async()=>{
+ const {db,records}=archiveFixture()
+ const p=createProject('kept'),scratch=createProject('temporary')
+ await db.save(p)
+ await db.draft(scratch,'image','session')
+ await db.discardDraft(scratch.id,'session')
+ assert.equal(records.has('record:'+scratch.id),false)
+ const old={format:1,id:scratch.id,name:scratch.name,thumbnail:'',modifiedAt:scratch.updatedAt,blobs:[],versions:[],assetRefs:{}}
+ records.set('record:'+scratch.id,old)
+ const pack=await db.bundle()
+ assert.equal(pack.records.length,1)
+ const legacy=decodePack(encodePack({...pack,records:[old,...pack.records]}).buffer)
+ const [copy]=await db.importBundle(legacy.records,legacy.entries,validateAttachments)
+ assert.equal((await db.loadWork(copy)).project.name,p.name)
+ const count=records.size
+ await assert.rejects(db.importBundle([...pack.records,{...old,blobs:['missing']}],pack.entries,validateAttachments))
+ assert.equal(records.size,count)
+})
+test('F080 migration preserves conflicts but remaps matching draft baselines',async()=>{
+ for(const conflict of [true,false]){
+   const {db}=archiveFixture(),p=createProject('first')
+   const base=await db.saveChecked(p,null)
+   await db.draft({...p,name:'draft',updatedAt:'2099-01-01T00:00:00.000Z'},'image','a',base)
+   if(conflict)await db.saveChecked({...p,name:'second'},base,undefined,'b',false,undefined,null)
+   const source=decodePack(encodePack(await db.bundle()).buffer)
+   const [copy]=await db.importBundle(source.records,source.entries,validateAttachments)
+   const draft=await db.restoreDraft(copy)
+   const saving=db.saveChecked(draft.project,draft.base)
+   if(conflict)await assert.rejects(saving,/另一个窗口/);else await saving
+   assert.equal((await db.loadWork(copy)).project.name,conflict?'second':'draft')
+   assert.equal((await db.loadWork(p.id)).project.name,conflict?'second':'first')
+ }
+})
+test('F083 partial reads keep the SLB1 payload and CRC compatible without copying binary parts on export',()=>{
+ const big=new Uint8Array(2**20+57).fill(34)
+ const input={records:[{id:'x'}],entries:new Map([['m',big.buffer],['s',{a:2}],['t',new ArrayBuffer(0)]])}
+ const {parts,size}=packParts(input),encoded=encodePack(input)
+ assert.equal(parts[2].buffer,big.buffer)
+ assert.equal(size,encoded.byteLength)
+ assert.equal(new DataView(encoded.buffer).getUint32(8,true),crc32(encoded.subarray(12)))
+ assert.equal(crc32(new TextEncoder().encode('123456789')),0xcbf43926)
+ const queue=parts.slice()
+ const output=readPack(size,n=>{const part=queue.shift();assert.equal(part.length,n);return part.buffer})
+ assert.equal(output.entries.get('m'),big.buffer)
+ assert.equal(queue.length,0)
+ assert.throws(()=>readPack(size,()=>new ArrayBuffer(1)))
+ encoded[encoded.length-1]^=1
+ assert.throws(()=>decodePack(encoded.buffer))
+})
+test('F081 integer sliders expose every template step, fractional minima and final partial steps',()=>{
+ for(const {min,max,step} of design(0).parameters.filter(x=>x.kind==='float')){
+   const scale=sliderScale(min,max,step)
+   const values=Array.from({length:scale.limit+1},(_,i)=>scale.value(i))
+   assert.equal(new Set(values).size,Math.round((max-min)/step)+1)
+   assert.equal(values[0],min);assert.equal(values.at(-1),max)
+   values.forEach((v,i)=>assert.equal(scale.position(v),i))
+ }
+ const scale=sliderScale(-.25,1,.2)
+ assert.equal(scale.value(scale.limit),1)
+ for(const x of [.01,.25,.8])assert.equal(sliderScale(0,1,.01).value(Math.round(x*100)),x)
+ for(const kind of ['square','sqrt']){
+   const s=sliderScale(0,1,.01,kind)
+   assert.equal(s.value(s.position(.25)),.25)
+ }
+})
+test('F086 vertical cursor movement and wrapping selections never split a surrogate pair',()=>{
+ for(const word of ['😀','𠀀']){
+   const src='a\n'+word+'\nb'
+   for(const [offset,cmd] of [[1,'down'],[src.length,'up']]){
+     const pos=editCode(src,offset,offset,cmd)
+     assert.equal(pos.start,2)
+     assert.equal(editCode(src,pos.start,pos.end,'(|)').source,'a\n()'+word+'\nb')
+   }
+   assert.equal(editCode(src,3,3,'(|)').source,'a\n()'+word+'\nb')
+   assert.equal(editCode(src,2,3,'(|)').source,'a\n('+word+')\nb')
+ }
 })

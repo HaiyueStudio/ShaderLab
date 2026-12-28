@@ -1,5 +1,6 @@
 import {restorePart} from '../../../shared/dist/domain/restore.js';
 import {Image,TextField,Switch} from '@nativescript/core';
+import type {NativeStudio} from '../studio';
 import type {NativeShaderRuntime} from '../gpu-runtime';
 import {previewSource} from './studio-ui';
 import {LANGUAGE_LABELS} from '../project';
@@ -50,13 +51,13 @@ export async function reviewNativeConversion(page:Page,app:ShaderApplication,pla
   modal.page.accessibilityIdentifier='shader-conversion-preview';
   const apply=action('应用转换',async()=>{applied=await app.applyLanguageConversion(plan);if(applied)modal.close();else error.text=t('转换预览已失效，请重新转换。');},error);apply.id=apply.accessibilityIdentifier='conversion-apply';footer.addChild(apply);const cancel=action('取消',()=>modal.close(),error);GridLayout.setColumn(cancel,2);footer.addChild(cancel);await modal.closed;return applied;
 }
-export async function showNativeHistory(page:Page,projects:MobileProjects,app:ShaderApplication,changed:()=>void,runtime?:NativeShaderRuntime){
+export async function showNativeHistory(page:Page,projects:MobileProjects,app:ShaderApplication,changed:()=>void,runtime?:NativeShaderRuntime,
+    studio:NativeStudio|undefined=runtime?.studio, live:()=>NativeShaderRuntime|undefined=()=>runtime){
   await projects.ready();const owner={id:app.state.project.id,session:app.state.session},content=body(),error=text('');content.addChild(error);content.addChild(text(t('保留最近 30 个保存或检查点版本；恢复后需手动保存。')));const entries=await projects.archive.history(owner.id);if(!entries.length)content.addChild(text(t('保存作品或应用语言转换后，这里会出现版本。')));const modal=overlay(page,'版本历史',content);
   for(const entry of entries){const labels={saved:'手动保存','before-conversion':'转换前检查点','before-restore':'恢复前检查点','draft-checkpoint':'草稿接续检查点'};
     const choice=action((entry.pinned?'★ ':'')+(entry.label??'')+' '+(entry.tags??[]).join(' ')+' '+new Date(entry.createdAt).toLocaleString(getLocale())+' · '+t(labels[entry.reason]),async()=>{
       const project=await projects.archive.loadVersion(owner.id,entry.id);if(!modal.page.isLoaded)return;if(app.state.session!==owner.session)throw Error(t('作品已切换，请重新打开版本历史。'));
       const preview=body(),failure=text(''),footer=new StackLayout();preview.addChild(failure);preview.addChild(text(t('恢复会还原此版本的全部代码、通道与素材。')));const pass=codeTabs(project).includes(app.state.activePass)?app.state.activePass:'image',dispose=comparison(preview,sourceOf(app.state.project,pass),sourceOf(project,pass),languageOf(app.state.project,pass),languageOf(project,pass));const detail=overlay(modal.page,'预览历史版本',preview,dispose,footer);detail.page.accessibilityIdentifier='shader-history-preview';
-      const studio=runtime?.studio;
       const name=new TextField(),tags=new TextField(),pin=new Switch();
       name.hint='版本名称';name.text=entry.label??'';tags.hint='标签，用逗号分隔';tags.text=entry.tags?.join(',')??'';pin.checked=!!entry.pinned;
       for(const v of [name,tags,text('固定版本'),pin])preview.addChild(v);
@@ -76,15 +77,17 @@ export async function showNativeHistory(page:Page,projects:MobileProjects,app:Sh
       const restoreScope=async(scope:'all'|'pass'|'channels'|'parameters'|'timeline'|'scene'|'material'|'input')=>{
         const revision=app.state.revision;
         if(owner.session!==app.state.session)throw Error('作品已切换');
-        runtime?.syncView();
+        live()?.syncView();
         const before=app.snapshot(),previous=studio?.snapshot(),files=await projects.archive.versionFiles(owner.id,entry.id);
+        if(!studio&&scope==='all'&&Object.keys(files).length)throw Error('场景尚未加载，请重新打开版本历史');
         const partial=scope==='scene'||scope==='material'||scope==='input';
         const next=scope==='all'?project:scope==='material'||scope==='input'?{...before}:restorePart(before,project,pass,scope);
         await projects.checkpoint(before,'before-restore',app.state.activePass,previous);
         if(owner.session!==app.state.session||revision!==app.state.revision||app.disposed)throw Error('作品已修改，请重新选择历史版本');
         if(studio&&(partial||scope==='all')){
-          try{studio.restore(files,scope);runtime?.applyStudio();}
-          catch(e){studio.restore(previous!);runtime?.applyStudio();throw e}
+          const renderer=live();
+          try{studio.restore(files,scope);renderer?.applyStudio();}
+          catch(e){studio.restore(previous!);renderer?.applyStudio();throw e}
         }
         next.updatedAt=new Date().toISOString();app.restoreSnapshot(next);
         if(!codeTabs(next).includes(app.state.activePass))app.dispatch({type:'pass.select',pass:'image'});

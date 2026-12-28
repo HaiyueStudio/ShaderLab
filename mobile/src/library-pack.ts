@@ -5,7 +5,7 @@ import { validateTrack } from './studio';
 export const PACK_LIMIT = 128 * 1024 * 1024;
 const magic = 0x31424c53; // SLB1, little endian
 type Pack = { records: readonly unknown[]; entries: Map<string, unknown> };
-export function encodePack({ records, entries }: Pack) {
+export function packParts({ records, entries }: Pack) {
   const values: [string, unknown][] = [],
     parts: ArrayBuffer[] = [],
     binary: [string, number][] = [];
@@ -21,55 +21,76 @@ export function encodePack({ records, entries }: Pack) {
   const json = utf8Bytes(JSON.stringify({ records, values, binary }));
   size += json.byteLength;
   if (size > PACK_LIMIT) throw Error('工程包超过 128 MiB，请分批导出');
-  const data = new Uint8Array(size),
-    head = new DataView(data.buffer);
+  const head = new DataView(new ArrayBuffer(12));
   head.setUint32(0, magic, true);
   head.setUint32(4, json.length, true);
-  data.set(json, 12);
-  let at = json.length + 12;
+  const payload = [json, ...parts.map((part) => new Uint8Array(part))];
+  head.setUint32(
+    8,
+    payload.reduce((crc, bytes) => crc32(bytes, crc), 0),
+    true,
+  );
+  return { size, parts: [new Uint8Array(head.buffer), ...payload] };
+}
+
+// The native writer consumes each part independently. Keep the contiguous codec for small callers.
+export function encodePack(pack: Pack) {
+  const { size, parts } = packParts(pack);
+  const data = new Uint8Array(size);
+  let offset = 0;
   for (const part of parts) {
-    data.set(new Uint8Array(part), at);
-    at += part.byteLength;
+    data.set(part, offset);
+    offset += part.length;
   }
-  head.setUint32(8, crc32(data.subarray(12)), true);
   return data;
 }
-export function decodePack(buffer: ArrayBuffer): Pack {
-  const head = new DataView(buffer);
-  const fail = () => {
+export function decodePack(buffer: ArrayBuffer) {
+  let pos = 0;
+  return readPack(buffer.byteLength, (size) => {
+    const start = pos;
+    pos += size;
+    return buffer.slice(start, pos);
+  });
+}
+
+export function readPack(length: number, read: (size: number) => ArrayBuffer): Pack {
+  const fail = (): never => {
     throw Error('工程包格式无效、损坏或不完整');
   };
-  if (
-    buffer.byteLength < 12 ||
-    buffer.byteLength > PACK_LIMIT ||
-    head.getUint32(0, true) !== magic ||
-    head.getUint32(8, true) !== crc32(new Uint8Array(buffer, 12))
-  )
+  if (!Number.isSafeInteger(length) || length < 12 || length > PACK_LIMIT) fail();
+  const head = new DataView(read(12));
+  if (head.byteLength !== 12 || head.getUint32(0, true) !== magic) fail();
+  let crc = 0,
+    remaining = length - 12;
+  const take = (size: number) => {
+    if (!Number.isSafeInteger(size) || size < 0 || size > remaining) fail();
+    const data = read(size);
+    if (data.byteLength !== size) fail();
+    remaining -= size;
+    crc = crc32(new Uint8Array(data), crc);
+    return data;
+  };
+  let metadata;
+  try {
+    metadata = JSON.parse(new TextDecoder().decode(new Uint8Array(take(head.getUint32(4, true)))));
+  } catch {
     return fail();
-  const len = head.getUint32(4, true);
-  if (len > buffer.byteLength - 12) return fail();
-  const { records, values, binary } = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 12, len)));
+  }
+  const { records, values, binary } = metadata ?? {};
   if (!Array.isArray(records) || !records.length || !Array.isArray(values) || !Array.isArray(binary)) return fail();
   const entries = new Map<string, unknown>();
   for (const pair of values) {
     if (!Array.isArray(pair) || pair.length !== 2 || typeof pair[0] !== 'string' || entries.has(pair[0])) return fail();
     entries.set(pair[0], pair[1]);
   }
-  let at = 12 + len;
-  for (const [k, size] of binary) {
-    if (
-      !Number.isSafeInteger(size) ||
-      size < 0 ||
-      size > 64 * 1024 * 1024 ||
-      size > buffer.byteLength - at ||
-      typeof k !== 'string' ||
-      entries.has(k)
-    )
+  for (const pair of binary) {
+    if (!Array.isArray(pair) || pair.length !== 2) return fail();
+    const [k, size] = pair;
+    if (!Number.isSafeInteger(size) || size < 0 || size > 64 * 1024 * 1024 || typeof k !== 'string' || entries.has(k))
       return fail();
-    entries.set(k, buffer.slice(at, at + size));
-    at += size;
+    entries.set(k, take(size));
   }
-  if (at !== buffer.byteLength) return fail();
+  if (remaining || crc !== head.getUint32(8, true)) return fail();
   return { records, entries };
 }
 export function validateAttachments(files: VersionFiles) {

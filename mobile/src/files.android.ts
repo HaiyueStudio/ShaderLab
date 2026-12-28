@@ -1,18 +1,19 @@
+import {transferPath,releaseTransfer} from './platform/temporary';
 import { Application, Utils, knownFolders, path, File, Folder, type AndroidActivityResultEventData } from '@nativescript/core';
 let picking = false;
-export function pickFile(kind: 'project' | 'image' | 'video'): Promise<string | null> { if (picking)
+export function pickFile(kind: 'project' | 'image' | 'video' | 'backup'): Promise<string | null> { if (picking)
     throw Error('文件选择器已打开'); picking = true; return new Promise((resolve, reject) => { const request = 45321; const done = (event: AndroidActivityResultEventData) => { if (event.requestCode !== request)
     return; Application.android.off(Application.android.activityResultEvent, done); picking = false; if (event.resultCode !== android.app.Activity.RESULT_OK) {
     resolve(null);
     return;
-} try {
+} let backup:string|undefined;try {
     const uri = event.intent?.getData();
     if (!uri)
         throw Error('没有选择文件');
     const input = Utils.android.getApplicationContext().getContentResolver().openInputStream(uri);
     if (!input)
         throw Error('文件不可读');
-    const file = path.join(knownFolders.temp().path, Date.now() + '-' + (kind === 'video' ? 'video.mp4' : kind === 'image' ? 'image.png' : 'project.hyshader'));
+    const file = kind==='backup'?(backup=transferPath('import.hybackup')):path.join(knownFolders.temp().path, Date.now() + '-' + (kind === 'video' ? 'video.mp4' : kind === 'image' ? 'image.png' : 'project.hyshader'));
     const output = new java.io.FileOutputStream(file), buffer = Array.create('byte', 65536);
     try {
         let count = 0, total = 0;
@@ -30,6 +31,7 @@ export function pickFile(kind: 'project' | 'image' | 'video'): Promise<string | 
     resolve(file);
 }
 catch (error) {
+    if(backup)releaseTransfer(backup);
     reject(error);
 } }; Application.android.on(Application.android.activityResultEvent, done); try {
     const intent = new android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT);

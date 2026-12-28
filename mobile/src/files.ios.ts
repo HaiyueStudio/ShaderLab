@@ -1,3 +1,4 @@
+import {transferPath,releaseTransfer} from './platform/temporary';
 import { Application, knownFolders, path } from '@nativescript/core';
 let delegate: PickerDelegate | null = null;
 function host() { let view = Application.ios.rootController; while (view?.presentedViewController)
@@ -6,11 +7,22 @@ function host() { let view = Application.ios.rootController; while (view?.presen
 @NativeClass()
 class PickerDelegate extends NSObject implements UIDocumentPickerDelegate {
     static ObjCProtocols = [UIDocumentPickerDelegate];
+    backup=false;
     done!: (file: string | null, error?: Error) => void;
     documentPickerDidPickDocumentsAtURLs(_picker: UIDocumentPickerViewController, urls: NSArray<NSURL>) { const url = urls.firstObject; if (!url) {
         this.done(null);
         return;
     } const scoped = url.startAccessingSecurityScopedResource(); try {
+        if(this.backup){
+            const file=transferPath('import.hybackup');
+            try{
+                const manager=NSFileManager.defaultManager;
+                if(!url.path||Number(manager.attributesOfItemAtPathError(url.path).fileSize())>128*1024*1024)throw Error('文件无法读取或超过 128 MB');
+                if(!manager.copyItemAtPathToPathError(url.path,file))throw Error('文件复制失败');
+                this.done(file);
+            }catch(e){releaseTransfer(file);throw e}
+            return;
+        }
         const data = NSData.dataWithContentsOfURL(url);
         if (!data || data.length > 128 * 1024 * 1024)
             throw Error('文件无法读取或超过 128 MB');
@@ -28,8 +40,8 @@ class PickerDelegate extends NSObject implements UIDocumentPickerDelegate {
     } }
     documentPickerWasCancelled() { this.done(null); }
 }
-export function pickFile(kind: 'project' | 'image' | 'video'): Promise<string | null> { if (delegate)
-    throw Error('文件选择器已打开'); return new Promise((resolve, reject) => { const picker = UIDocumentPickerViewController.alloc().initWithDocumentTypesInMode(kind === 'image' ? ['public.image'] : kind === 'video' ? ['public.movie'] : ['public.data'], UIDocumentPickerMode.Import); delegate = PickerDelegate.new() as PickerDelegate; delegate.done = (file, error) => { delegate = null; error ? reject(error) : resolve(file); }; picker.delegate = delegate; picker.allowsMultipleSelection = false; host().presentViewControllerAnimatedCompletion(picker, true, () => { }); }); }
+export function pickFile(kind: 'project' | 'image' | 'video' | 'backup'): Promise<string | null> { if (delegate)
+    throw Error('文件选择器已打开'); return new Promise((resolve, reject) => { const picker = UIDocumentPickerViewController.alloc().initWithDocumentTypesInMode(kind === 'image' ? ['public.image'] : kind === 'video' ? ['public.movie'] : ['public.data'], UIDocumentPickerMode.Import); delegate = PickerDelegate.new() as PickerDelegate; delegate.backup=kind==='backup'; delegate.done = (file, error) => { delegate = null; error ? reject(error) : resolve(file); }; picker.delegate = delegate; picker.allowsMultipleSelection = false; host().presentViewControllerAnimatedCompletion(picker, true, () => { }); }); }
 export function shareFile(file: string) { return new Promise<void>((resolve, reject) => { try {
     const view = host(), controller = UIActivityViewController.alloc().initWithActivityItemsApplicationActivities([NSURL.fileURLWithPath(file)], []);
     controller.completionWithItemsHandler = (_a, _b, _c, error) => error ? reject(Error(error.localizedDescription)) : resolve();

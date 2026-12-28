@@ -11,7 +11,7 @@ const load=(file,require)=>{const exports={};vm.runInNewContext(ts.transpileModu
 const {KeyboardState}=load('../../web/src/keyboardTexture.ts',()=>({}));
 function fixture(optimized=true, embedded=false){
  const noop=class{},writes=[],submissions=[],encoders=[],outputs=[];
- const fake={...load("../../web/src/scenePointer.ts",()=>({})),NO_GYRO,writeGyro,FRAME_BYTES,FRAME_FLOATS,parameterData,cameraFacing:()=>null,SphericalTransform3D:noop,BasicMaterial:noop,KeyboardState,LiveCamera:class{read(){return null;}configure(){}},orientPreviewSphere,createSphere3D:()=>({getTextureCoordinatesForChannel:()=>null}),createBox3D:()=>({}),createTorus3D:()=>({})};
+ const fake={targetSpec:(_pass,width,height)=>({width,height,format:'rgba8unorm'}),usesCurrentFrame:()=>false,...load("../../web/src/scenePointer.ts",()=>({})),NO_GYRO,writeGyro,FRAME_BYTES,FRAME_FLOATS,parameterData,cameraFacing:()=>null,SphericalTransform3D:noop,BasicMaterial:noop,KeyboardState,LiveCamera:class{read(){return null;}configure(){}},orientPreviewSphere,createSphere3D:()=>({getTextureCoordinatesForChannel:()=>null}),createBox3D:()=>({}),createTorus3D:()=>({})};
  const {NativeShaderRuntime}=load('../src/gpu-runtime.ts',name=>name.endsWith('/frame-rate.js')?{FrameRate}:fake);
  const device={features:new Set(),queue:{writeTexture(d,data){writes.push({kind:'keys',data:Uint8Array.from(data)});},writeBuffer(b,o,data){writes.push({kind:b.name,data:Array.from(data)});},submit(buffers){submissions.push(buffers);}},createCommandEncoder(){const record=[];encoders.push(record);return {beginRenderPass(d){record.push(d);return {setPipeline(){},setBindGroup(){},draw(){},end(){}};},finish(){return record;}};}};
  const engine={device,width:512,height:288,getOutputView:()=> 'screen'};
@@ -124,4 +124,47 @@ test('pencil packs pressure and tilt into the live gesture buffer and clears on 
  r.pencil=.5;r.studio.pointer.pressure=.75;r.touch('down',1,25,50,100,100)
  r.render(1/60);r.releaseInput();r.render(1/60)
  assert.deepEqual(writes.filter(w=>w.kind==='gestures').map(w=>w.data),[[1,0,.75,1.5],[1,0,0,0]])
+})
+
+function resizeFixture(feedback){
+ const f=fixture(),r=f.runtime,project=r.active;
+ r.resize=Object.getPrototypeOf(r).resize;
+ r.targets.clear();r.active=undefined;
+ project.project.preview={scale:1,mode:'canvas',mesh:'sphere'};
+ if(feedback){
+   project.passes[0].pass.id='A';
+   project.passes[0].pass.channels[0]={kind:'buffer',pass:'A'};
+   r.viewed='A';
+ }
+ let count=0;
+ r.releaseAfterGpu=run=>run();r.setMode=()=>{};
+ r.texture=(width,height)=>({view:++count,texture:{destroy(){}},width,height});
+ r.commit({...project,generation:r.generation});
+ r.policy={scale:1,preserveFeedback:true,tick:(dt,force)=>force||!r.policy.skip?dt:undefined,reset(){}};
+ r.render(1/60);return {...f,allocations:()=>count};
+}
+test('F079 automatic scaling keeps feedback, physical resize reinitializes before presentation even on skipped ticks',()=>{
+ for(const feedback of [false,true]){
+   const {runtime:r,writes,engine,allocations}=resizeFixture(feedback)
+   for(let i=0;i<4;i++)r.render(1/60);
+   r.policy.scale=.5;r.policy.skip=true;
+   r.render(1/60);
+   assert.equal(allocations(),feedback?2:4)
+   assert.equal(r.width,feedback?512:256)
+   assert.equal(r.frame,feedback?5:6)
+   engine.width=800;r.render(1/60);
+   const frame=writes.filter(v=>v.kind==='frame').at(-1).data;
+   assert.equal(frame[0],feedback?800:400);assert.equal(frame[5],feedback?0:6);
+   if(feedback)assert.equal(frame[3],0)
+ }
+})
+test('F082 sixty seeks reuse both targets and only clear prior-frame inputs for feedback',()=>{
+ for(const feedback of [false,true]){
+   const {runtime:r,allocations,submissions}=resizeFixture(feedback)
+   submissions.length=0;
+   for(let i=1;i<=60;i++)r.seek(i/30)
+   assert.equal(allocations(),2)
+   assert.equal(submissions.length,feedback?120:60)
+   assert.equal(r.time,2)
+ }
 })
