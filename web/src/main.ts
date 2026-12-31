@@ -24,7 +24,8 @@ import {localizeText as L, t, onLocaleChange, getLocale } from '../../shared/dis
 import { preferredProject, preferredSource } from '../../shared/dist/domain/preferences.js';
 import { spatialMode,withSpatialMode } from './spatialShader.js';
 import { spatialExamples,spatialLessons } from './spatialExamples.js';
-import { readModelFiles } from './modelImport.js';
+import {parseScene} from './sceneSnapshot.js';
+import { configureModelLoader,loadModelFiles } from './modelLoader.js';
 import { readMesh } from './meshTools.js';
 import { shaderPreviewModes } from '../../shared/dist/views/presentation.js';
 import { saveIndicator, saveMessage } from '../../shared/dist/views/editor-controller.js';
@@ -62,6 +63,7 @@ import { externalCommon, glslCommon } from './sourceCommon.js';
 import { exportShadertoy, exportShadertoyPass } from './shadertoyExport.js';
 
 configureLinker(new URL('./sourceWorker.js',import.meta.url));
+configureModelLoader(new URL('./modelWorker.js',import.meta.url));
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const disposeUI = initializeUI();
 const notifications = document.createElement('hy-notification') as HYNotification;
@@ -142,7 +144,7 @@ let useSceneDraft=false;
 function recordScene(runtime:ShaderRuntime){
  if(disposed||!opened||readOnlyPayload||runtime!==workspace.runtime||runtime.projectId!==app.state.project.id)return;
  sceneEdit={session:app.state.session,scene:runtime.sceneSnapshot()};
- if(runtime.shape==='GLB'||$<HYSelect>('preview-mode').value==='model')sync();
+ if(runtime.shape==='GLB'||$<HYSelect>('preview-mode').options.some(o=>o.value==='model'))sync();
  app.markModified();refreshSaveState();queueDraft();
 }
 let draftTimer:ReturnType<typeof setTimeout>|undefined;let draftSession='';
@@ -598,6 +600,8 @@ app.connect({ projects: {
     while(!context.signal.aborted){
       try {
         const runtime=workspace.runtime;
+        if(runtime?.projectId===work.id&&!edit)await runtime.sceneReady;
+        if(context.signal.aborted)return 'cancelled';
         const files=runtime?.projectId===work.id&&app.state.session===context.session?
           {...(edit?.scene??runtime.sceneSnapshot()),track:structuredClone(runtime.input.track)}:undefined;
         await withStudioLock(work.id,async()=>{
@@ -681,7 +685,24 @@ function savedCard(item: ArchivedWorkSummary) {
   };
   const card = new ShaderGalleryCard().configure({
     project, category, open: () => void run(() => recovery.openWork(project.id)),
-    preview: { player: galleryPreview, source: load },
+    preview: { player: galleryPreview, source: async current=>{
+      const work=await store.loadWork(project.id);
+      if(!work||!current())return;
+      const doc=work.project;
+      if(!spatialMode(passOf(doc,'image').code))return {project:doc};
+      const {base,files}=await store.archive.sceneEntry(doc.id,undefined,false,undefined,['saved','model']);
+      if(!current()||base!==work.base)return;
+      if(!files.saved)return {project:doc};
+      const scene=parseScene(files,doc.passes.filter(p=>p.enabled).map(p=>p.id));
+      // Keep the poster on expensive models. Spatial shaders don't sample the scene HDR.
+      if(scene.saved.shape==='GLB'){
+        if(!scene.model||scene.model.byteLength>4*1024*1024)return;
+        const model=await loadModelFiles(scene.model,current);
+        if(!model||!current())return;
+        scene.model=model;
+      }else scene.model=undefined;
+      return {project:doc,scene};
+    } },
   });
   card.setPoster(thumbnail);
   libraryCardActions(card, project, {
@@ -1039,8 +1060,9 @@ async function start() {
   const applyModel=async(files:File[],owner:string)=>{
     const runtime=workspace.runtime,seq=++importSequence;
     if(!runtime||runtime.projectId!==app.state.project.id||owner!==app.state.session)throw Error(t('请先运行作品'));
-    const bytes=await readModelFiles(files);
-    if(disposed||seq!==importSequence||owner!==app.state.session||runtime!==workspace.runtime)return;
+    const current=()=>!disposed&&seq===importSequence&&owner===app.state.session&&runtime===workspace.runtime;
+    const bytes=await loadModelFiles(files,current);
+    if(!bytes||!current())return;
     const geometry=readMesh(bytes);
     app.dispatch({type:'preview.mode',mode:'scene',mesh:app.state.project.preview.mesh});
     runtime.setMode('scene');

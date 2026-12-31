@@ -183,6 +183,7 @@ export class NativeStudio {
     keyboard: KeyboardState,
     offscreen: boolean,
     signals?: Float32Array,
+    hit?:NativeFrame['hit'],
   ): NativeFrame {
     const frames = this.track;
     if (this.frozen) {
@@ -201,6 +202,7 @@ export class NativeStudio {
     const f: NativeFrame = {
       t,
       signals: signals?.slice(),
+      hit,
       mouse: this.remote?.mouse ?? mouse,
       gyro: this.remote?.gyro ?? this.simulator ?? gyro,
       gesture: [this.pointer.gesture[0], this.pointer.gesture[1], this.pointer.pressure],

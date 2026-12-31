@@ -143,13 +143,15 @@ export class ProjectArchive {
     }
   }
   async versionFiles(id:string,version?:string,draft=false){return (await this.sceneEntry(id,version,draft)).files;}
-  async sceneEntry(id:string,version?:string,draft=false,expectedDraft?:string){
+  async sceneEntry(id:string,version?:string,draft=false,expectedDraft?:string,include?:readonly (keyof VersionFiles)[]){
     return this.backend.run(async tx=>{
       const r=this.record(await tx.get(key(id)));
       if(expectedDraft&&(!r?.draft||draftIdentity(r.draft)!==expectedDraft))throw Error('草稿已更新，请重新打开。');
       const s=version?r?.versions.find(v=>v.id===version)?.snapshot:(draft?r?.draft?.snapshot:undefined)??r?.saved;
       const files:VersionFiles={};
       for(const [name,ref] of Object.entries(s?.files??{})){
+        // Hover previews don't consume the HDR environment or recorded input.
+        if(include&&!include.includes(name as keyof VersionFiles))continue;
         const data=await tx.get(ref);
         if(data===undefined)throw Error('历史版本附件缺失');
         if(this.immutableBinary&&data instanceof ArrayBuffer)this.binaryRefs.set(data,ref);

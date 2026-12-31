@@ -1,4 +1,4 @@
-import { parseMesh } from './glb.js';
+import { preparedMesh } from './preparedModel.js';
 import { Geometry3D, createSphere3D, createPlane3D } from '@haiyue/engine';
 import { createCylinder3D } from '@haiyue/engine/geometry';
 import { orientPreviewSphere } from '../../shared/dist/domain/previewGeometry.js';
@@ -55,7 +55,7 @@ export function uvGrid() {
 }
 
 export function readMesh(buffer: ArrayBuffer) {
-  return new Geometry3D(parseMesh(buffer));
+  return new Geometry3D(preparedMesh(buffer));
 }
 
 export function comparison(models: Geometry3D[]) {

@@ -3,6 +3,7 @@ import type { KeyboardState } from './keyboardTexture.js';
 import type { GyroVector } from '../../shared/dist/domain/gyroscope.js';
 
 export type Sample = {
+  hit?: import('./scenePointer.js').Hit | null | undefined;
   gesture?: GyroVector;
   t: number;
   mouse: number[];
@@ -36,7 +37,7 @@ export class StudioInput {
     const raw = this.sim ? this.spin : sensor.read();
     return [raw[0] * this.gain, raw[1] * this.gain, raw[2] * this.gain];
   }
-  read(time: number, mouse: number[], sensor: WebGyroscope, keyboard: KeyboardState) {
+  read(time: number, mouse: number[], sensor: WebGyroscope, keyboard: KeyboardState, hit?: Sample['hit']) {
     if(this.frozen)return this.last=this.frozen;
     let sample: Sample;
     if (this.replay && this.track.length) {
@@ -54,7 +55,7 @@ export class StudioInput {
     } else {
       this.replayIndex = -1;
       sample = {
-        t: time,gesture:this.gesture,
+        t: time,gesture:this.gesture,hit,
         mouse: this.sim ? this.mouse : mouse,
         gyro: this.motion(sensor),
         acc: sensor.acceleration,

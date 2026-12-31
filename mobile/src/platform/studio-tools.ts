@@ -36,17 +36,6 @@ function home(u: StudioUI) {
       '另存为副本（含附件）',
       async () => {
         u.r.syncView();
-  const project=u.app.state.project;
-  if(languageOf(project,'image')==='wgsl'){
-    const mode=u.select('Image 着色模式',['image','surface','volume'] as const,spatialMode(passOf(project as import('../project').ShaderProject,'image').code)??'image');
-    u.button('应用着色模式',async()=>{
-      await u.change(d=>{
-        const pass=passOf(d,'image');
-        pass.code=withSpatialMode(pass.code,mode());
-        if(mode()!=='image')d.preview.mode='scene';
-      });
-    });
-  }
         const copy = duplicateProject(u.app.snapshot(), crypto.randomUUID(), new Date().toISOString());
         await u.p.projects.archive.saveChecked(copy, null, undefined, undefined, false, u.s.snapshot());
         u.note('已保存副本 · ' + copy.name);
@@ -119,6 +108,17 @@ function home(u: StudioUI) {
 function scene(u: StudioUI) {
   const s = u.s;
   u.r.syncView();
+  const project=u.app.state.project;
+  if(languageOf(project,'image')==='wgsl'){
+    const mode=u.select('Image 着色模式',['image','surface','volume'] as const,spatialMode(passOf(project as import('../project').ShaderProject,'image').code)??'image');
+    u.button('应用着色模式',async()=>{
+      await u.change(d=>{
+        const pass=passOf(d,'image');
+        pass.code=withSpatialMode(pass.code,mode());
+        if(mode()!=='image')d.preview.mode='scene';
+      });
+    });
+  }
   u.label('轻点模型触发 iMouse，长按后拖动沿表面绘制，直接拖动旋转视角。');
   u.label(
     'iGesture.xyz · 双指缩放、旋转弧度、触压。iGyro.xyz · 角速度 rad/s。iPencil.xy · Apple Pencil 压力与偏离垂直方向的弧度，仅实时预览',
@@ -174,11 +174,15 @@ function scene(u: StudioUI) {
     ['sky', 'HDR 环境光'],
   ] as const) {
     u.button('载入 ' + label, async () => {
-      const f = await pickFile('project');
+      const f = await pickFile(kind==='model'?'model':'project');
       if (!f) return;
-      if (File.fromPath(f).size > 64 * 1024 * 1024) throw Error('附件不能大于 64 MB');
-      const buf=kind==='model'?await loadModel(f,()=>!u.closed&&u.r.studio===s):await getFileAccess().readBufferAsync(f);
-      await change(()=>{s[kind]=buf;if(kind==='model')s.useModel=true});
+      try {
+        const current=()=>!u.closed&&u.r.studio===s;
+        if(!current())return;
+        if(File.fromPath(f).size>64*1024*1024)throw Error('附件不能大于 64 MB');
+        const buf=kind==='model'?await loadModel(f,current):await getFileAccess().readBufferAsync(f);
+        if(current())await change(()=>{s[kind]=buf;if(kind==='model')s.useModel=true});
+      }finally{if(kind==='model')releaseTransfer(f)}
     });
     if (s[kind])
       u.button('移除 ' + label + ' · ' + Math.ceil(s[kind]!.byteLength / 1024) + ' KB', () =>
@@ -194,12 +198,17 @@ function scene(u: StudioUI) {
   const fields = ['U 缩放', 'V 缩放', 'U 偏移', 'V 偏移', '旋转角度'].map((label, i) =>
     u.input(label, [s.uv.x, s.uv.y, s.uv.u, s.uv.v, s.uv.angle][i]),
   );
-  const wire = u.toggle('线框', s.uv.wire);
+  const spatial=u.r.spatialOutput;
+  const wire = u.toggle('线框', !spatial&&s.uv.wire);
+  if(spatial){
+    wire.isEnabled=false;
+    u.label('空间着色仅支持三角面，切回 Image 后可使用线框。');
+  }
   u.button('应用场景', () =>
     change(() => {
       const [x, y, a, b, angle] = fields.map((f) => number(f, -3600, 3600)) as [number, number, number, number, number];
       s.camera = { radius: number(xyz[0], 1.8, 12), theta: number(xyz[1]), phi: number(xyz[2], 0.01, 3.13) };
-      s.uv = { x, y, u: a, v: b, angle, wire: wire.checked };
+      s.uv = { x, y, u: a, v: b, angle, wire: spatial?s.uv.wire:wire.checked };
       s.intensity = number(intensity, 0, 20);
     }),
   );

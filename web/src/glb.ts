@@ -102,6 +102,17 @@ export function parseMesh(buffer: ArrayBuffer) {
     });
   }
   const { positions, indices, normals, uv } = mergeScene(doc, values);
+  normalizeMesh(positions);
+  completeAttributes(positions, indices, normals, uv);
+  return {
+    positions,
+    indices,
+    normals,
+    textureCoordinates: [{ set: 0, data: uv }],
+  };
+}
+
+export function normalizeMesh(positions: Float32Array) {
   let span = 0;
   for (let axis = 0; axis < 3; axis++) {
     let min = Infinity,
@@ -115,7 +126,21 @@ export function parseMesh(buffer: ArrayBuffer) {
   }
   if (span <= 0) throw Error('Empty GLB geometry');
   for (let i = 0; i < positions.length; i++) positions[i]! *= 2 / span;
-  const surfaceNormals = normals ?? generateNormals(positions, indices);
+}
+// NaN marks missing attributes only in the in-memory working arrays.
+// Mesh vertices with authored normals or seams never get overwritten.
+export function completeAttributes(
+  positions: Float32Array,
+  indices: ArrayLike<number>,
+  surfaceNormals: Float32Array,
+  uv: Float32Array,
+) {
+  let generated: Float32Array | undefined;
+  for (let i = 0; i < surfaceNormals.length; i += 3) {
+    if (Number.isFinite(surfaceNormals[i])) continue;
+    generated ??= generateNormals(positions, indices);
+    for (let j = i; j < i + 3; j++) surfaceNormals[j] = generated[j]!;
+  }
   for (let i = 0; i < uv.length; i += 2) {
     if (Number.isFinite(uv[i])) continue;
     // A fallback box projection for meshes without a UV set.
@@ -129,12 +154,6 @@ export function parseMesh(buffer: ArrayBuffer) {
     uv[i] = 0.5 + 0.5 * (a > b && a > c ? z : x);
     uv[i + 1] = 0.5 - 0.5 * (b > a && b > c ? z : y);
   }
-  return {
-    positions,
-    indices,
-    normals: surfaceNormals,
-    textureCoordinates: [{ set: 0, data: uv }],
-  };
 }
 
 export function generateNormals(p: Float32Array, indices: ArrayLike<number>) {

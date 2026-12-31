@@ -3,6 +3,7 @@ import { crc32 } from '../../shared/dist/domain/sharing.js';
 import type { VersionFiles } from '../../shared/dist/application/project-archive.js';
 import type { GyroVector } from '../../shared/dist/domain/gyroscope.js';
 export type NativeFrame = {
+  hit?: import('./scenePointer.js').Hit | null | undefined;
   t: number;
   mouse: number[];
   gyro: GyroVector;
@@ -11,12 +12,33 @@ export type NativeFrame = {
   keyboard: Uint8Array;
 };
 export type Take = { name: string; frames: NativeFrame[] };
-// Legacy samples occupy 144 bytes. The optional extension stores 32 floats.
-const strideFor = (bytes: number, count: number) => (bytes === 272 * count ? 272 : 144);
+// Keep the original 144 / 272 byte rows for old takes. A 40 byte V1
+// extension preserves a miss independently from a legacy frame without input.
+const hitStride = 312;
+const strideFor = (bytes: number, count: number) =>
+  count && bytes === hitStride * count ? hitStride : bytes === 272 * count ? 272 : 144;
+function writeHit(row: Float32Array, hit: NativeFrame['hit']) {
+  row[0] = 1;
+  row[1] = hit === undefined ? -1 : hit === null ? 0 : 1;
+  if (hit) {
+    row.set(hit.point, 2);
+    row.set(hit.normal, 5);
+    row.set(hit.uv, 8);
+  }
+}
+function readHit(row: Float32Array): NativeFrame['hit'] {
+  if (row[1] === -1) return undefined;
+  if (row[1] === 0) return null;
+  return { point: Array.from(row.subarray(2, 5)), normal: Array.from(row.subarray(5, 8)), uv: [row[8]!, row[9]!] };
+}
 export function pack(takes: Take[]) {
   const total = takes.reduce((n, t) => n + t.frames.length, 0);
   if (takes.length > 12 || takes.some((t) => t.frames.length > 18000)) throw Error('录制最多 12 条，每条最多 18000 帧');
-  const stride = takes.some((t) => t.frames.some((f) => f.signals)) ? 272 : 144;
+  const stride = takes.some((t) => t.frames.some((f) => f.hit !== undefined))
+    ? hitStride
+    : takes.some((t) => t.frames.some((f) => f.signals))
+      ? 272
+      : 144;
   const buffer = new ArrayBuffer(total * stride);
   let pos = 0;
   for (const t of takes)
@@ -24,7 +46,8 @@ export function pack(takes: Take[]) {
       new Float64Array(buffer, pos, 1)[0] = f.t;
       new Float32Array(buffer, pos + 8, 10).set([...f.mouse, ...f.gyro, ...f.gesture]);
       new Uint8Array(buffer, pos + 48, 96).set(f.keyboard);
-      if (stride === 272 && f.signals) new Float32Array(buffer, pos + 144, 32).set(f.signals);
+      if (stride === hitStride) writeHit(new Float32Array(buffer, pos + 272, 10), f.hit);
+      if (stride >= 272 && f.signals) new Float32Array(buffer, pos + 144, 32).set(f.signals);
       pos += stride;
     }
   return buffer;
@@ -48,6 +71,8 @@ export function validateTrack(items: { name: string; count: number }[], buffer: 
       const t = times[pos / 8]!;
       if (!Number.isFinite(t) || t < 0 || t < last) throw Error('录制数据无效');
       last = t;
+      if (stride === hitStride && (values[pos / 4 + 68] !== 1 || ![-1, 0, 1].includes(values[pos / 4 + 69]!)))
+        throw Error('录制命中版本或标志无效');
       for (let j = 36; j < stride / 4; j++) if (!Number.isFinite(values[pos / 4 + j])) throw Error('录制数据无效');
       for (let j = 2; j < 12; j++) if (!Number.isFinite(values[pos / 4 + j])) throw Error('录制数据无效');
     }
@@ -72,6 +97,7 @@ export function unpack(items: { name: string; count: number }[], buffer: ArrayBu
         gyro: [v[4]!, v[5]!, v[6]!],
         gesture: [v[7]!, v[8]!, v[9]!],
         keyboard,
+        ...(stride === hitStride ? { hit: readHit(new Float32Array(buffer, pos - stride + 272, 10)) } : {}),
         ...(stride > 144 ? { signals: new Float32Array(buffer, pos - stride + 144, 32) } : {}),
       };
     });
@@ -173,6 +199,7 @@ export function readPack(length: number, read: (size: number) => ArrayBuffer): P
 export function validateAttachments(files: VersionFiles) {
   const saved = files.saved as
     | {
+        useModel?: boolean;
         camera: { radius: number; theta: number; phi: number };
         uv: { x: number; y: number; u: number; v: number; angle: number; wire: boolean };
         intensity: number;
@@ -186,6 +213,7 @@ export function validateAttachments(files: VersionFiles) {
   }
   const { camera, uv, takes, index, intensity } = saved;
   if (
+    (saved.useModel !== undefined && typeof saved.useModel !== 'boolean') ||
     !camera ||
     !uv ||
     ![camera.theta, camera.phi, camera.radius, uv.x, uv.y, uv.u, uv.v, uv.angle, intensity].every(Number.isFinite) ||

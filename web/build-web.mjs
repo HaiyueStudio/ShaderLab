@@ -37,7 +37,7 @@ try {
   // build:types has already checked and emitted the application.
   const { outputFiles } = await build({
     absWorkingDir: root,
-    entryPoints: ['dist/main.js','dist/sourceWorker.js'],
+    entryPoints: ['dist/main.js','dist/sourceWorker.js','dist/modelWorker.js'],
     outdir,
     write: false,
     bundle: true,

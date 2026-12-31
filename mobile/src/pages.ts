@@ -794,8 +794,8 @@ class MobileEditor {
                 this.session.project.preview.mode==='canvas'?'canvas':studio.model&&studio.useModel?'model':this.session.project.preview.mesh);
             if(!choice||this.disposed||studio!==this.studio)return;
             if(choice==='upload'){
-              const f=await pickFile('project')
-              if(f&&!this.disposed&&studio===this.studio)await this.importGeometry(f)
+              const f=await pickFile('model')
+              if(f)await withTransfer(f,async path=>{if(!this.disposed&&studio===this.studio)await this.importGeometry(path)})
               return
             }
             if(studio.model&&choice!=='canvas'){

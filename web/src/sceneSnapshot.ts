@@ -46,10 +46,10 @@ export function parseScene(value: unknown, passes: readonly string[], preflight 
     const id = s.maps?.[field];
     if (id !== 'none' && !passes.includes(id)) throw Error('找不到材质通道 ' + field);
   }
-  if (s.shape === 'GLB') {
+  if (s.shape === 'GLB' || model !== undefined) {
     if (!(model instanceof ArrayBuffer) || model.byteLength > 32 * 1024 ** 2) throw Error('GLB 模型缺失或过大');
     if (preflight) parseMesh(model);
-  } else if (model !== undefined) throw Error('模型引用不匹配');
+  }
   if (sky instanceof ArrayBuffer) {
     if (sky.byteLength > 96 * 1024 ** 2) throw Error('HDR 过大');
     if (preflight) decodeHDR(new Uint8Array(sky));

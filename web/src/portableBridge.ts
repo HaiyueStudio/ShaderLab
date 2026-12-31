@@ -26,6 +26,7 @@ export function toMobile(project: ShaderProject, { saved: s, sky, model }: Scene
   const takes = track.length ? [{ name: 'Web', count: track.length }] : [];
   const files = {
     saved: add({
+      useModel: s.shape === 'GLB',
       camera: { radius: s.radius, theta: s.theta, phi: s.phi },
       uv: s.uv,
       intensity: s.env,
@@ -85,7 +86,6 @@ export function fromMobile(files: VersionFiles, _id?:string,project?:Readonly<Sh
     index: number;
     takes: { name: string; count: number }[];
   };
-  if(s.useModel===false)delete files.model;
   const saved = {
     ...s.camera,
     uv: s.uv,
@@ -95,7 +95,7 @@ export function fromMobile(files: VersionFiles, _id?:string,project?:Readonly<Sh
     color: '#ffffff',
     intensity: 1,
     env: s.intensity,
-    shape: files.model ? 'GLB' : project?.preview.mesh??'sphere',
+    shape: files.model && s.useModel !== false ? 'GLB' : (project?.preview.mesh ?? 'sphere'),
     output: files.sky ? 'PBR Base' : 'Basic',
     maps: { base: 'none', normal: 'none', roughness: 'none', emissive: 'none' },
   };

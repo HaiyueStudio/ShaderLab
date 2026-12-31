@@ -133,6 +133,7 @@ export class NativeShaderRuntime {
     if(s.camera.radius!==radius||s.camera.theta!==theta||s.camera.phi!==phi){s.camera={radius,theta,phi};return true}
   }
   private exportGeometry?:ReturnType<typeof readMesh>;
+  get spatialOutput(){return !!this.spatial}
   applyStudio(){
     const s=this.studio;if(!s||(!this.mesh&&!this.detached))return;
     const {radius,theta,phi}=s.camera;
@@ -141,7 +142,7 @@ export class NativeShaderRuntime {
       this.camera.set(radius,theta,phi);
       this.shape=shape;this.modelSource=s.model;
       const base=(s.useModel?shape:undefined)??this.geometry[this.selectedMesh];
-      this.exportGeometry=s.uv.wire?base:transformed(base,s.uv);
+      this.exportGeometry=transformed(base,{...s.uv,wire:false});
       this.dirty=true;
       return;
     }
@@ -616,7 +617,7 @@ export class NativeShaderRuntime {
     playRate=1;
     private spatialMesh(){
       const base=this.studio?.useModel!==false&&this.shape?this.shape:this.geometry[this.selectedMesh];
-      return this.exportGeometry??(this.studio?.uv?.wire?base:this.mesh?.geometry??base);
+      return this.exportGeometry??this.mesh?.geometry??base;
     }
     private render(delta: number, exportIndex?: number) {
         if (!this.active || this.dead)
@@ -644,7 +645,9 @@ export class NativeShaderRuntime {
             const encoder = this.device.createCommandEncoder();
             const sensor=this.gyro?.read()??NO_GYRO;
             const extra=this.studio&&this.gestureBuffer&&(this.active.extended||this.studio.recording||this.audioInput||this.motion||this.simulation||!this.clearedSpectrum)?this.sampleInputs(this.time):undefined;
-            const sample=this.studio?.sample(this.time,this.mouse.slice(),sensor,this.keyboard,this.offscreenRendering,extra);
+            const hit=this.spatial&&!this.studio?.frozen&&!(this.studio?.replay&&this.studio.track.length)
+              ?this.spatialRenderer!.pick(this.camera,this.lens??this.fallbackLens,this.spatialMesh(),this.width/this.height):undefined;
+            const sample=this.studio?.sample(this.time,this.mouse.slice(),sensor,this.keyboard,this.offscreenRendering,extra,hit);
             if(this.active.extended&&this.gestureBuffer)this.device.queue.writeBuffer(this.gestureBuffer,16,sample?.signals??this.signals.fill(0));
             this.uploadKeyboard();
             const gyro=sample?.gyro??sensor;
@@ -681,7 +684,7 @@ export class NativeShaderRuntime {
                     const geometry=this.spatialMesh();
                     this.spatialRenderer!.draw(encoder,out,this.watchPass==='image'?this.bufferFormat:'rgba8unorm',compiled.spatial,
                       geometry,this.camera,this.lens??this.fallbackLens,this.selectedMesh==='box'&&(!this.shape||this.studio?.useModel===false),
-                      this.detached?48:Math.max(16,Math.round(40*Math.min(1,this.liveScale))), (pass,scene)=>{
+                      this.detached?48:Math.max(16,Math.round(40*Math.min(1,this.liveScale))), sample?sample.hit:hit, (pass,scene)=>{
                         pass.setPipeline(compiled.pipeline);
                         pass.setBindGroup(0,compiled.group);pass.setBindGroup(1,scene);pass.setBindGroup(2,group);
                         pass.drawIndexed(geometry.indices!.length)
@@ -739,7 +742,7 @@ export class NativeShaderRuntime {
         this.orbit = undefined;
         const base=(this.studio?.useModel===false?undefined:this.shape)??this.geometry[mesh],uv=this.studio?.uv;
         this.mesh.geometry=uv&&Object.keys(defaults).some(k=>defaults[k as keyof typeof defaults]!==uv[k as keyof typeof defaults])
-            ? transformed(base,uv) : base;
+            ? transformed(base,this.spatial?{...uv,wire:false}:uv) : base;
         this.engine.switchScene(mode === 'scene'&&!this.spatial ? this.scene : null);
         if (mode === 'scene')
         this.orbit = new OrbitControl(this.orbitTarget, this.camera, { minRadius: 1.8, maxRadius: 12, enablePan: false }); this.requestFrame(); }
@@ -747,8 +750,8 @@ export class NativeShaderRuntime {
     private hit(x:number,y:number,w:number,h:number):[number,number]|undefined {
         const u=x/w,v=1-y/h;
         if(this.mode!=='scene')return [Math.max(0,Math.min(1,u)),Math.max(0,Math.min(1,v))];
-        if(this.studio?.uv.wire||u<0||u>1||v<0||v>1)return;
-        const uv=sceneUV(this.mesh.geometry,this.camera,this.lens,this.engine.width/this.engine.height,u,v);
+        if((!this.spatial&&this.studio?.uv.wire)||u<0||u>1||v<0||v>1)return;
+        const uv=sceneUV(this.mesh.geometry,this.camera,this.lens,this.spatial?this.width/this.height:this.engine.width/this.engine.height,u,v);
         if(uv)for(const i of [0,1] as const)if(uv[i]<0||uv[i]>1)uv[i]-=Math.floor(uv[i]);
         return uv;
     }
@@ -775,8 +778,11 @@ export class NativeShaderRuntime {
         this.invalidateInput();
     }
     touch(action:string,id:number,x:number,y:number,w:number,h:number){
-        if(this.spatial&&w>0&&h>0&&(this.touchId===null||this.touchId===id)){
-          this.spatialRenderer!.pointer(action==='up'||action==='cancel'?undefined:[x/w,1-y/h]);this.invalidateInput();
+        if(this.spatial&&(this.touchId===null||this.touchId===id)){
+          if(action==='up'||action==='cancel'){
+            this.spatialRenderer!.endTouch(action==='up'&&this.touchId===id&&!!(this.pendingHit||this.pressPending));
+          }else if(w>0&&h>0)this.spatialRenderer!.pointer([x/w,1-y/h]);
+          this.invalidateInput();
         }
         if(this.studio){
             this.touchExtent=[w,h];this.studio.pointer.update(action,id,x,y);

@@ -1,7 +1,7 @@
+import { spatialTargetSpec, type SpatialMode } from './spatialShader.js';
 import type { Geometry3D, Camera3D, SphericalTransform3D } from '@haiyue/engine';
 import { sceneHit } from './scenePointer.js';
 import { generateNormals } from './glb.js';
-import type { SpatialMode } from './spatialShader.js';
 
 type Surface = { width: number; height: number; view: GPUTextureView };
 type Lens = Pick<Camera3D, 'near' | 'far' | 'fov'>;
@@ -69,8 +69,9 @@ export class SpatialRenderer {
   private vertices?: GPUBuffer;
   private indices?: GPUBuffer;
   private mesh?: Geometry3D;
-  private hit?: ReturnType<typeof sceneHit>;
+
   private cursor: [number, number] | undefined;
+  private tap: [number, number] | undefined;
   private moved = false;
   private targets?: ReturnType<SpatialRenderer['allocate']>;
   private post = new Map<string, GPURenderPipeline>();
@@ -93,8 +94,24 @@ export class SpatialRenderer {
     this.sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
   }
   pointer(point?: [number, number]) {
+    this.tap = undefined;
     this.cursor = point;
     this.moved = true;
+  }
+  // A short touch commits its press on release. Keep the corresponding
+  // surface location until a frame actually encodes that press.
+  endTouch(keepPress: boolean) {
+    this.tap = keepPress ? this.cursor : undefined;
+    this.cursor = undefined;
+    this.moved = true;
+  }
+  leave() {
+    this.cursor = undefined;
+    this.moved = true;
+  }
+  pick(camera: SphericalTransform3D, lens: Lens, geometry: Geometry3D, aspect: number) {
+    const point = this.tap ?? this.cursor;
+    return point ? (sceneHit(geometry, camera, lens, aspect, ...point) ?? null) : null;
   }
   changed(camera: SphericalTransform3D, lens: Lens, geometry: Geometry3D) {
     const m = camera.localMatrix;
@@ -147,9 +164,10 @@ export class SpatialRenderer {
   }
   private allocate(width: number, height: number, bloom: boolean, format: GPUTextureFormat) {
     const textures: GPUTexture[] = [];
-    const view = (format: GPUTextureFormat, div = 1) => {
+    const { smallWidth, smallHeight } = spatialTargetSpec(width, height, bloom ? 'volume' : 'surface');
+    const view = (format: GPUTextureFormat, w = width, h = height) => {
       const t = this.device.createTexture({
-        size: [Math.ceil(width / div), Math.ceil(height / div)],
+        size: [w, h],
         format,
         usage: GPUTextureUsage.RENDER_ATTACHMENT | (format === 'depth24plus' ? 0 : GPUTextureUsage.TEXTURE_BINDING),
       });
@@ -160,7 +178,7 @@ export class SpatialRenderer {
     const depth = view('depth24plus');
     if (!bloom) return { width, height, depth, bloom, format, destroy };
     const image = view('rgba16float'),
-      quarter = view('rgba16float', 4);
+      quarter = view('rgba16float', smallWidth, smallHeight);
     const setup = (extract: boolean) => {
       const pipeline = this.filter(format, extract);
       const group = this.device.createBindGroup({
@@ -205,27 +223,25 @@ export class SpatialRenderer {
     lens: Lens,
     box: boolean,
     steps: number,
+    hit: ReturnType<typeof sceneHit> | null,
     render: (pass: GPURenderPassEncoder, group: GPUBindGroup) => void,
     profile: Partial<GPURenderPassDescriptor> = {},
   ) {
     const { width, height } = target,
       aspect = width / height,
       bloom = mode === 'volume';
-    if (this.changed(camera, lens, geometry) || width !== this.targets?.width || height !== this.targets?.height) {
-      this.hit = this.cursor ? sceneHit(geometry, camera, lens, aspect, ...this.cursor) : undefined;
-      this.moved = false;
-    }
+    this.moved = false;
     if (geometry !== this.mesh) this.upload(geometry);
     const u = this.data,
       scale = 1 / Math.tan(lens.fov / 2);
     u.set(camera.localMatrix);
     u.set([scale / aspect, scale, lens.near, lens.far / (lens.far - lens.near)], 16);
     u.fill(0, 20);
-    if (this.hit) {
-      u.set(this.hit.point, 20);
+    if (hit) {
+      u.set(hit.point, 20);
       u[23] = 1;
-      u.set(this.hit.normal, 24);
-      u.set(this.hit.uv, 28);
+      u.set(hit.normal, 24);
+      u.set(hit.uv, 28);
     }
     u[30] = steps;
     u[31] = box ? 1 : 0;
@@ -250,6 +266,10 @@ export class SpatialRenderer {
     render(pass, this.group);
     pass.end();
     t.finish?.(encoder, target.view);
+    if (this.tap) {
+      this.tap = undefined;
+      this.moved = true;
+    }
   }
   releaseMesh() {
     this.indices?.destroy();

@@ -69,13 +69,38 @@ const report = await runEditorBrowserScenario({
     await waitFor(async () => (await mode()) === 'model', 'model from menu');
     await select('box');
     assert.equal(await mode(), 'box');
+    assert.equal(await evaluate('shaderEditor.save()'), true);
+    const saved = await evaluate('shaderEditor.getProject()');
+    const card = '#saved-projects button[data-project="' + saved.id + '"]';
+    await evaluate("document.querySelector('#back-gallery').click()");
+    await waitFor(() => evaluate(`!!document.querySelector('${card}')`), 'saved model card');
+    await evaluate('window.beforeModelReload=true');
+    await cdp.call('Page.reload');
+    await waitFor(
+      () => evaluate(`!window.beforeModelReload&&!!document.querySelector('${card}')`).catch(() => false),
+      'gallery after reload',
+    );
+    await evaluate(`document.querySelector('${card}').click()`);
+    await waitFor(
+      () =>
+        evaluate(
+          `document.querySelector('#preview-mode').options.some(o=>o.value==='model') && document.querySelector('#preview-mode').value==='box' && shaderEditor.getStatus()?.frame>2`,
+        ),
+      'inactive model survives reopening',
+    );
     await select('model');
     assert.equal(await mode(), 'model');
-    const shade=async space=>{
-      await evaluate(`(()=>{const el=document.querySelector('#shader-space');el.value='${space}';el.dispatchEvent(new CustomEvent('value-change'))})()`);
-      await waitFor(()=>evaluate(`document.querySelector('#shader-space').value==='${space}'&&shaderEditor.getStatus().frame>2`),'update shader mode');
-      await nextPaint();await nextPaint();
-      assert.equal(await mode(),'model');
+    const shade = async (space) => {
+      await evaluate(
+        `(()=>{const el=document.querySelector('#shader-space');el.value='${space}';el.dispatchEvent(new CustomEvent('value-change'))})()`,
+      );
+      await waitFor(
+        () => evaluate(`document.querySelector('#shader-space').value==='${space}'&&shaderEditor.getStatus().frame>2`),
+        'update shader mode',
+      );
+      await nextPaint();
+      await nextPaint();
+      assert.equal(await mode(), 'model');
     };
     await shade('volume');
     await shade('surface');
@@ -85,6 +110,10 @@ const report = await runEditorBrowserScenario({
     );
     await waitFor(async () => (await mode()) === 'model', 'model from drop');
     await nextPaint();
+    assert.equal(
+      await evaluate('Promise.race([shaderEditor.save(),new Promise(ok=>setTimeout(()=>ok(false),5000))])'),
+      true,
+    );
     await evaluate("document.querySelector('#back-gallery').click()");
     await waitFor(
       () =>
@@ -92,6 +121,24 @@ const report = await runEditorBrowserScenario({
           'document.querySelector("#geometry-examples button") && document.querySelector("#examples").getAttribute("aria-busy")==="false"',
         ),
       'spatial gallery',
+    );
+    await waitFor(() => evaluate(`!!document.querySelector('${card}')`), 'saved model card');
+    await evaluate(`(()=>{
+      window.modelLoads=0;
+      const post=Worker.prototype.postMessage;
+      window.restoreModelWorker=()=>Worker.prototype.postMessage=post;
+      Worker.prototype.postMessage=function(input,...args){
+        if(input instanceof ArrayBuffer&&input.byteLength>=4&&new DataView(input).getUint32(0,true)===0x46546c67)window.modelLoads++;
+        return post.call(this,input,...args);
+      };
+      document.querySelector('${card}').dispatchEvent(new PointerEvent('pointerenter',{pointerType:'mouse'}))
+    })()`);
+    await waitFor(
+      () => evaluate(`window.modelLoads>0&&!!document.querySelector('${card} canvas.ready')`),
+      'hover renders the saved model',
+    );
+    await evaluate(
+      `window.restoreModelWorker();document.querySelector('${card}').dispatchEvent(new PointerEvent('pointerleave'))`,
     );
     const gallery = await evaluate("document.querySelectorAll('#geometry-examples img').length");
     assert.equal(gallery, 12);

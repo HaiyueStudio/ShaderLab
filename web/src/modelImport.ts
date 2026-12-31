@@ -1,3 +1,4 @@
+import { completeAttributes, normalizeMesh } from './glb.js';
 import { utf8Bytes } from '../../shared/dist/domain/engineExport.js';
 export const modelLimit = 32 * 1024 * 1024;
 const align = (n: number) => Math.ceil(n / 4) * 4;
@@ -47,8 +48,10 @@ function obj(source: string) {
     ns: number[] = [],
     indices: number[] = [];
   const unique = new Map<string, number>();
-  let hasUV = true,
-    hasNormals = true;
+  let hasUV = false,
+    hasNormals = false,
+    missingUV = false,
+    missingNormal = false;
   const index = (id: string | undefined, n: number) => {
     const v = Number(id);
     const i = v < 0 ? n + v : v - 1;
@@ -67,10 +70,20 @@ function obj(source: string) {
     if (id >= 500000) throw Error('模型最多 50 万顶点');
     unique.set(key, id);
     points.push(pos[a * 3]!, pos[a * 3 + 1]!, pos[a * 3 + 2]!);
-    if (b >= 0) tex.push(uv[b * 2]!, 1 - uv[b * 2 + 1]!);
-    else hasUV = false;
-    if (c >= 0) ns.push(normals[c * 3]!, normals[c * 3 + 1]!, normals[c * 3 + 2]!);
-    else hasNormals = false;
+    if (b >= 0) {
+      hasUV = true;
+      tex.push(uv[b * 2]!, 1 - uv[b * 2 + 1]!);
+    } else {
+      missingUV = true;
+      tex.push(NaN, NaN);
+    }
+    if (c >= 0) {
+      hasNormals = true;
+      ns.push(normals[c * 3]!, normals[c * 3 + 1]!, normals[c * 3 + 2]!);
+    } else {
+      missingNormal = true;
+      ns.push(NaN, NaN, NaN);
+    }
     return id;
   };
   for (const match of source.matchAll(/[^\r\n]+/g)) {
@@ -99,8 +112,9 @@ function obj(source: string) {
     parts: Uint8Array[] = [],
     accessors: object[] = [];
   let length = 0;
-  function add(data: number[], size: number) {
-    const bytes = new Uint8Array((size === 1 ? new Uint32Array(data) : new Float32Array(data)).buffer);
+  function add(data: number[] | Float32Array, size: number) {
+    const values = data instanceof Float32Array ? data : size === 1 ? new Uint32Array(data) : new Float32Array(data);
+    const bytes = new Uint8Array(values.buffer, values.byteOffset, values.byteLength);
     const id = parts.length;
     views.push({ buffer: 0, byteOffset: length, byteLength: bytes.length });
     parts.push(bytes);
@@ -123,10 +137,17 @@ function obj(source: string) {
     });
     return id;
   }
+  const texCoords = new Float32Array(tex),
+    normalData = new Float32Array(ns);
+  if ((hasUV && missingUV) || (hasNormals && missingNormal)) {
+    const normalized = new Float32Array(points);
+    normalizeMesh(normalized);
+    completeAttributes(normalized, indices, normalData, texCoords);
+  }
   const attributes = {
     POSITION: add(points, 3),
-    ...(hasUV ? { TEXCOORD_0: add(tex, 2) } : {}),
-    ...(hasNormals ? { NORMAL: add(ns, 3) } : {}),
+    ...(hasUV ? { TEXCOORD_0: add(texCoords, 2) } : {}),
+    ...(hasNormals ? { NORMAL: add(normalData, 3) } : {}),
   };
   const primitive = { attributes, indices: add(indices, 1) };
   return glb(
@@ -179,10 +200,12 @@ async function combine(doc: Document, read: Reader) {
   const parts: Uint8Array[] = [],
     offsets: number[] = [];
   let length = 0;
-  async function append(uri: string) {
-    const bytes = uri.startsWith('data:')
+  async function append(uri: string, declared?: number) {
+    const source = uri.startsWith('data:')
       ? decode64(uri)
       : new Uint8Array(await read(decodeURIComponent(uri).split(/[\\/]/).pop()!));
+    if (declared !== undefined && source.length < declared) throw Error('glTF 附件长度不足');
+    const bytes = declared === undefined || declared === source.length ? source : source.slice(0, declared);
     checkSize(bytes.length);
     const at = length;
     length += align(bytes.length);
@@ -192,9 +215,8 @@ async function combine(doc: Document, read: Reader) {
   }
   for (const buffer of doc.buffers) {
     if (!buffer.uri) throw Error('glTF 缺少二进制附件');
-    const { at, bytes } = await append(buffer.uri);
     checkSize(buffer.byteLength);
-    if (buffer.byteLength > bytes.length) throw Error('glTF 附件长度不足');
+    const { at } = await append(buffer.uri, buffer.byteLength);
     offsets.push(at);
   }
   for (const b of doc.bufferViews) {

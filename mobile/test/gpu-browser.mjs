@@ -93,11 +93,60 @@ const report=await runEditorBrowserScenario({root,route:'mobile/artifacts/gpu/in
      return pixels[(Math.floor(height/2)*width+Math.floor(width/2))*4];
    };
    const down=await capture('down'),up=await capture('up');
-   return {frames,down,up};
+   r.renderLiveFrame(30);
+   const next=await r.readImage();
+   const after=next.pixels[(Math.floor(next.height/2)*next.width+Math.floor(next.width/2))*4];
+   await capture('down');
+   const cancel=await capture('cancel');
+   return {frames,down,up,after,cancel};
  }).toString()+')(nativeGraph)');
  assert.ok(spatial.frames.every(change=>change>1),JSON.stringify(spatial));
  assert.equal(spatial.down,255);
- assert.equal(spatial.up,0);
+ assert.equal(spatial.up,255);
+ assert.equal(spatial.after,0);
+ assert.equal(spatial.cancel,0);
+ const hits=await evaluate('('+(async function(g){
+ const p=g.spatialLessons()[1];
+ g.passOf(p,'image').code='// @shaderlab surface\nfn mainImage(p:vec2f)->vec4f{return vec4f(iHover,select(0.,1.,iMouse.z>0.),length(iHitPosition),1.);}';
+ const r=g.runtime;
+ await g.compile(p);
+ const color=async (r,frame=false)=>{
+   if(frame)r.renderExportFrame(0,30);
+   else r.renderLiveFrame(30);
+   const {pixels,width,height}=await r.readImage();
+   const i=(Math.floor(height/2)*width+Math.floor(width/2))*4;
+   return Array.from(pixels.slice(i,i+4));
+ };
+ const send=action=>r.touch(action,1,160,90,320,180);
+ await color(r);send('down');const down=await color(r);send('up');const up=await color(r);const later=await color(r);
+ send('down');send('up');const tap=await color(r);
+ const s=r.studio=new g.NativeStudio(p.id,()=>{});
+ const firstU=()=>r.spatialMesh().textureCoordinates.get(0)[0];
+ const before=firstU();
+ s.uv.wire=true;
+ s.uv.u=.125;
+ r.applyStudio();
+ if(!s.uv.wire||Math.abs(firstU()-before-.125)>1e-5)throw Error('Spatial preview must retain wire preference and apply UV offsets');
+ send('down');await new Promise(ok=>setTimeout(ok,200));s.capture('probe');r.invalidateInput();r.render(.016);s.stop();
+ const held=await color(r);
+ const frames=s.track.length;
+ if(!s.track[0]?.hit)throw Error('Missing recorded hit');
+ send('up');
+ const replay=await r.isolated(p,async e=>{
+ const studio=e.studio=new g.NativeStudio(p.id,()=>{});
+ studio.restore(s.snapshot());studio.replay=true;
+ e.applyStudio();e.setExportSize({width:320,height:180});
+ return color(e,true);
+ });
+ r.studio=undefined;
+ return {down,up,later,tap,held,frames,replay};
+}).toString()+')(nativeGraph)');
+ for(const key of ['up','tap','held','replay']){
+   const [hover,pressed,length]=hits[key];
+   assert.ok(hover===255&&pressed===255&&length>240,JSON.stringify(hits));
+ }
+ assert.equal(hits.later[0],0);
+ assert.equal(hits.frames,1);
  const templates=await evaluate('('+(async function(g){
   const results=[];
   for(let i=0;i<g.designs.length;i++){

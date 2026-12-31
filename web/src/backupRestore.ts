@@ -108,6 +108,8 @@ function parseTrack(item: { track?: unknown }) {
   for (const frame of item.track) {
     if (
       !Number.isFinite(frame?.t) ||
+      (frame.hit!=null && !['point','normal','uv'].every(k=>Array.isArray(frame.hit[k]) &&
+        frame.hit[k].length===(k==='uv'?2:3) && frame.hit[k].every(Number.isFinite))) ||
       frame.t < 0 ||
       frame.t < previous ||
       (frame.gesture !== undefined &&

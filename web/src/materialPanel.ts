@@ -1,7 +1,7 @@
 import {modelBaseColor} from './glb.js';
 import {uploadImage} from './textureUpload.js';
 import {passOf} from './model.js';
-import {readModelFiles} from './modelImport.js';
+import {loadModelFiles} from './modelLoader.js';
 import { dock } from './controlWidgets.js';
 import { action, input, productDialog, select, type ProductPorts } from './toolDialog.js';
 import { localizeText as L } from '../../shared/dist/views/i18n.js';
@@ -58,23 +58,43 @@ export function materialPanel(p: ProductPorts) {
     });
     await p.compile();
   });
+  const removeModel=action(L('移除自定义模型','Remove custom model'),()=>{
+    if(owner!==p.app.state.session||p.runtime()!==r||!r.modelData)return;
+    ++request;
+    if(r.shape==='GLB'){
+      const mesh=p.app.state.project.preview.mesh;
+      r.setMesh(mesh);
+      shape.field.value=mesh;
+    }
+    r.modelData=undefined;
+    removeModel.hidden=true;
+    baseColor.hidden=upload.row.hidden=shape.field.value!=='GLB';
+    changed();
+  });
+  removeModel.hidden=!r.modelData;
   baseColor.hidden=upload.row.hidden;
+  let request=0;
   upload.field.onchange = async () => {
     const files=Array.from(upload.field.files??[]);
     if(!files.length)return;
     upload.field.value='';
     try {
-      const bytes=await readModelFiles(files),mesh=readMesh(bytes);
-      if(!view.root.open||owner!==p.app.state.session||shape.field.value!=='GLB'||p.runtime()!==r)return;
+      const seq=++request;
+      const current=()=>seq===request&&view.root.open&&owner===p.app.state.session&&shape.field.value==='GLB'&&p.runtime()===r;
+      const bytes=await loadModelFiles(files,current);
+      if(!bytes||!current())return;
+      const mesh=readMesh(bytes);
       show();
       r.chooseMesh('GLB', mesh);
       r.modelData = bytes;
+      removeModel.hidden=false;
       changed();
     } catch (e) {
       view.error.textContent = String(e);
     }
   };
   shape.field.onchange = () => {
+    ++request;
     const name = shape.field.value;
     baseColor.hidden=upload.row.hidden = name !== 'GLB';
     if (name === 'GLB') return;
@@ -92,7 +112,7 @@ export function materialPanel(p: ProductPorts) {
   view.body.append(
     checker.row,
     shape.row,
-    upload.row,baseColor,
+    upload.row,baseColor,removeModel,
     kind.row,
     rotate.row,
     action(L('重置相机', 'Reset camera'), () => {
@@ -190,7 +210,11 @@ export function materialPanel(p: ProductPorts) {
   })) {
     const field = input(name, String(settings[key as keyof Transform]), key === 'wire' ? 'checkbox' : 'number');
     field.field.step = key === 'angle' ? '1' : '0.1';
-    if (key === 'wire') field.field.checked = settings.wire;
+    if (key === 'wire') {
+      field.field.disabled=r.spatialOutput;
+      field.field.checked=!r.spatialOutput&&settings.wire;
+      if(r.spatialOutput)field.row.append(L('空间着色仅支持三角面','Spatial shaders require solid triangles'));
+    }
     field.field.onchange = () => {
       show();
       Object.assign(settings, { [key]: key === 'wire' ? field.field.checked : field.field.valueAsNumber || 0 });

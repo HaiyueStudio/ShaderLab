@@ -1,3 +1,4 @@
+import { spatialTargetBytes } from '../../web/src/spatialShader.js';
 import { targetSpec } from '../../shared/dist/domain/bufferSpec.js';
 import type { ShaderProject } from './project';
 
@@ -16,13 +17,11 @@ export function quality(raw: string): Quality {
 }
 export function estimate(p: ShaderProject, w: number, h: number, cap: 'rgba16float' | 'rgba32float') {
   const factor = Math.min(p.preview.scale, 1280 / Math.max(w, h), Math.sqrt(786432 / Math.max(1, w * h)));
+  const width = Math.max(1, Math.floor(w * factor)),
+    height = Math.max(1, Math.floor(h * factor));
   return p.passes.reduce(
-    (a, v) =>
-      a +
-      (v.enabled
-        ? 2 * targetSpec(v, Math.max(1, Math.floor(w * factor)), Math.max(1, Math.floor(h * factor)), cap).bytes
-        : 0),
-    0,
+    (a, v) => a + (v.enabled ? 2 * targetSpec(v, width, height, cap).bytes : 0),
+    spatialTargetBytes(p.passes, width, height),
   );
 }
 // Time-based hysteresis avoids repeatedly reallocating feedback textures on short stalls.
@@ -71,7 +70,7 @@ export class PreviewPolicy {
               ? 1
               : q.scale;
     this.scale = Math.min(scale, heat >= 3 ? 0.25 : this.reason ? 0.5 : 1);
-    this.preserveFeedback = q.mode==='自动' && !this.reason;
+    this.preserveFeedback = q.mode === '自动' && !this.reason;
     this.fps = fps;
   }
   reset() {

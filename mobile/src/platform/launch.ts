@@ -1,5 +1,6 @@
 import { Application, Dialogs, isAndroid, type View } from '@nativescript/core';
-import { transferPath, releaseTransfer } from './temporary';
+import { copyModel } from './model-job';
+import { releaseTransfer } from './temporary';
 export type Launch = { file: string } | { id: string } | { action: 'new' | 'learn' };
 export function installLaunch(_open: (value: Launch) => void) {}
 export async function indexProjects(_items: readonly { id: string; name: string }[]) {
@@ -7,6 +8,7 @@ export async function indexProjects(_items: readonly { id: string; name: string 
 }
 export function dropFiles(view: View, receive: (file: string) => void) {
   if (!isAndroid || android.os.Build.VERSION.SDK_INT < 24) return () => {};
+  let request = 0;
   const listener = new android.view.View.OnDragListener({
     onDrag(_target: android.view.View, event: android.view.DragEvent) {
       const action = event.getAction();
@@ -17,7 +19,6 @@ export function dropFiles(view: View, receive: (file: string) => void) {
       if (uri?.getScheme() !== 'content') return false;
       const activity = Application.android.foregroundActivity;
       const grant = activity.requestDragAndDropPermissions(event);
-      let file: string | undefined;
       try {
         const resolver = activity.getContentResolver();
         const key = android.provider.OpenableColumns.DISPLAY_NAME;
@@ -30,38 +31,37 @@ export function dropFiles(view: View, receive: (file: string) => void) {
         }
         const ext = /\.(glb|gltf|obj|hyshader|png|jpe?g|webp)$/i.exec(name)?.[0];
         if (!ext) throw Error('请拖入 OBJ、glTF、GLB、图片或 .hyshader 工程');
-        file = transferPath('drop' + ext);
-        const input = resolver.openInputStream(uri);
-        if (!input) throw Error('无法读取文件');
-        try {
-          const output = new java.io.FileOutputStream(file);
-          try {
-            const bytes = Array.create('byte', 65536);
-            let count = 0,
-              total = 0;
-            while ((count = input.read(bytes)) !== -1) {
-              if ((total += count) > 32 * 1024 * 1024) throw Error('拖入文件不能超过 32 MiB');
-              output.write(bytes, 0, count);
+        const id = ++request;
+        void copyModel(uri.toString(), 'drop' + ext, () => request === id)
+          .then((file) => {
+            if (id !== request) {
+              releaseTransfer(file);
+              return;
             }
-          } finally {
-            output.close();
-          }
-        } finally {
-          input.close();
-        }
-        receive(file);
+            try {
+              receive(file);
+            } catch (error) {
+              releaseTransfer(file);
+              throw error;
+            }
+          })
+          .catch((error) => {
+            if (id === request) void Dialogs.alert(String(error));
+          })
+          .finally(() => grant?.release());
         return true;
       } catch (error) {
-        if (file) releaseTransfer(file);
+        grant?.release();
         void Dialogs.alert(String(error));
         return false;
-      } finally {
-        grant?.release();
       }
     },
   });
   const attach = () => view.android?.setOnDragListener(listener);
-  const detach = () => view.android?.setOnDragListener(null);
+  const detach = () => {
+    ++request;
+    view.android?.setOnDragListener(null);
+  };
   view.on('loaded', attach);
   view.on('unloaded', detach);
   if (view.isLoaded) attach();

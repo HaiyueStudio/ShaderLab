@@ -14,7 +14,8 @@ export function previewProject(project: ShaderProject): ShaderProject {
 }
 
 /** One lazy GPU surface for the entire gallery. Always keep the poster under it. */
-export type PreviewSource = ShaderProject | (() => Promise<ShaderProject>);
+type PreviewWork={project:ShaderProject;scene?:ReturnType<ShaderRuntime['sceneSnapshot']>};
+export type PreviewSource = ShaderProject | ((current:()=>boolean) => Promise<PreviewWork|undefined>);
 export function createGalleryPreview() {
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
   const canvas = document.createElement('canvas');
@@ -58,8 +59,9 @@ export function createGalleryPreview() {
       pending = pending.then(async () => {
         if (!current()) return;
         // Saved projects may contain large assets. Load only after the hover delay.
-        const project = typeof source === 'function' ? await source() : source;
-        if (!current()) return;
+        const work = typeof source === 'function' ? await source(current) : {project:source};
+        if (!current()||!work) return;
+        const {project,scene}=work;
         clearTimeout(idleTimer);
         art.append(canvas);
         // Measure once per card. Measuring the animated bounding rect every frame
@@ -82,7 +84,7 @@ export function createGalleryPreview() {
         const player = runtime;
         const prepared = await player.prepare(previewProject(project));
         if (!current()) { player.releasePrepared(prepared); return; }
-        player.commit(prepared);
+        player.commit(prepared,scene);
         player.onFrame = () => {
           canvas.classList.add('ready');
           player.onFrame = undefined;

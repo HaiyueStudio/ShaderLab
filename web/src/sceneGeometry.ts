@@ -53,8 +53,7 @@ export function mergeScene(doc: SceneFile, read: (index: number, size: number) =
     uv: number[] = [],
     norm: number[] = [],
     indices: number[] = [];
-  let missing = false,
-    visits = 0;
+  let visits = 0;
   function emit(p: Primitive, m: Matrix) {
     if ((p.mode ?? 4) !== 4 || p.extensions?.KHR_draco_mesh_compression) throw Error('Expected uncompressed triangles');
     const vertices = read(p.attributes.POSITION!, 3),
@@ -81,7 +80,7 @@ export function mergeScene(doc: SceneFile, read: (index: number, size: number) =
         const q = u.map((t, j) => (t * n[i]! + v[j]! * n[i + 1]! + w[j]! * n[i + 2]!) / det),
           scale = Math.hypot(...q) || 1;
         norm.push(...q.map((x) => x / scale));
-      } else missing = true;
+      } else norm.push(NaN, NaN, NaN);
     }
     if (tex) for (const value of tex) uv.push(value);
     else for (let i = 0; i < count; i++) uv.push(NaN, NaN);
@@ -111,7 +110,7 @@ export function mergeScene(doc: SceneFile, read: (index: number, size: number) =
   return {
     positions: new Float32Array(pos),
     indices: new Uint32Array(indices),
-    normals: missing ? undefined : new Float32Array(norm),
+    normals: new Float32Array(norm),
     uv: new Float32Array(uv),
   };
 }

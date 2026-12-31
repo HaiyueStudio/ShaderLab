@@ -12,6 +12,7 @@ const result = await build({
  export * from './mobile/src/creative.ts'
  export * from './mobile/src/studio.ts'
  export * from './mobile/src/delivery-plan.ts'
+ export * from './web/src/modelImport.ts'
  export * from './web/src/portableBridge.ts'
  export * from './web/src/portablePack.ts'
  export * from './web/src/trackEditing.ts'
@@ -106,9 +107,11 @@ test('Web export opens in App archive and imports back into Web with keyboard an
         { ids: { next: () => crypto.randomUUID() }, clock: { nowISO: () => new Date().toISOString() } },
       );
     };
-  p.preview.mesh="box";
-  const scene = { saved: { radius: 3, theta: 0.1, phi: 1, env: 1, uv: m.defaults() } };
-  const frame = { ...basic, keyboard: new Uint8Array(96), acc: [1, 2, 3], rotation: [4, 5, 6] };
+  p.preview.mesh = 'box';
+  const model = await m.importModel(new TextEncoder().encode('v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3').buffer);
+  const hit = { point: [0, 0, 1], normal: [0, 0, 1], uv: [0.25, 0.75] };
+  const scene = { model, saved: { shape: 'box', radius: 3, theta: 0.1, phi: 1, env: 1, uv: m.defaults() } };
+  const frame = { ...basic, hit, keyboard: new Uint8Array(96), acc: [1, 2, 3], rotation: [4, 5, 6] };
   frame.keyboard[1] = 4;
   const a = store(),
     b = store(),
@@ -118,6 +121,9 @@ test('Web export opens in App archive and imports back into Web with keyboard an
   const studio = new m.NativeStudio(id, () => {});
   studio.restore(await a.versionFiles(id));
   assert.equal(studio.camera.radius, 3);
+  assert.equal(studio.useModel, false);
+  assert.deepEqual(studio.model, model);
+  assert.deepEqual(studio.track[0].hit, hit);
   assert.equal(studio.track[0].signals[4], 4);
   const back = await a.bundle();
   const [next] = await b.importBundle(back.records, back.entries, m.fromMobile);
@@ -126,9 +132,25 @@ test('Web export opens in App archive and imports back into Web with keyboard an
   assert.deepEqual(files.track[0].acc, [1, 2, 3]);
   assert.equal(files.saved.theta, 0.1);
   assert.equal(files.saved.shape, 'box');
+  assert.deepEqual(files.model, model);
+  assert.deepEqual(files.track[0].hit, hit);
 });
 test('debug lens marks invalid floats and preserves source pixels', () => {
   const data = { width: 1, height: 1, pixels: Uint8Array.of(12, 13, 14, 255), raw: Float32Array.of(0, 0, NaN, 1) };
   assert.deepEqual(Array.from(m.magnify(data, 0, 0).pixels.slice(0, 4)), [255, 0, 255, 255]);
   assert.equal(data.pixels[0], 12);
+});
+
+test('recording V1 distinguishes legacy, miss and hit, rejects unknown versions and corrupt vectors', () => {
+  const hit = { point: [1, 0, 0], normal: [1, 0, 0], uv: [0.5, 0.5] };
+  const data = m.pack([{ name: 'a', frames: [basic, { ...basic, hit: null }, { ...basic, hit }] }]);
+  assert.equal(data.byteLength, 312 * 3);
+  const read = () => m.unpack([{ name: 'a', count: 3 }], data)[0].frames.map((f) => f.hit);
+  assert.deepEqual(read(), [undefined, null, hit]);
+  const values = new DataView(data);
+  values.setFloat32(272, 2, true);
+  assert.throws(read);
+  values.setFloat32(272, 1, true);
+  values.setFloat32(280, NaN, true);
+  assert.throws(read);
 });

@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { modelBaseColor, parseMesh } from '../dist/glb.js';
 import { importModel, readModelFiles } from '../dist/modelImport.js';
-import { spatialMode, withSpatialMode } from '../dist/spatialShader.js';
+import { sceneHit, sceneUV } from '../dist/scenePointer.js';
+import { exportPlan } from '../dist/exportPlan.js';
+import { spatialMode, withSpatialMode, spatialTargetSpec } from '../dist/spatialShader.js';
 import { spatialExamples, spatialLessons } from '../dist/spatialExamples.js';
 import { passOf, validateProject } from '../dist/model.js';
 import { engineExportIssues } from '../../shared/dist/domain/engineExport.js';
@@ -76,4 +78,66 @@ test('spatial templates round trip through project validation and reject incompa
     assert.equal(spatialMode(image), undefined);
     assert.equal(withSpatialMode(withSpatialMode(image, 'volume'), 'surface'), withSpatialMode(image, 'surface'));
   }
+});
+
+test('mixed faces keep authored attributes and generate only the missing UVs and normals', async () => {
+  const mesh = parseMesh(await importModel(bytes(vertices + 'vt .2 .3\nvn 0 1 0\nf 1/1/1 2/1/1 3/1/1\nf 1 3 4')));
+  assert.deepEqual([...mesh.normals.slice(0, 3)], [0, 1, 0]);
+  assert.deepEqual([...mesh.normals.slice(-3)], [0, 0, 1]);
+  const uv = mesh.textureCoordinates[0].data;
+  assert.deepEqual([...uv.slice(0, 2)], Array.from(Float32Array.of(0.2, 0.7)));
+  assert.deepEqual([...uv.slice(-2)], [0, 0]);
+});
+test('a sidecar cannot contribute bytes outside its declared buffer', async () => {
+  const packed = async (data) => importModel(bytes(JSON.stringify(doc)), async () => data.buffer);
+  assert.deepEqual(await packed(new Float32Array([...binary, 17, 18, 19])), await packed(binary));
+  await assert.rejects(packed(new Float32Array(8)));
+});
+test('large indexed meshes match linear nearest hits, refresh on camera changes and reuse UV queries', () => {
+  const positions = new Float32Array([-1, -1, -1, 1, -1, -1, 0, 1, -1, -1, -1, 0, 1, -1, 0, 0, 1, 0]);
+  const small = {
+    positions,
+    indices: new Uint32Array([0, 1, 2, 3, 4, 5]),
+    textureCoordinateLayout: [0],
+    textureCoordinates: new Map([[0, new Float32Array([0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0.5, 1])]]),
+  };
+  const large = { ...small, indices: Uint32Array.from({ length: 6 * 2500 }, (_, i) => i % 6) };
+  const camera = { localMatrix: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 3, 1] },
+    lens = { fov: Math.PI / 4, near: 0.1, far: 100 };
+  const hit = (g) => sceneHit(g, camera, lens, 1, 0.5, 0.5);
+  const first = hit(large);
+  assert.deepEqual(first, hit(small));
+  assert.deepEqual(first.point, [0, 0, 0]);
+  const uv = sceneUV(large, camera, lens, 1, 0.5, 0.5);
+  uv[0] = -1;
+  assert.equal(hit(large), first);
+  assert.deepEqual(first.uv, [0.5, 0.5]);
+  camera.localMatrix[12] = 3;
+  assert.equal(hit(large), undefined);
+  camera.localMatrix[12] = 0;
+  lens.far = 2;
+  assert.equal(hit(large), undefined);
+});
+test('spatial export accounts for depth, HDR, rounded bloom and mobile double buffering', () => {
+  const spec = { width: 4096, height: 2048, fps: 30 };
+  assert.deepEqual(spatialTargetSpec(5, 7, 'volume'), { smallWidth: 2, smallHeight: 2, bytes: 452 });
+  assert.equal(spatialTargetSpec(5, 7, 'surface').bytes, 140);
+  const image = passOf(spatialLessons()[0], 'image');
+  const plan = (mode, mobile = false) =>
+    exportPlan([{ ...image, code: withSpatialMode(image.code, mode) }], spec, 0, 'rgba16float', mobile).targetMiB;
+  assert.equal(plan('image'), 32);
+  assert.equal(plan('surface'), 64);
+  assert.equal(plan('volume'), 132);
+  assert.equal(plan('volume', true), 164);
+});
+
+test('glTF primitives without normals leave authored normals on their neighbors intact', async () => {
+  const mixed = structuredClone(doc);
+  mixed.buffers[0].byteLength = 72;
+  mixed.bufferViews.push({ buffer: 0, byteOffset: 36, byteLength: 36 });
+  mixed.accessors.push({ ...mixed.accessors[0], bufferView: 1 });
+  mixed.meshes[0].primitives.unshift({ attributes: { POSITION: 0, NORMAL: 1 } });
+  const data = new Float32Array([...binary, 0, 1, 0, 0, 1, 0, 0, 1, 0]);
+  const glb = await importModel(bytes(JSON.stringify(mixed)), async () => data.buffer);
+  assert.deepEqual([...parseMesh(glb).normals], [0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 1, 0, 0, 1, 0, 0, 1]);
 });

@@ -11,7 +11,7 @@ function load(name, imports = {}, globals = {}, extra = '') {
   const source = readFileSync(new URL('../src/' + name + '.ts', import.meta.url), 'utf8');
   const exports = {};
   vm.runInNewContext(
-    ts.transpileModule(source + '\n' + extra, {
+    ts.transpileModule(source.replaceAll('import.meta.url', JSON.stringify(import.meta.url)) + '\n' + extra, {
       compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, experimentalDecorators: true },
     }).outputText,
     {
@@ -120,7 +120,7 @@ test('F077 automatic compile and scale stay guarded until an explicit command in
   assert.equal(editor.guarded, true);
 });
 test('F078 source-only history restore pairs draft and checkpoint with their own scene data', async () => {
-  const { NativeStudio } = load('studio',load('../../web/src/portablePack',{crc32,utf8Bytes}));
+  const { NativeStudio } = load('studio', load('../../web/src/portablePack', { crc32, utf8Bytes }));
   const studio = new NativeStudio('p', () => {}),
     buttons = [];
   studio.camera.radius = 3;
@@ -364,4 +364,121 @@ test('F085 transfer cleanup covers failures, cancellations and old copies withou
   releaseTransfer(live);
   releaseTransfer(live);
   assert.equal(removed.length, 4);
+});
+
+test('the scene tool owns the WGSL mode controls, copying a project never appends them', async () => {
+  let saves = 0,
+    selects = 0;
+  const actions = new Map();
+  const { home } = load(
+    'platform/studio-tools',
+    {
+      ApplicationSettings: { getString: () => '', setString() {} },
+      StackLayout: class {},
+      duplicateProject: () => ({ name: 'copy' }),
+      languageOf: () => 'wgsl',
+      passOf: () => ({ code: '' }),
+      spatialMode: () => undefined,
+    },
+    { setInterval: () => 0, clearInterval() {} },
+    'export {home}',
+  );
+  const wire = {};
+  const u = {
+    app: { state: { project: { name: 'work' } }, snapshot() {} },
+    s: { snapshot() {}, uv: { wire: true }, camera: {} },
+    p: { projects: { archive: { saveChecked: async () => saves++ } } },
+    r: { syncView() {}, spatialOutput: true },
+    leave() {},
+    add() {},
+    label() {
+      return {};
+    },
+    note() {},
+    input: () => ({ on() {} }),
+    select: () => {
+      selects++;
+      return () => 'surface';
+    },
+    toggle: () => wire,
+    button: (name, fn) => {
+      actions.set(name, fn);
+      return { on() {} };
+    },
+    show: (fn) => {
+      actions.clear();
+      fn(u);
+    },
+  };
+  home(u);
+  for (let i = 0; i < 2; i++) await actions.get('另存为副本（含附件）')();
+  assert.equal(saves, 2);
+  assert.equal(selects, 0);
+  for (let i = 1; i <= 2; i++) {
+    u.show(home);
+    actions.get('场景、UV 与手势')();
+    assert.equal(selects, i);
+    assert.ok(actions.has('应用着色模式'));
+    assert.equal(wire.isEnabled, false);
+    assert.equal(saves, 2);
+  }
+});
+test('model worker transfers are released on success, failed copy, picker cancellation and stale sessions', async () => {
+  const active = new Set();
+  let mode = 'success',
+    terminated = 0;
+  class Worker {
+    postMessage(job) {
+      if (mode === 'stale') return;
+      const data =
+        mode === 'error'
+          ? { error: 'copy failed' }
+          : job.copy
+            ? { count: 0 }
+            : job.attachment
+              ? { count: 5 }
+              : { need: 'mesh.bin' };
+      queueMicrotask(() => this.onmessage({ data }));
+    }
+    terminate() {
+      terminated++;
+    }
+  }
+  const transferPath = (name) => {
+    active.add(name);
+    return name;
+  };
+  const { decodeModel, copyModel } = load(
+    'platform/model-job',
+    {
+      transferPath,
+      releaseTransfer: (file) => active.delete(file),
+      Dialogs: { confirm: async () => true },
+      getFileAccess: () => ({ readBufferAsync: async () => new ArrayBuffer(12) }),
+      rememberModel: (prepared) => prepared.bytes,
+    },
+    { Worker, URL, queueMicrotask, setInterval, clearInterval },
+  );
+  const pick = async () => transferPath('attachment');
+  assert.equal((await decodeModel('original', () => true, pick)).byteLength, 12);
+  assert.equal(active.size, 0);
+  await assert.rejects(
+    decodeModel(
+      'original',
+      () => true,
+      async () => null,
+    ),
+    /已取消/,
+  );
+  assert.equal(active.size, 0);
+  mode = 'error';
+  await assert.rejects(copyModel('content://test'), /copy failed/);
+  assert.equal(active.size, 0);
+  mode = 'stale';
+  let live = true;
+  const job = decodeModel('original', () => live, pick);
+  live = false;
+  await assert.rejects(job, /已取消/);
+  assert.equal(active.size, 0);
+  assert.equal(terminated, 4);
 });

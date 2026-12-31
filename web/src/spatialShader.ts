@@ -4,6 +4,26 @@ export type SpatialMode = 'surface' | 'volume';
 export function spatialMode(code: string): SpatialMode | undefined {
   return /^[ \t]*\/\/[ \t]*@shaderlab[ \t]+(surface|volume)\b/m.exec(code)?.[1] as SpatialMode | undefined;
 }
+// Budget depth24plus conservatively at four bytes. Volume also keeps a
+// full HDR image and an HDR bloom texture at quarter resolution.
+export function spatialTargetSpec(width: number, height: number, mode: SpatialMode) {
+  const smallWidth = Math.ceil(width / 4),
+    smallHeight = Math.ceil(height / 4);
+  return {
+    smallWidth,
+    smallHeight,
+    bytes: width * height * 4 + (mode === 'volume' ? 8 * (width * height + smallWidth * smallHeight) : 0),
+  };
+}
+export function spatialTargetBytes(
+  passes: readonly { id: string; enabled: boolean; code: string }[],
+  width: number,
+  height: number,
+) {
+  const code = passes.find((p) => p.enabled && p.id === 'image')?.code;
+  const mode = code && !code.startsWith('// @haiyue-hlsl-module') ? spatialMode(code) : undefined;
+  return mode ? spatialTargetSpec(width, height, mode).bytes : 0;
+}
 export function withSpatialMode(source: string, mode: SpatialMode | 'image') {
   const body = source.replace(/^[ \t]*\/\/[ \t]*@shaderlab[ \t]+(surface|volume)\b[^\n]*\n?/gm, '');
   return mode === 'image' ? body : '// @shaderlab ' + mode + '\n' + body;

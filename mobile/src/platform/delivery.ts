@@ -224,7 +224,7 @@ export function queue(u: StudioUI) {
     return movieSpec(x!, y!, number(seconds, 1, 60), Number(fps()), kind());
   };
   u.label('PNG / 图集最多 300 帧、128 MiB。关闭面板后可继续，退出编辑器或进入后台会中止，返回后可重试。');
-  const plan = () => exportPlan(u.app.state.project.passes, spec(), number(start, 0, 3600), u.r.bufferFormat);
+  const plan = () => exportPlan(u.app.state.project.passes, spec(), number(start, 0, 3600), u.r.bufferFormat,true);
   u.button('估算资源', () => {
     const p = plan();
     u.note(
@@ -382,7 +382,7 @@ export function queue(u: StudioUI) {
           r.applyStudio();
         }
         r.setExportSize(spec);
-        const feedback = exportPlan(doc.passes, spec, job.start / spec.fps, r.bufferFormat).replay > 1;
+        const feedback = exportPlan(doc.passes, spec, job.start / spec.fps, r.bufferFormat,true).replay > 1;
         if (feedback)
           for (let i = 0; i < job.start; i++) {
             check();

@@ -1,3 +1,4 @@
+import {loadModelFiles} from './modelLoader.js';
 import { parseScene } from './sceneSnapshot.js';
 import {targetSpec} from './bufferSpec.js';
 import {StudioInput,Spectrum} from './studioInput.js';
@@ -239,7 +240,7 @@ export class ShaderRuntime {
       intensity:this.keyLight.intensity,env:this.environment.intensity,checker:this.checker,
     });
     // Source buffers are immutable. Keep them, never GPU textures, across device loss.
-    return {saved,sky:this.sky,model:this.shape==='GLB'?this.modelData:undefined};
+    return {saved,sky:this.sky,model:this.modelData};
   }
   private applyScene({saved,sky,model}:ReturnType<ShaderRuntime['sceneSnapshot']>){
     const mesh=saved.shape==='GLB'&&model?readMesh(model):undefined;
@@ -251,8 +252,9 @@ export class ShaderRuntime {
     const path=saved.path;
     this.path=path&&Number.isFinite(path.duration)&&path.duration>0&&[path.start,path.end].every(v=>Array.isArray(v)&&v.length===4&&v.every(Number.isFinite))?structuredClone(path):undefined;
     if(sky)this.environment.intensity=saved.env??1;
+    this.modelData=model;
     if(saved.shape==='compare')this.compareModels();
-    else if(mesh){this.chooseMesh('GLB',mesh);this.modelData=model;}
+    else if(mesh)this.chooseMesh('GLB',mesh);
     else if(['plane','cylinder','capsule'].includes(saved.shape))this.chooseMesh(saved.shape,extraMesh(saved.shape));
     else if(saved.shape==='sphere'||saved.shape==='box'||saved.shape==='torus')this.setMesh(saved.shape);
     this.transform(saved.uv);this.maps={...saved.maps};this.chooseOutput(saved.output);
@@ -282,7 +284,16 @@ export class ShaderRuntime {
       const data=draftScene??await studioExtra('scene:'+id);
       if(this.dead||this.active?.project.id!==id||revision!==this.sceneRevision)return;
       const saved=data===undefined?JSON.parse(localStorage.getItem('shaderlab.scene.'+id)??'null'):undefined;
-      if(data!==undefined||saved)this.applyScene(parseScene(data??{saved},this.active.project.passes.filter(p=>p.enabled).map(p=>p.id)));
+      if(data!==undefined||saved){
+        const scene=parseScene(data??{saved},this.active.project.passes.filter(p=>p.enabled).map(p=>p.id));
+        if(scene.model){
+          const current=()=>!this.dead&&this.active?.project.id===id&&revision===this.sceneRevision;
+          const model=await loadModelFiles(scene.model,current);
+          if(!model||!current())return;
+          scene.model=model;
+        }
+        this.applyScene(scene);
+      }
       this.loadedSceneDraft=!!draftScene;
     }catch(e){
       if(!this.dead&&this.active?.project.id===id&&revision===this.sceneRevision)this.onSceneWarning?.('已跳过场景 '+String(e));
@@ -335,6 +346,7 @@ export class ShaderRuntime {
   }
   transform(options:Transform){
     this.uv={...options};
+    if(this.spatial&&options.wire)options={...options,wire:false};
     const base=this.base??this.geometries.sphere;
     this.dirty=true;
     this.mesh.geometry=Object.keys(defaults).every(k=>options[k as keyof Transform]===defaults[k as keyof Transform])?base:transformed(base,options);
@@ -737,8 +749,10 @@ export class ShaderRuntime {
       return pair&&pair[0]!.width===spec.width&&pair[0]!.height===spec.height&&pair[0]!.texture.format===(pass.id==='image'?(this.inspectFloat?this.bufferFormat:'rgba8unorm-srgb'):spec.format)&&(pair[0]!==pair[1])===plan.history.has(pass.id);
     });
     this.plan=plan;
+    const wasSpatial=!!this.spatial;
     this.spatial=prepared.passes.find(p=>p.spatial)?.spatial;
     if(!this.spatial)this.spatialRenderer?.releaseMesh();
+    if(wasSpatial!==!!this.spatial&&this.uv.wire)this.transform(this.uv);
     this.staticOutput=!this.spatial&&plan.reusable.size===graph.length&&!prepared.project.sound.enabled;
     this.active = prepared;prepared.videos.forEach(s=>s.video.playbackRate=this.speed);this.parametersData=parameterData(prepared.project.parameters); this.soundExportDuration = prepared.project.sound.duration;
     this.sound.onError = message => this.onSoundError?.(message);
@@ -882,7 +896,7 @@ export class ShaderRuntime {
     });
     return (compiled.bindings[slot] = { inputs, group });
   }
-  private spatialMesh(){return this.uv.wire?this.base??this.geometries.sphere:this.mesh.geometry}
+  private spatialMesh(){return this.mesh.geometry}
   private render(seconds: number, step = false) {
     if (!this.active || this.dead || this.failed) return;
     this.resize();
@@ -910,7 +924,9 @@ export class ShaderRuntime {
         encoder = device.createCommandEncoder({ label: 'ShaderEditor.frame' });
       if(this.spatial&&this.exportSize)this.animateView(this.exportTheta);
       const recording=this.input.recording;
-      const sample = this.input.read(this.time, this.mouse, this.gyro, this.keyboard);
+      const hit=this.spatial&&!this.input.frozen&&!(this.input.replay&&this.input.track.length)
+        ? this.spatialRenderer!.pick(this.camera,this.lens,this.spatialMesh(),this.width/this.height):undefined;
+      const sample = this.input.read(this.time, this.mouse, this.gyro, this.keyboard,hit);
       if(recording&&!this.input.recording)void this.saveInput().catch(e=>this.onError?.(String(e)));
       if (this.active.gyro || this.audio.running || this.signalsDirty || this.input.replay) {
         this.signalsDirty = this.audio.running || this.active.gyro || this.input.replay;
@@ -1020,7 +1036,7 @@ export class ShaderRuntime {
           this.spatialRenderer!.draw(encoder,target,this.inspectFloat?this.bufferFormat:'rgba8unorm',compiled.spatial,
             geometry,this.camera,this.lens,this.shape==='box',
             this.exportSize?64:Math.max(24,Math.round(64*(this.adaptive?this.quality:1))),
-            (pass,scene)=>{
+            sample.hit,(pass,scene)=>{
               pass.setPipeline(compiled.pipeline);
               pass.setBindGroup(0,compiled.group);pass.setBindGroup(1,scene);pass.setBindGroup(2,group);
               if(!this.muted.has(compiled.pass.id))pass.drawIndexed(geometry.indices!.length)
@@ -1220,28 +1236,33 @@ export class ShaderRuntime {
     const hit = (event: PointerEvent): [number, number] | undefined => {
       const r = this.canvas.getBoundingClientRect();
       if (!r.width || !r.height) return;
-      const x = (event.clientX - r.left) / r.width, y = (r.bottom - event.clientY) / r.height;
+      const x = (event.clientX - r.left) / r.width, y = 1 - (event.clientY - r.top) / r.height;
       if (this.mode === 'scene') {
         if (x < 0 || x > 1 || y < 0 || y > 1) return;
-        if(this.uv.wire)return;
-        const uv=sceneUV(this.mesh.geometry, this.camera, this.lens, this.engine.width / this.engine.height, x, y);
+        if(!this.spatial&&this.uv.wire)return;
+        const uv=sceneUV(this.mesh.geometry, this.camera, this.lens, this.spatial?this.width/this.height:this.engine.width / this.engine.height, x, y);
         if(uv)for(const i of [0,1] as const)if(uv[i]<0||uv[i]>1)uv[i]-=Math.floor(uv[i]);
         return uv;
       }
       return [Math.max(0, Math.min(1, x)), Math.max(0, Math.min(1, y))];
     };
     const hover=(event?:PointerEvent)=>{
-      if(!this.spatial)return;
+      if(!this.spatial||event&&!event.isPrimary)return;
       const rect=this.canvas.getBoundingClientRect();
-      const x=event?(event.clientX-rect.left)/rect.width:-1,y=event?(rect.bottom-event.clientY)/rect.height:-1;
+      const x=event?(event.clientX-rect.left)/rect.width:-1,y=event?1-(event.clientY-rect.top)/rect.height:-1;
       this.spatialRenderer!.pointer(x>=0&&x<=1&&y>=0&&y<=1?[x,y]:undefined);
       this.dirty=true;
     };
     this.canvas.addEventListener('pointermove',hover,options);
     this.canvas.addEventListener('pointerdown',hover,options);
-    this.canvas.addEventListener('pointerleave',()=>hover(),options);
+    this.canvas.addEventListener('pointerleave',()=>{if(this.spatial){this.spatialRenderer!.leave();this.dirty=true}},options);
     this.canvas.addEventListener('pointercancel',()=>hover(),options);
-    this.canvas.addEventListener('pointerup',e=>{if(e.pointerType!=='mouse')hover()},options);
+    this.canvas.addEventListener('pointerup',e=>{
+      if(this.spatial&&e.pointerType!=='mouse'&&e.isPrimary){
+        this.spatialRenderer!.endTouch(e.pointerId===pointer&&!!(pending||this.mouse[2]!>0&&!this.pressRendered));
+        this.dirty=true;
+      }
+    },options);
     window.addEventListener('blur',()=>hover(),options);
     const press = ([x, y]: [number, number]) => {
       pending = undefined;

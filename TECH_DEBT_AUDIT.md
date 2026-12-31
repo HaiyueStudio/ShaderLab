@@ -1,5 +1,138 @@
 # ShaderLab 技术债审计
 
+## 2026-12-31 · F087–F098 修复与复测
+
+本轮 12 项代码修复已完成。下方专项复审记录的是 `73ab458` 的原始发现和当时的测试结果。新录制固定表面落点，作品卡片对超过 4 MiB 的活动模型保留静态封面。
+
+| 编号 | 状态 | 改动与验证 |
+|---|---|---|
+| F088 | RESOLVED | 将模型附件与当前几何体分开保存。浏览器实测上传、切换到方盒、保存、刷新页面、重开并选回模型。Web → App → Web 归档回归校验未激活模型的字节与选择。 |
+| F089 | RESOLVED | 录制区分无历史数据、未命中与命中，保存位置、法线、UV。保留 144、272 字节旧行读取，新增 312 字节行和版本、有限值校验。独立 GPU 运行时离屏回放验证按下和命中。 |
+| F087 | RESOLVED | WGSL 模式控件归属场景面板。自动化回归覆盖重复另存副本和重新进入场景的控件数、保存次数。 |
+| F091 | RESOLVED | 4096 面起预建 BVH，复用相同几何体、相机、视口和指针的求交结果，保留原始索引顺序的同距判定。对照线性拾取检查最近面、UV、位移及裁剪面失效。 |
+| F090 | RESOLVED | 帧间短触的待提交坐标保留到绘制一次，取消时清空。GPU 回读验证普通短触、同帧按下与释放、长按、取消和下一帧释放。 |
+| F092 | RESOLVED | OBJ 分面和 glTF 分图元补齐缺失属性，保留已有法线和 UV。增加混合属性测试。 |
+| F093 | RESOLVED | 打包 glTF 附件时截取声明范围，拒绝短数据。带多余尾部与恰好声明长度的附件生成同一 GLB。 |
+| F094 | RESOLVED | Web Worker 读取、解析并转移网格与索引。NativeScript Worker 处理选择器文件复制、Android 拖放流、模型解析和建树，主线程经受管文件异步获取数组。失效任务终止 Worker。 |
+| F095 | RESOLVED | 模型主文件、附件及中间数组走受管目录。替身测试覆盖成功、复制失败、中途取消与会话失效。 |
+| F096 | RESOLVED | 深度按每像素 4 字节估算，体积渲染额外计算两张 HDR，缩小尺寸向上取整。4096 × 2048 闪电球 Web 估算 133 MiB，App 双缓冲为 165 MiB。仅估算渲染目标。 |
+| F097 | RESOLVED | 悬停延迟后读取同一版本的场景，跳过 HDR 和输入轨道，过期任务不提交。浏览器回归验证卡片实际加载已保存模型并播放。 |
+| F098 | RESOLVED | 空间模式禁用线框，保留 Image 偏好。Web 和 App 实体网格、拾取和导出保留 UV 变换。GPU 测试带着线框偏好和 UV 偏移进入场景。 |
+
+**性能复测**　在同一 501 × 501 顶点、50 万面规则平面上，4 次预热后 20 次查询的中位耗时约 0.074 ms，第 19 个样本约 0.116 ms。该 Node 测试不包含建树、上传或绘制，不能推算真机帧率。
+
+**验证结果**　`npm run build`、`npm run typecheck`、`npm run test:scene -w ./web`、`npm run test:gpu -w ./mobile`、Android 与 iOS 的 NativeScript Webpack 打包均通过。四组 Node 测试中 Web 529 项、App 144 项、共享应用层 114 项、共享 UI 17 项通过，合计 804 项通过、0 项失败。Windows 跳过 1 项仅限 macOS 的像素缓冲区生命周期测试。
+
+**验证边界**　WebGPU 测试使用浏览器和 App 平台接口替身。NativeScript 的 Android、iOS 打包检查不覆盖真机文件提供器、原生 Worker 生命周期、手势和峰值内存。发布前仍需在两端设备上验证大模型、附件取消及连续拖放。
+
+## 2026-12-31 · 模型导入与三维渲染专项复审（修复前）
+
+基线 `0335cb6..73ab458`，共 47 个变更文件。仅更新审计报告，历史 F001–F086 保留下方原有状态。F075–F086 按此前复测维持 **RESOLVED**。F095 是新模型选择入口带来的临时文件问题，与 F085 涵盖的备份、分享及拖放副本分开跟踪。以下行号相对 `73ab458`。
+
+### 执行摘要
+
+- **12 项 NEW，High 4 项，Medium 8 项。** 优先处理模型保存、录制回放、App 模式入口和大网格拾取。
+- **F088** 网页端已实测，切到立方体保存后当前场景不再带模型，重开作品就无法切回。App 保留的备用模型也会在转入 Web 时被丢弃。
+- **F089、F090** 实际回读表明，App 短触时按下和命中分属两帧。录制后离屏重放也丢失命中。两者都会改变等离子闪电球的交互画面。
+- **F087** App 的着色模式控件位于「另存为副本」回调里。直接进入「场景、UV 与手势」看不到它。
+- **F091、F094** 在本机的合成网格上，50 万面的一次拾取中位耗时为 17.4–39.0 ms。约 0.86 MiB 的 OBJ 转换和解析合计 120–184 ms。这是 Node 微基准，不能直接等同于设备帧率。
+- **F092、F093、F095** 导入时会覆盖部分有效顶点属性，保留超出声明长度的附件尾部，原生文件选择器还会留下未纳入现有清理机制的临时副本。
+- **F096–F098** 显存估算遗漏体积渲染资源，作品卡片悬停和线框开关也可能让预览与编辑器状态不一致。
+
+### 架构模型
+
+Web 与 NativeScript 通过各自的文件接口获取字节，复用 `web/src/modelImport.ts:226–247` 统一成 GLB，经 `web/src/glb.ts:55–137` 与 `web/src/sceneGeometry.ts:58–116` 生成单套网格。工程对象只记录内置几何体和着色源码，自定义模型、机位、UV 和录制依赖独立场景附件。Web 用运行时快照与归档同步，App 用 NativeStudio 快照，跨端转换由 `web/src/portableBridge.ts:18–41,77–108` 负责。审查时需要分别验证当前绘制的几何体和工程保留的模型附件。
+
+Image 的 WGSL 标记让两端改用共享的三维顶点、深度测试和索引绘制，Volume 再做 HDR 辉光合成。交互有两条链路，传统 `iMouse` 走手势判定和帧录制，`iHover/iHit*` 由 SpatialRenderer 根据实时指针和相机求交。导出和卡片另建运行时，需要显式传入对应的场景与交互状态。关键路径见 `web/src/runtime.ts:1018–1027`、`mobile/src/gpu-runtime.ts:680–690`、`web/src/spatialRenderer.ts:213–251`。
+
+### 发现清单
+
+S 表示单处或局部调整，M 表示涉及多个调用点和回归，L 表示跨端协议兼容或数据结构变更。未标注实测的项目依据源码控制流，性能与资源风险单独标明。
+
+| ID | 类别 | File:Line | 严重度 | 工作量 | 触发条件与影响 | 建议 |
+|---|---|---|---|---|---|---|
+| F088 NEW | 保存与跨端一致性 | `web/src/runtime.ts:234–258,272–274`、`web/src/main.ts:600–607,1089–1095`、`web/src/sceneSnapshot.ts:49–52`、`web/src/portableBridge.ts:88–102`、`mobile/src/studio.ts:109–117,149–151` | High | M | **实测。** 上传模型后切到内置几何体仍可切回，但保存仅在 shape 为 GLB 时写模型，重开后选项消失。App 允许 `useModel=false` 与模型共存，转到 Web 时直接删除附件。影响当前保存版本，旧历史版本能否恢复另计。 | 将附件存在性和当前激活形状分开保存。校验、恢复、跨端转换和显式移除统一使用同一规则。 |
+| F089 NEW | 录制与导出 | `web/src/studioInput.ts:39–59,73–85`、`web/src/mediaExport.ts:430–441`、`mobile/src/studio.ts:192–219`、`mobile/src/platform/delivery.ts:373–384`、`web/src/spatialRenderer.ts:214–230` | High | L | **App GPU 实测，Web 同类路径经源码确认。** 录制恢复鼠标和设备信号，但空间命中只读取渲染器的实时 cursor。离屏实例没有 cursor，实时回放又可能混入当前指针。选中「包含当前交互回放」仍会漏掉贴附球面的电弧。 | 增加带版本的可选命中采样，区分未命中、命中和旧轨道无数据。回放及冻结帧优先用记录值，避免用 UV 反推不唯一的三维点。 |
+| F087 NEW | App 入口与副作用 | `mobile/src/platform/studio-tools.ts:24–27,35–53,119–126`、`mobile/src/platform/studio-ui.ts:72–79,122–154`、`README.md:48` | High | S | **控制流确认。** 模式下拉框和应用按钮只在「另存为副本」内部创建，随后立即写一份副本。打开场景面板看不到控件，反复另存还会向当前面板追加控件。 | 将模式控件移到 scene 的 WGSL 分支。复制流程只负责快照和持久化。对初次进入、返回、重复复制检查控件数和写入次数。 |
+| F091 NEW | 拾取性能 | `web/src/scenePointer.ts:16–40,45–71`、`web/src/spatialRenderer.ts:99–104,214–218`、`web/src/runtime.ts:1224–1237,1307–1309`、`mobile/src/gpu-runtime.ts:750–752,778–779,807–809` | High | L | **性能实测。** 移动指针或带指针旋转相机需要遍历全部三角形。按住绘制还可能在事件中为 UV 扫一次、在绘制时再为命中扫一次。50 万面测试中单次中位耗时已经超过 60 FPS 的 16.7 ms 帧预算。 | 合并同帧命中查询，对大网格使用可复用的包围盒层次结构，保留最近可见三角形和重心插值，按相机、视口及几何体版本失效。 |
+| F090 NEW | 短触交互 | `mobile/src/gpu-runtime.ts:766–800`、`web/src/runtime.ts:1233–1245,1252–1263,1293–1296`、`web/src/plasma.ts:153–160`、`mobile/test/gpu-browser.mjs:86–100` | Medium | M | **App GPU 实测。** 短触在松开时才把 pendingHit 转成一次按下，但指针已清空。闪电球要同时满足命中和按下才增强放电。现有测试只检查悬停通道，未检查两个条件能否在同一帧成立。Web 非鼠标指针也在抬起时清空。 | 把待提交点击连同命中快照一起保留到至少一次实际绘制后再释放。取消、开始旋转、失焦时立即取消，鼠标悬停维持原语义。 |
+| F092 NEW | 网格属性保真 | `web/src/modelImport.ts:50–73,126–129`、`web/src/sceneGeometry.ts:80–87,111–115`、`web/src/glb.ts:118–130` | Medium | M | **OBJ 实测。** 一个面缺少 UV 或法线就让整个 OBJ 丢掉该属性。glTF 也是任一 primitive 缺法线就重算整个网格，覆盖作者制作的平滑法线或硬边。 | 按面组或 primitive 区分有无属性，先补缺口再合并，保留已有 UV 缝和法线。补充混合属性用例。 |
+| F093 NEW | 附件边界与数据最小化 | `web/src/modelImport.ts:182–199,223–224`、`mobile/src/platform/import-model.ts:8–14`、`web/src/portableBridge.ts:35–37` | Medium | S | **实测。** 外部 BIN 只检查长度下限，先整块加入 parts，再读取声明长度。声明 36 字节、实选 48 字节时，额外 12 字节也进入可分享模型。App 逐个手选附件，误选较大文件时还可能把无关内容带进工程。没有发现自动上传。 | 校验声明长度后仅拷贝有效范围，重新计算对齐偏移，填充用零。超长可提示用户核对附件。 |
+| F094 NEW | 导入响应性 | `web/src/modelImport.ts:41–105,226–246`、`web/src/main.ts:1042–1047`、`mobile/src/platform/launch.ts:33–52`、`mobile/src/gpu-runtime.ts:137–139`、`mobile/src/files.ios.ts:26–31` | Medium | L | **性能风险。** 文件读取后 OBJ 分词、三角化、编码、再次解码均同步执行，取消判断晚于转换。Android 拖放回调同步拷贝流，iOS 选择器先读完整 NSData 才检查大小。中等模型的本机纯 CPU 处理已达到百毫秒量级。 | 平台入口先校验文件大小，把拷贝和 CPU 解析移至后台，支持取消，界面线程只接收当前请求的可上传数组。 |
+| F095 NEW | App 临时文件 | `mobile/src/pages.ts:796–799`、`mobile/src/platform/studio-tools.ts:176–181`、`mobile/src/platform/import-model.ts:11–13`、`mobile/src/files.android.ts:16–34`、`mobile/src/files.ios.ts:16–32`、`mobile/src/platform/temporary.ts:3–24,27–36` | Medium | M | **代码路径确认。** 模型主文件和每个附件走 project 选择器，在临时目录根部创建副本。成功、失败或中途取消均不进入现有受管目录的释放和清理路径。系统可能自行清理，应用没有确定的释放时点。 | 新增受管模型选择模式，读取后在 finally 清理自己创建的副本。拖放沿用原有所有权，避免误删用户原文件。 |
+| F096 NEW | 显存预算 | `web/src/exportPlan.ts:16–23`、`web/src/spatialRenderer.ts:148–163`、`web/src/mediaExport.ts:385–391`、`mobile/src/preview-policy.ts:17–26`、`mobile/src/platform/delivery.ts:324–325` | Medium | M | **估算缺口已复核。** 规划器只统计 Pass 输出，Volume 另建全尺寸 HDR、四分之一宽高的 HDR 和深度附件。4096×2048 闪电球的目标估算为 33 MiB，仅两张额外 HDR 纹理就需 68 MiB。不能据此认定真机会耗尽显存。 | 共享三维目标规格与估算函数，分别覆盖 Surface、Volume、奇数宽高向上取整和深度预算，预览及导出使用同一份规格。 |
+| F097 NEW | Web 作品预览 | `web/src/main.ts:674–686`、`web/src/examplePreview.ts:5–10,60–85`、`web/src/runtime.ts:272–275,750–761` | Medium | M | **代码路径确认。** 我的作品悬停只传 project，预览 canvas 不会加载编辑器场景。自定义模型上的空间着色会用内置网格和默认机位播放，可能与已保存封面明显不符。 | 延迟读取与作品版本配对的场景，在已有预览令牌有效时传给 commit。超预算时保留静态封面，避免展示错误模型。 |
+| F098 NEW | 材质与拾取一致性 | `web/src/materialPanel.ts:189–198`、`web/src/meshTools.ts:26–37`、`web/src/runtime.ts:885,1224–1227`、`mobile/src/platform/studio-tools.ts:197–202`、`mobile/src/gpu-runtime.ts:143–145,617–619,750–752` | Medium | S | **代码路径确认。** 两端在空间模式下仍提供线框。启用后空间绘制改取原始三角网格，连 UV 变换也被绕开，同时传统点击拾取直接返回空。画面仍是实体，悬停和按下却会分离。 | 暂不支持时禁用该选项并解释原因。已有 wire 状态在空间模式下统一忽略，保留其他 UV 变换，绘制与拾取共用同一网格。 |
+
+### 最优先的五项修复
+
+1. **F088 · 先保证保存不丢模型。** 在 `sceneSnapshot` 中独立保存 model，用 shape 判断当前显示哪个网格。让 `parseScene` 接受带备用模型的内置网格并照常校验大小和结构。恢复时先恢复附件，再按 shape 绑定。App 转 Web 去掉删除分支，Web 转 App 显式写入 useModel。回归覆盖「上传 → 选立方体 → 保存 → 重开 → 切回模型」、旧包、跨端往返及显式移除。
+2. **F089 · 把命中值作为输入帧的一部分。** 在取样前完成一次射线计算，将有效位、位置、法线和 UV 交给录制器、实时绘制与回放。先支持读取旧轨道，再引入有版本标识的可选数据。用固定机位、固定时间的诊断 Shader 对比实时、冻结和导出帧，确保回放期间移动真实指针不会污染结果。
+3. **F087 · 纠正 App 控件所属页面。** 从副本回调提取 `appendShadingMode(u)`，仅在 `scene(u)` 初始化时调用一次。用模拟 StudioUI 记录创建的按钮，验证不触发复制即可切换模式，重复复制不会增加模式控件。
+4. **F091 · 先消除重复求交，再做网格加速。** 给同一渲染帧生成一个命中结果，供旧 UV 输入和空间渲染共同使用。用小网格保留现有逐三角算法作为正确性基准，大网格按几何体缓存分层包围盒。验证最近命中、UV 接缝、背面剔除、镜头移动、缩放与网格替换。记录拾取次数及 P50/P95，避免把一次跑分固化为跨设备阈值。
+5. **F090 · 让短触至少呈现一帧。** 在手势判定成功时将待提交的三维命中连同点击一起排队。只在实际完成该帧编码后清除，限帧跳过不算消费。覆盖同帧按下抬起、跨帧短触、长按、拖动旋转和 cancel，不能让取消手势触发放电。
+
+### 低成本优先项
+
+- [ ] F087 将模式控件移出复制回调，并增加菜单层回归。
+- [ ] F093 只封装声明范围内的 BIN 数据，用不同长度、非四字节对齐的多附件验证偏移。
+- [ ] F098 空间模式禁用暂不支持的线框选项，统一绘制与拾取的 UV 变换。
+
+### 看起来可疑但实际合理的地方
+
+- **空间着色复用 Image 源码中的标记。** `web/src/spatialShader.ts:1–10`、`web/src/shaders.ts:76–77,92–110` 对未启用的项目保留原有入口，旧工程不用整体迁移。没有必要仅为两个模式升级工程版本。
+- **体积示例把放电路径放入小尺寸 Buffer A。** `web/src/plasma.ts:1–12,59–64`、`web/src/spatialExamples.ts:178–197` 让片元复用同一批路径节点。半浮点存储允许负坐标，不能为了少一次绘制就改成普通八位颜色纹理。
+- **自定义网格没有通用体积求交。** `README.md:50`、`web/src/spatialShader.ts:39–50,65` 明确了盒子和单位球边界，任意模型只提供轮廓。这是已说明的能力边界。
+- **附件读取不自动联网。** `web/src/modelImport.ts:182–185,237–247` 从已选文件匹配，缺失或多个同名文件会拒绝。保留该行为。F093 仅涉及本地选中附件的有效字节范围。
+- **更换渲染尺寸时重建深度和辉光附件。** `web/src/spatialRenderer.ts:232–261` 在尺寸、格式或模式变化时替换目标并释放旧资源。此次没有证据表明每帧重建或发生 GPU 泄漏，F096 指向估算缺口。
+
+### 给维护者的开放问题
+
+- 空间交互回放应固定录制时的表面落点，还是在新机位下按原屏幕位置重新求交？F089 先按固定落点建议，若需要后一种行为，应额外记录归一化屏幕位置和视口信息。
+- 大模型的卡片悬停是否允许退回已保存封面？若允许，可先用封面避免错误预览，再根据解码时间和内存预算启用实时播放。
+- 多材质模型是否需要选择材质槽？`README.md:47` 与 `web/src/glb.ts:28–35` 当前明确只取第一张底色贴图，本轮不算缺陷。
+
+### 验证、范围与限制
+
+- **范围。** 阅读已有审计记录、README、根目录及 Web/App 清单、`docs/for-ai/adr` 两份共享层决策和移动构建说明。检查提交及其直接调用链，覆盖架构、跨端一致性、数据契约、测试、依赖配置、资源管理、错误处理、安全卫生与文档。仅变更 `web/package.json:27` 的测试入口，没有引入新依赖。未发现需单列的配置问题。现有工程其他模块没有全面重审。
+- **通过。** `npm run typecheck`、`npm run build`、`npm run test:scene -w ./web`、`npm run test:gpu -w ./mobile`。另用 Node 测试运行器执行 `web/test/{spatial,media}.test.mjs` 以及 `mobile/test/{authoring-workflows,gpu-frame-work,studio}.test.mjs`，46 项通过，无跳过。未运行全库测试或统计行覆盖率。现有 `web/test/spatial-browser.mjs:67–86` 验证同一会话切回，未覆盖保存后重开。现有 `mobile/test/gpu-browser.mjs:86–100` 只断言触摸时的红通道。
+- **额外浏览器探针。** Web 用三角形 OBJ 实际保存，读取 `scene:<id>`。首次为 GLB、536 字节，选 box 再保存为 box、无模型字节。重开前菜单仍有 model，重开后消失。独立调用 fromMobile 传入有效模型和 `useModel=false`，输出 box 且 model 为 undefined。
+- **额外 GPU 探针。** 使用仓库移动端 WebGPU 测试页，诊断着色器把 `iHover`、`iMouse.z>0`、`length(iHitPosition)` 分别编码为 RGB。球心短触按下得到 (255, 0, 254)，抬起得到 (0, 255, 0)，两次事件均在帧间时也是 (0, 255, 0)。长按约 200 ms 得 (255, 255, 254)。录制该帧后，独立运行时恢复同一场景并开启 replay 得 (0, 255, 0)。这些是浏览器 WebGPU 加平台适配替身的结果，未用 iOS / Android 真机测手势、文件提供器或内存峰值。
+- **导入探针。** 用两个三角面组成 OBJ，首面指定 UV 与法线，次面不带属性。首点原本应得到翻转后的 UV (0.2, 0.7) 和法线 (0, 1, 0)，实际得到 (0, 1) 和 (0, 0, 1)。另用包含三个顶点的 36 字节 glTF 位置数据，BIN 尾部附加三个浮点数，解析成功且打包结果完整保留多出的 12 字节。
+- **性能探针。** 本机 Node，501×501 顶点规则平面、50 万三角形。每轮 4 次预热、20 次命中，按排序取第 11 和第 19 个样本，两轮分别为 39.0/53.7 与 17.4/23.6 ms。另用 897,941 字节的 161×161 顶点 OBJ，拆三角后 51,200 面，三次转换加解析为 184、154、120 ms。数据用于判断优化方向，受机器负载影响，不代表生产分位数。
+- **估算核对。** 调用 `exportPlan` 为 4096×2048 等离子闪电球计算，结果 33 MiB。单张全尺寸 rgba16float 为 64 MiB，双边各缩小四倍后额外 4 MiB，未计深度、对齐与驱动开销。这是渲染目标估算，不是总内存实测。
+- **工具限制。** `npm audit` 首次访问 npm 公告服务遭沙箱网络拒绝。自动审批随后拒绝联网检查，理由是会向外部服务提交可能含私有包的依赖名称及版本。没有漏洞扫描结论。项目未发现本地 knip、madge、depcheck 或单独覆盖率脚本，未另行安装。
+
+<details>
+<summary>规模和变更热点</summary>
+
+运行 `git log --oneline -200` 和 `git log --stat --since="6 months ago"`。当前可见 37 次提交。按 Git 跟踪的 web/src、mobile/src、shared 下 TS、JS、WGSL、CSS 文件统计，排除资源及构建输出，共 51,369 行。该提交直接变更的上述源码文件按当前全文合计 10,534 行。下表左右分别独立排序，修改次数按近六个月的提交数统计，只用于确定检查顺序。
+
+| 按行数前 20 | 行数 | 按修改次数前 20 | 次数 |
+|---|---:|---|---:|
+| `shared/domain/tutorials/tutorialContent.ts` | 2458 | `mobile/src/pages.ts` | 22 |
+| `mobile/src/pages.ts` | 1478 | `web/src/main.ts` | 22 |
+| `web/src/runtime.ts` | 1336 | `web/src/runtime.ts` | 16 |
+| `web/src/main.ts` | 1202 | `mobile/src/gpu-runtime.ts` | 14 |
+| `shared/domain/tutorials/advanced.ts` | 902 | `shared/application/project-archive.ts` | 14 |
+| `mobile/src/gpu-runtime.ts` | 876 | `web/src/codeEditor.ts` | 13 |
+| `web/src/mediaExport.ts` | 803 | `web/src/creationTools.ts` | 11 |
+| `shared/views/tutorial-messages.ts` | 731 | `shared/views/i18n.ts` | 11 |
+| `mobile/src/platform/study.ts` | 725 | `web/src/productTools.ts` | 11 |
+| `web/src/glsl.ts` | 698 | `shared/application/application.ts` | 10 |
+| `web/src/tutorialLab.ts` | 575 | `web/src/wgsl.ts` | 10 |
+| `shared/views/japanese.ts` | 534 | `web/src/recovery.ts` | 10 |
+| `mobile/src/platform/delivery.ts` | 514 | `web/src/shaders.ts` | 10 |
+| `shared/application/project-archive.ts` | 506 | `mobile/src/platform/product-tools.ts` | 10 |
+| `mobile/src/experiments/gui-ui/view.ts` | 492 | `web/src/glsl.ts` | 8 |
+| `web/src/tutorialPlots/advanced.ts` | 469 | `web/src/tutorialPage.ts` | 8 |
+| `web/src/passGraph.ts` | 468 | `web/src/mediaExport.ts` | 7 |
+| `web/src/tutorialPlots/geometry.ts` | 465 | `shared/views/japanese.ts` | 7 |
+| `web/src/timeline.ts` | 453 | `web/src/storage.ts` | 7 |
+| `web/src/tutorialPlots/scene.ts` | 451 | `web/src/assist.ts` | 7 |
+
+</details>
+
 ## 2026-12-28 · F075–F086 修复与复测
 
 **RESOLVED**　以下 12 项已落地代码和自动化回归。下方复审条目保留修复前行号及复现现象。设备端验证范围另列。
