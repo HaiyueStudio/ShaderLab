@@ -211,7 +211,18 @@ function translateSource() {
   $('glsl-messages').classList.toggle('error', !result.code);
 }
 
-function notice(message: string, error = false) { $('notice').hidden = false; $('notice').classList.toggle('error', error); $('notice-text').textContent = t(message); }
+const draftNoticeKey = 'haiyue.shaderlab.draftNoticeDismissed';
+function shouldShowDraftNotice() {
+  try { return localStorage.getItem(draftNoticeKey) !== '1'; }
+  catch { return true; }
+}
+let showingDraftNotice = false;
+function notice(message: string, error = false, includesDraftNotice = false) {
+  showingDraftNotice = includesDraftNotice;
+  $('notice').hidden = false;
+  $('notice').classList.toggle('error', error);
+  $('notice-text').textContent = t(message);
+}
 window.addEventListener('shaderlab-recovery-error',event=>notice((event as CustomEvent<string>).detail,true));
 async function run(action: () => unknown | Promise<unknown>) { try { return await action(); } catch (error) { notice(error instanceof Error ? error.message : String(error), true); return undefined; } }
 function button(label: string, action: () => unknown | Promise<unknown>, className = '') { const b = document.createElement('button'); b.textContent = t(label); b.className = className; b.onclick = () => { void run(action); }; return b; }
@@ -865,7 +876,13 @@ async function start() {
   window.addEventListener('shaderlab-inspect',()=>{void run(()=>productTools.inspection())});
   window.addEventListener('shaderlab-functions',e=>void import('./functionLab.js').then(m=>m.functionLab((e as CustomEvent).detail)))
   const disposeCommands=installCommands(app,editor,selectPass,compile,save,exportProject,()=>creationTools.engineExport(true),tabs.layout,productTools.launch,()=>open(createPreferred()));
-  bind('dismiss-notice', () => { $('notice').hidden = true; });
+  bind('dismiss-notice', () => {
+    $('notice').hidden = true;
+    if (showingDraftNotice) {
+      try { localStorage.setItem(draftNoticeKey, '1'); }
+      catch { /* Storage may be disabled. The banner still closes for this page. */ }
+    }
+  });
   bind('new-project', () => open(createPreferred())); bind('empty-new', () => open(createPreferred()));
   const featured = samples.find(sample => sample.id === 'aurora') ?? samples[0]!;
   const hero = exampleCard(featured.project, featured.category, featured.id);
@@ -1074,9 +1091,10 @@ async function start() {
     const {items,unreadable} = await store.archive.listDrafts();
     recoveredDrafts = items.length;
     const messages = [];
-    if (recoveredDrafts) messages.push(t('发现 {count} 份恢复草稿，可继续之前的创作。', {count:recoveredDrafts}));
+    const showDraftNotice = recoveredDrafts > 0 && shouldShowDraftNotice();
+    if (showDraftNotice) messages.push(t('发现 {count} 份恢复草稿，可继续之前的创作。', {count:recoveredDrafts}));
     if (unreadable.length) messages.push(t('有 {count} 个作品暂时无法读取，原始数据已保留。', {count:unreadable.length}));
-    if (messages.length) notice(messages.join(' '), unreadable.length > 0);
+    if (messages.length) notice(messages.join(' '), unreadable.length > 0, showDraftNotice);
   } catch (error) { notice(String(error), true); }
   renderGallery(); $('app').setAttribute('aria-busy', 'false');
   // Opening a project through desktop IPC can finish while the gallery loads.

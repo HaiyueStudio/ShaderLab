@@ -35,16 +35,27 @@ scenario:async({evaluate,click:rawClick,waitFor,cdp,nextPaint,assertNoBrowserErr
  assert.equal((await drafts()).length,2);
  // Reload a real page/database, auto-accepting the existing unsaved-page browser prompt.
  cdp.on('Page.javascriptDialogOpening',()=>void cdp.call('Page.handleJavaScriptDialog',{accept:true}));
- let loaded=false;
- const stop=cdp.on('Page.loadEventFired',()=>{loaded=true;});
- await cdp.call('Page.reload',{ignoreCache:true});
- await waitFor(()=>loaded,'reloaded workbench');stop();
- await waitFor(()=>evaluate(`window.shaderEditor?.getStatus()?.ready && shaderEditor.getProject().id===${JSON.stringify(b.id)} && shaderEditor.getApplicationState().savedRevision===0`),'automatic active draft recovery');
- assert.match(await source(),/unsaved B/);
+ const reloadEditor=async()=>{
+   let loaded=false;
+   const stop=cdp.on('Page.loadEventFired',()=>{loaded=true;});
+   await cdp.call('Page.reload',{ignoreCache:true});
+   await waitFor(()=>loaded,'reloaded workbench');stop();
+   await waitFor(()=>evaluate(`window.shaderEditor?.getStatus()?.ready && shaderEditor.getProject().id===${JSON.stringify(b.id)} && shaderEditor.getApplicationState().savedRevision===0`),'automatic active draft recovery');
+   assert.match(await source(),/unsaved B/);
+ };
+ await reloadEditor();
+ const noticeVisible=()=>evaluate('!document.getElementById("notice").hidden');
+ assert.equal(await noticeVisible(),true,'show the recovery reminder before dismissal');
+ assert.match(await evaluate('document.getElementById("notice-text").textContent'),/2/);
+ await click('document.getElementById("dismiss-notice")');
+ assert.equal(await noticeVisible(),false);
+ await reloadEditor();
+ assert.equal(await noticeVisible(),false,'dismissed draft reminder stays hidden after reload');
  await evaluate('location.hash="gallery"');
  await waitFor(()=>evaluate('!document.getElementById("gallery").hidden'),'gallery after restoring workspace');
  await click(`document.querySelector('.recovery-actions [data-recovery-label="恢复草稿"]')`);
  await waitFor(()=>evaluate('document.getElementById("drafts-dialog")?.open'),'choose another draft after reload');
+ assert.equal(await evaluate('document.querySelectorAll("#drafts-dialog article").length'),2,'both drafts remain available');
  await click(`Array.from(document.querySelectorAll('#drafts-dialog article')).find(x=>x.textContent.includes('Image') || x.textContent.includes('image')).querySelector('button')`);
  await waitFor(()=>evaluate('shaderEditor.getApplicationState().savedRevision===0'),'restored dirty draft');
  await evaluate(`(async()=>{window.p0Store=new (await import('/web/dist/storage.js')).GalleryStore();await p0Store.ready();})()`);
