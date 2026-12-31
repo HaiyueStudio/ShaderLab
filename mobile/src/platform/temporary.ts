@@ -39,3 +39,27 @@ export async function sweepTransfers() {
     await prune(Folder.fromPath(path.join(cache, 'haiyue-share')), true);
   }
 }
+
+// Only model staging copies may be manually cleared. Active transfers,
+// user-selected source files, backups and share targets are never touched.
+export async function modelCache(clear = false) {
+  let size = 0;
+  for (const file of await directory().getEntities()) {
+    if (
+      !(file instanceof File) ||
+      active.has(file.path) ||
+      !/-((mesh-\d+)|model|saved\.glb|drop\.(glb|gltf|obj|zip|ply|stl))$/i.test(file.name)
+    )
+      continue;
+    if (clear) {
+      try {
+        file.removeSync();
+        continue;
+      } catch {
+        /* In use by the platform. */
+      }
+    }
+    size += file.size;
+  }
+  return size;
+}

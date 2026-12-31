@@ -1,6 +1,6 @@
 import { mergeScene } from './sceneGeometry.js';
 // Static GLB preview. Deliberately never follows external URI references.
-function readContainer(buffer: ArrayBuffer) {
+export function readContainer(buffer: ArrayBuffer) {
   const data = new DataView(buffer);
   if (
     buffer.byteLength < 32 ||
@@ -26,11 +26,13 @@ function readContainer(buffer: ArrayBuffer) {
 
 // Only expose the first base color as an optional channel. Importing geometry
 // must never replace a project's own textures or fetch remote material URLs.
-export function modelBaseColor(buffer: ArrayBuffer) {
+export function modelBaseColor(buffer: ArrayBuffer, material = -1, slot = 'baseColorTexture') {
   const { doc, start } = readContainer(buffer);
-  const reference = doc.materials?.find(
-    (m: { pbrMetallicRoughness?: { baseColorTexture?: unknown } }) => m?.pbrMetallicRoughness?.baseColorTexture,
-  )?.pbrMetallicRoughness.baseColorTexture;
+  const entry =
+    material >= 0
+      ? doc.materials?.[material]
+      : doc.materials?.find((m: any) => m?.pbrMetallicRoughness?.[slot] || m?.[slot]);
+  const reference = entry?.pbrMetallicRoughness?.[slot] ?? entry?.[slot];
   const image = doc.images?.[doc.textures?.[reference?.index]?.source];
   if (!image) return;
   const view = doc.bufferViews?.[image.bufferView];
@@ -55,23 +57,25 @@ export function modelBaseColor(buffer: ArrayBuffer) {
 export function parseMesh(buffer: ArrayBuffer) {
   const { doc, data, start } = readContainer(buffer);
   function values(id: number, size: number) {
-    const a = doc.accessors[id],
-      b = doc.bufferViews[a.bufferView];
+    const a = doc.accessors?.[id],
+      b = doc.bufferViews?.[a?.bufferView];
+    if (!a || !b) throw Error('GLB 顶点或索引数据缺失');
     if (
       !a ||
       a.sparse ||
       (size === 1 && a.normalized) ||
       b.buffer !== 0 ||
-      a.type !== ['', 'SCALAR', 'VEC2', 'VEC3'][size] ||
+      a.type !== ['', 'SCALAR', 'VEC2', 'VEC3', 'VEC4'][size] ||
       !Number.isSafeInteger(a.count) ||
       a.count < 1 ||
       a.count > (size === 1 ? 1500000 : 500000)
     )
       throw Error('Unsupported GLB accessor');
+    const signed = size !== 1 && (a.componentType === 5120 || a.componentType === 5122);
     const bytes =
-      a.componentType === 5121
+      a.componentType === 5121 || (signed && a.componentType === 5120)
         ? 1
-        : a.componentType === 5123
+        : a.componentType === 5123 || (signed && a.componentType === 5122)
           ? 2
           : a.componentType === (size === 1 ? 5125 : 5126)
             ? 4
@@ -91,20 +95,26 @@ export function parseMesh(buffer: ArrayBuffer) {
       const at = start + offset + local + Math.floor(i / size) * stride + (i % size) * bytes;
       const v =
         bytes === 1
-          ? data.getUint8(at)
+          ? signed
+            ? data.getInt8(at)
+            : data.getUint8(at)
           : bytes === 2
-            ? data.getUint16(at, true)
+            ? signed
+              ? data.getInt16(at, true)
+              : data.getUint16(at, true)
             : size === 1
               ? data.getUint32(at, true)
               : data.getFloat32(at, true);
       if (!Number.isFinite(v)) throw Error('Non-finite vertex');
+      if (signed && a.normalized) return Math.max(-1, v / (2 ** (8 * bytes - 1) - 1));
       return a.normalized && bytes < 4 ? v / (2 ** (8 * bytes) - 1) : v;
     });
   }
-  const { positions, indices, normals, uv } = mergeScene(doc, values);
+  const { positions, indices, normals, uv, extra } = mergeScene(doc, values);
   normalizeMesh(positions);
   completeAttributes(positions, indices, normals, uv);
   return {
+    extra,
     positions,
     indices,
     normals,

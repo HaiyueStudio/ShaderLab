@@ -1,3 +1,4 @@
+import {attributes} from './meshInfo.js';
 import { treeFor, treeThreshold, visitRay } from './meshTree.js';
 import type { Camera3D, Geometry3D, SphericalTransform3D } from '@haiyue/engine';
 
@@ -32,6 +33,7 @@ export function sceneHit(
   // Perspective ray, with t measured along the camera's forward axis.
   const m = camera.localMatrix,
     halfHeight = Math.tan(lens.fov / 2);
+  const side=attributes?.get(geometry)?.face??0;
   const params = [aspect, x, y, lens.near, lens.far, lens.fov];
   const cached = hits.get(geometry);
   if (cached && params.every((v, i) => v === cached.params[i]) && cached.camera.every((v, i) => v === m[i]))
@@ -65,7 +67,7 @@ export function sceneHit(
         py = dz * fx - dx * fz,
         pz = dx * fy - dy * fx;
       const det = ex * px + ey * py + ez * pz;
-      if (det <= 1e-9) continue;
+      if(side===2?Math.abs(det)<=1e-9:side===1?det>=-1e-9:det<=1e-9)continue;
       const tx = m[12]! - ax,
         ty = m[13]! - ay,
         tz = m[14]! - az;

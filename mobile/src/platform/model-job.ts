@@ -5,7 +5,12 @@ import { transferPath, releaseTransfer } from './temporary';
 // NativeScript worker messages are JSON. Exchange large typed arrays through
 // private transfer files so neither thread needs to serialize vertex arrays.
 type Job = { copy: string; target: string } | { source: string; outputs: string[] };
-export async function modelJob(job: Job, current: () => boolean, attachment?: (name: string) => Promise<string>) {
+export async function modelJob(
+  job: Job,
+  current: () => boolean,
+  attachment?: (name: string) => Promise<string>,
+  progress?: (label: string) => void,
+) {
   const worker = new Worker(new URL('./model-worker.ts', import.meta.url));
   try {
     return await new Promise<number>((resolve, reject) => {
@@ -24,6 +29,10 @@ export async function modelJob(job: Job, current: () => boolean, attachment?: (n
       worker.onmessage = async ({ data }) => {
         if (done) return;
         try {
+          if (data.progress) {
+            progress?.(data.progress);
+            return;
+          }
           if (data.error) throw Error(data.error);
           if (data.need && attachment) {
             const file = await attachment(data.need);
@@ -53,35 +62,47 @@ export async function copyModel(source: string, name = 'model', current = () => 
     throw e;
   }
 }
-export async function decodeModel(source: string, current: () => boolean, pick: () => Promise<string | null>) {
+export async function decodeModel(
+  source: string,
+  current: () => boolean,
+  pick: () => Promise<string | null>,
+  progress?: (label: string) => void,
+) {
   const files: string[] = [];
   let closed = false;
   try {
     if (!current()) throw Error('已取消导入');
-    const outputs = Array.from({ length: 7 }, (_, i) => transferPath('mesh-' + i));
+    const outputs = Array.from({ length: 8 }, (_, i) => transferPath('mesh-' + i));
     files.push(...outputs);
-    const count = await modelJob({ source, outputs }, current, async (name) => {
-      if (!current() || !(await Dialogs.confirm('请选择模型附件 ' + name)) || !current() || closed)
-        throw Error('已取消导入');
-      const file = await pick();
-      if (!file) throw Error('已取消导入');
-      if (closed) {
-        releaseTransfer(file);
-        throw Error('已取消导入');
-      }
-      files.push(file);
-      return file;
-    });
-    if (!current() || (count !== 5 && count !== 7)) throw Error('模型处理未完成');
+    const count = await modelJob(
+      { source, outputs },
+      current,
+      async (name) => {
+        if (!current() || !(await Dialogs.confirm('请选择模型附件 ' + name)) || !current() || closed)
+          throw Error('已取消导入');
+        const file = await pick();
+        if (!file) throw Error('已取消导入');
+        if (closed) {
+          releaseTransfer(file);
+          throw Error('已取消导入');
+        }
+        files.push(file);
+        return file;
+      },
+      progress,
+    );
+    if (!current() || ![6, 8].includes(count)) throw Error('模型处理未完成');
+    progress?.('准备顶点与索引数据');
     const data: ArrayBuffer[] = [];
     for (const path of outputs.slice(0, count)) {
       data.push(await getFileAccess().readBufferAsync(path));
       if (!current()) throw Error('已取消导入');
     }
-    const [bytes, positions, indices, normals, uv, nodes, order] = data;
+    const [bytes, positions, indices, normals, uv, extra, nodes, order] = data;
     return rememberModel({
       bytes,
       mesh: {
+        extra: new Float32Array(extra),
         positions: new Float32Array(positions),
         indices: new Uint32Array(indices),
         normals: new Float32Array(normals),

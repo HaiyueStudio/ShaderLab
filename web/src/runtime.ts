@@ -1,3 +1,4 @@
+import {options} from './sceneStyle.js';
 import {loadModelFiles} from './modelLoader.js';
 import { parseScene } from './sceneSnapshot.js';
 import {targetSpec} from './bufferSpec.js';
@@ -8,7 +9,7 @@ import { renderPlan } from './renderPlan.js';
 import { hasFeedback } from './exportPlan.js';
 import {studioExtra} from './studioExtras.js';
 import {environmentMap} from './environment.js';
-import {comparison,readMesh,extraMesh,transformed,defaults,uvGrid,type Transform} from './meshTools.js';
+import {styledMesh,comparison,readMesh,extraMesh,transformed,defaults,uvGrid,type Transform} from './meshTools.js';
 import {mipGenerator,sampledCode,channelSamplers} from './sampling.js';
 import {decodeReadback} from '../../shared/dist/domain/inspection.js';
 import {PassProfiler} from './gpuProfiler.js';
@@ -31,7 +32,7 @@ import { shaderGpuProvider, feedbackFormat } from './gpuPrecision.js';
 import { createSoundRenderer, SOUND_BLOCK, SOUND_RATE, SoundCompileError, encodeWave, type StereoSound, type SoundRenderer } from './sound.js';
 import { SoundPlayer } from './soundPlayer.js';
 import { BufferPreviews, type BufferPreview } from './bufferPreviews.js';
-import { SpatialRenderer, spatialPipeline } from './spatialRenderer.js';
+import { SpatialRenderer, spatialPipeline,compileRenderPipeline } from './spatialRenderer.js';
 import { spatialMode, type SpatialMode } from './spatialShader.js';
 import { sceneUV } from './scenePointer.js';
 import { orientPreviewSphere } from '../../shared/dist/domain/previewGeometry.js';
@@ -232,10 +233,12 @@ export class ShaderRuntime {
     const g=out.getContext('2d')!
     g.clearRect(0,0,out.width,out.height);g.drawImage(this.canvas,0,0,out.width,out.height)
   }
+  gyroCamera=false;
+  options=options();
   sceneSnapshot(){
     const {radius,theta,phi}=this.camera;
     const saved=structuredClone({
-      version:1,radius,theta,phi,fov:this.fov,path:this.path,maps:this.maps,shape:this.shape,output:this.output,
+      version:1,target:[...this.camera.target],gyroCamera:this.gyroCamera,options:this.options,radius,theta,phi,fov:this.fov,path:this.path,maps:this.maps,shape:this.shape,output:this.output,
       uv:this.uv,spin:this.spin,color:this.lightColor,direction:[...this.keyLight.direction] as [number,number,number],
       intensity:this.keyLight.intensity,env:this.environment.intensity,checker:this.checker,
     });
@@ -244,6 +247,11 @@ export class ShaderRuntime {
   }
   private applyScene({saved,sky,model}:ReturnType<ShaderRuntime['sceneSnapshot']>){
     const mesh=saved.shape==='GLB'&&model?readMesh(model):undefined;
+    this.gyroCamera=saved.gyroCamera===true;
+    const t=saved.target;
+    if(Array.isArray(t)&&t.length===3&&t.every(Number.isFinite))this.camera.setTarget(t[0]!,t[1]!,t[2]!);
+    else this.camera.setTarget(0,0,0);
+    this.options=options(saved.options);
     this.applySky(sky);
     this.setLight(saved.color,saved.direction,saved.intensity);
     this.setView(saved.radius,saved.theta,saved.phi,saved.fov??45);
@@ -272,7 +280,7 @@ export class ShaderRuntime {
     localStorage.removeItem('shaderlab.scene.'+id);
   }
   private async loadScene(id:string,draft=false){
-    this.modelData=undefined;this.checker=false;this.applySky();this.resetCamera();this.setLight('#ffffff',[-.6,-1,-1],3);this.maps={base:'image',normal:'none',roughness:'none',emissive:'none'};
+    this.modelData=undefined;this.gyroCamera=false;this.camera.setTarget(0,0,0);this.checker=false;this.applySky();this.resetCamera();this.setLight('#ffffff',[-.6,-1,-1],3);this.maps={base:'image',normal:'none',roughness:'none',emissive:'none'};
     if(this.canvas.id!=='shader-canvas')return;
     const input=this.input,track=input.track;
     const inputs=studioExtra<StudioInput['track']>('input:'+id).then(saved=>{
@@ -341,6 +349,11 @@ export class ShaderRuntime {
     this.pbr.baseColorTexture=this.pbr.normalTexture=this.pbr.metallicRoughnessTexture=this.pbr.emissiveTexture=null;
     this.material.texture=null;
   }
+  replaceModel(bytes:ArrayBuffer,geometry:Geometry3D){
+    this.options={...this.options,part:-1,material:-1};
+    this.chooseMesh('GLB',geometry);
+    this.modelData=bytes;
+  }
   chooseMesh(name:string,g:Geometry3D){this.sceneRevision++;
     this.cancelPointer();this.shape=name;this.base=g;this.transform(this.uv);
   }
@@ -349,7 +362,7 @@ export class ShaderRuntime {
     if(this.spatial&&options.wire)options={...options,wire:false};
     const base=this.base??this.geometries.sphere;
     this.dirty=true;
-    this.mesh.geometry=Object.keys(defaults).every(k=>options[k as keyof Transform]===defaults[k as keyof Transform])?base:transformed(base,options);
+    this.mesh.geometry=styledMesh(base,options,this.spatial?this.options:{...this.options,face:0});
   }
   private mesh!: Mesh3D;
   private geometries = {
@@ -538,7 +551,7 @@ export class ShaderRuntime {
     this.profiler=new PassProfiler(device);
     this.bufferFormat = feedbackFormat(device.features);
     this.sampler = device.createSampler({ label: 'ShaderEditor.channelSampler', minFilter: 'linear', magFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat' });
-    this.frameLayout = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', minBindingSize: FRAME_BYTES } }] });
+    this.frameLayout = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT|GPUShaderStage.VERTEX, buffer: { type: 'uniform', minBindingSize: FRAME_BYTES } }] });
     this.emptyLayout = device.createBindGroupLayout({ entries: [] });
     this.emptyGroup = device.createBindGroup({ layout: this.emptyLayout, entries: [] });
     this.signals=this.texture(512,3,'rgba32float','Studio signals');
@@ -634,7 +647,7 @@ export class ShaderRuntime {
         const before=result.diagnostics.length;
         const channelLayout = device.createBindGroupLayout({ entries: [
           { binding: 0, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
-          {binding:9,visibility:GPUShaderStage.FRAGMENT,texture:{sampleType:"unfilterable-float"}},
+          {binding:9,visibility:GPUShaderStage.FRAGMENT|GPUShaderStage.VERTEX,texture:{sampleType:"unfilterable-float"}},
           ...samplers.map(s=>({binding:s.binding,visibility:GPUShaderStage.FRAGMENT,sampler:{type:'filtering' as const}})),
           ...binding.dimensions.map((dimension, index) => ({ binding: index + 1, visibility: GPUShaderStage.FRAGMENT,
             texture: { sampleType: 'float' as const, viewDimension: dimension } })),
@@ -651,7 +664,7 @@ export class ShaderRuntime {
         if (validation && !info.messages.some(m => m.type === 'error')) result.diagnostics.push({ pass: pass.id, severity: 'error', message: validation.message, line: 1, column: 1 });
         if (validation || info.messages.some(m => m.type === 'error')) continue;
         try {
-          const pipeline = await device.createRenderPipelineAsync({ label: `ShaderEditor.${pass.id}`, layout,
+          const pipeline = await compileRenderPipeline(device,{ label: `ShaderEditor.${pass.id}`, layout,
             ...(spatial?spatialPipeline(module):{vertex:{module,entryPoint:'hy_vertex'}}),
             fragment:{module,entryPoint:'hy_fragment',targets:[{format:spatial==='volume'?'rgba16float':targetFormat}]} });
           if(this.pipelineCache.size>=16)this.pipelineCache.delete(this.pipelineCache.keys().next().value!);
@@ -739,7 +752,7 @@ export class ShaderRuntime {
       if (this.cameraTexture) this.retire([this.cameraTexture.texture]);
       this.cameraTexture = undefined; this.cameraTime = 0;
     }
-    if(previous?.project.id!==prepared.project.id){this.modelData=undefined;if(previous){if(this.input.recording)void this.saveInput().catch(()=>{});this.audio.stop();this.audio.files.clear();this.input=new StudioInput();}this.speed=1;this.timelineFps=60;this.loop=undefined;this.muted.clear();this.adaptive=false;this.quality=1;this.uv={...defaults};this.spin=0;this.chooseOutput('Basic');}
+    if(previous?.project.id!==prepared.project.id){this.modelData=undefined;if(previous){if(this.input.recording)void this.saveInput().catch(()=>{});this.audio.stop();this.audio.files.clear();this.input=new StudioInput();}this.speed=1;this.timelineFps=60;this.loop=undefined;this.muted.clear();this.adaptive=false;this.quality=1;this.options=options();this.uv={...defaults};this.spin=0;this.chooseOutput('Basic');}
     const graph=prepared.passes.map(p=>p.pass);
     const plan=renderPlan(graph,prepared.project.common,prepared.project.parameters?.some(p=>p.keys?.length)??false);
     // Keep compatible targets across edits. Reset clears their contents before reuse.
@@ -752,7 +765,7 @@ export class ShaderRuntime {
     const wasSpatial=!!this.spatial;
     this.spatial=prepared.passes.find(p=>p.spatial)?.spatial;
     if(!this.spatial)this.spatialRenderer?.releaseMesh();
-    if(wasSpatial!==!!this.spatial&&this.uv.wire)this.transform(this.uv);
+    if(wasSpatial!==!!this.spatial&&(this.uv.wire||this.options.face))this.transform(this.uv);
     this.staticOutput=!this.spatial&&plan.reusable.size===graph.length&&!prepared.project.sound.enabled;
     this.active = prepared;prepared.videos.forEach(s=>s.video.playbackRate=this.speed);this.parametersData=parameterData(prepared.project.parameters); this.soundExportDuration = prepared.project.sound.duration;
     this.sound.onError = message => this.onSoundError?.(message);
@@ -769,7 +782,7 @@ export class ShaderRuntime {
     if(recoveredScene)this.applyScene(recoveredScene);
     else if((previous?.project.id!==prepared.project.id||request)&&!this.exportSize){
       if(request&&previous?.project.id===prepared.project.id){
-        this.uv={...defaults};this.spin=0;this.chooseOutput('Basic');this.setMesh(prepared.project.preview.mesh);
+        this.options=options();this.uv={...defaults};this.spin=0;this.chooseOutput('Basic');this.setMesh(prepared.project.preview.mesh);
       }
       this.loadedSceneDraft=false;
       this.sceneReady=this.loadScene(prepared.project.id,request?.draft);
@@ -806,6 +819,7 @@ export class ShaderRuntime {
   setMSAA(enabled:boolean) {
     const samples=enabled?4:1;
     this.presented=undefined;
+    this.dirty=true;
     this.engine.msaaSamples=samples;
     // A scene snapshots its sample count when created; engine defaults alone
     // do not update the view used to record its actual render passes.
@@ -1036,10 +1050,10 @@ export class ShaderRuntime {
           this.spatialRenderer!.draw(encoder,target,this.inspectFloat?this.bufferFormat:'rgba8unorm',compiled.spatial,
             geometry,this.camera,this.lens,this.shape==='box',
             this.exportSize?64:Math.max(24,Math.round(64*(this.adaptive?this.quality:1))),
-            sample.hit,(pass,scene)=>{
-              pass.setPipeline(compiled.pipeline);
+            sample.hit,compiled.pipeline,this.options,this.engine.msaaSamples===4,{direction:[...this.keyLight.direction],color:this.lightColor,power:this.keyLight.intensity,time:this.time,custom:!['sphere','box'].includes(this.shape),code:compiled.pass.code},(pass,scene,pipeline,count)=>{
+              pass.setPipeline(pipeline);
               pass.setBindGroup(0,compiled.group);pass.setBindGroup(1,scene);pass.setBindGroup(2,group);
-              if(!this.muted.has(compiled.pass.id))pass.drawIndexed(geometry.indices!.length)
+              if(!this.muted.has(compiled.pass.id))pass.drawIndexed(count)
             },this.profiler.pass(compiled.pass.id));
           this.profiler.endPass(compiled.pass.id);
           continue;

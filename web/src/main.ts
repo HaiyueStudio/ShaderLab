@@ -750,6 +750,13 @@ function refreshPosters() {
     card.setPoster(thumbnails.get(key), thumbnailFailures.has(key) ? '预览暂不可用' : '正在生成预览…');
   }
 }
+// A bundled project may also appear in the published catalog. Render it once
+// while keeping independent previews for later revisions of the same project.
+function publishedPoster(item:CatalogExample) {
+  const sample=geometrySamples.find(s=>s.project.id===item.project.id);
+  if(sample && JSON.stringify({...sample.project,updatedAt:item.project.updatedAt})===JSON.stringify(item.project))return sample.id;
+  return 'published:'+item.id;
+}
 function renderPublishedExamples() {
   const section = $('published-examples'), status = $('published-examples-status');
   section.hidden = !publishedExamples.length && !publishedExamplesFailed;
@@ -765,7 +772,7 @@ function renderPublishedExamples() {
       t('作者 · {name}', {name: item.author ?? t('未署名')}),
       t('更新于 {date}', {date: exampleUpdatedAt(item)}),
     ].join(' · ');
-    const card = exampleCard(item.project, item.category || t('官方示例'), 'published:' + item.id, description);
+    const card = exampleCard(item.project, item.category || t('官方示例'), publishedPoster(item), description);
     card.dataset.example = item.id;
     return card;
   }));
@@ -827,7 +834,7 @@ function generateExampleThumbnails(retryFailures = true): Promise<void> {
   if (exampleThumbnailJob) return exampleThumbnailJob;
   const candidates = [
     ...[...samples,...geometrySamples].map(sample => ({id: sample.id, project: sample.previewProject ?? sample.project})),
-    ...publishedExamples.map(item => ({id: 'published:' + item.id, project: item.project})),
+    ...publishedExamples.map(item => ({id: publishedPoster(item), project: item.project})).filter(item=>item.id.startsWith('published:')),
   ];
   const missing = candidates.filter(({id}) => !thumbnails.has(id) && (retryFailures || !thumbnailFailures.has(id)));
   const active = () => !disposed && route === 'gallery' && !document.hidden;
@@ -1066,8 +1073,7 @@ async function start() {
     const geometry=readMesh(bytes);
     app.dispatch({type:'preview.mode',mode:'scene',mesh:app.state.project.preview.mesh});
     runtime.setMode('scene');
-    runtime.chooseMesh('GLB',geometry);
-    runtime.modelData=bytes;
+    runtime.replaceModel(bytes,geometry);
     runtime.chooseOutput('Basic');
     runtime.sceneEdited();
     sync();

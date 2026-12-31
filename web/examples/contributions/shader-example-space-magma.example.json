@@ -1,0 +1,165 @@
+{
+  "format": "shaderlab-example",
+  "version": 1,
+  "author": "HaiyueStudio",
+  "category": "VOLUME · TORUS",
+  "updatedAt": "2026-12-31",
+  "project": {
+    "format": "haiyue-shader",
+    "version": 1,
+    "id": "example-space-magma",
+    "name": "熔岩雕塑",
+    "description": "背面深度限制体积射线。可将圆环换为封闭的 OBJ 网格。",
+    "updatedAt": "2026-12-31T00:00:00.000Z",
+    "tabs": [
+      "image"
+    ],
+    "common": "",
+    "sound": {
+      "id": "sound",
+      "enabled": false,
+      "code": "// 左右声道范围 -1 到 1；时间单位为秒。\nfn mainSound(sampleIndex: i32, time: f32) -> vec2f {\n  let beat = floor(time * 4.0);\n  let note = select(select(60.0, 64.0, beat % 4.0 == 1.0), select(67.0, 72.0, beat % 4.0 == 3.0), beat % 4.0 >= 2.0);\n  let frequency = 440.0 * pow(2.0, (note - 69.0) / 12.0);\n  let phase = fract(time * 4.0);\n  let envelope = smoothstep(0.0, 0.02, phase) * exp(-phase * 5.0);\n  let tone = sin(6.2831853 * frequency * time) * envelope * 0.3;\n  return vec2f(tone, tone);\n}",
+      "channels": [
+        {
+          "kind": "none"
+        },
+        {
+          "kind": "none"
+        },
+        {
+          "kind": "none"
+        },
+        {
+          "kind": "none"
+        }
+      ],
+      "duration": 60,
+      "volume": 0.25
+    },
+    "passes": [
+      {
+        "id": "buffer-a",
+        "enabled": false,
+        "code": "fn mainImage(fragCoord: vec2f) -> vec4f {\n  let uv = fragCoord / iResolution.xy;\n  return vec4f(uv, 0.5 + 0.5 * sin(iTime), 1.0);\n}",
+        "channels": [
+          {
+            "kind": "none"
+          },
+          {
+            "kind": "none"
+          },
+          {
+            "kind": "none"
+          },
+          {
+            "kind": "none"
+          }
+        ]
+      },
+      {
+        "id": "buffer-b",
+        "enabled": false,
+        "code": "fn mainImage(fragCoord: vec2f) -> vec4f {\n  let uv = fragCoord / iResolution.xy;\n  return vec4f(uv, 0.5 + 0.5 * sin(iTime), 1.0);\n}",
+        "channels": [
+          {
+            "kind": "none"
+          },
+          {
+            "kind": "none"
+          },
+          {
+            "kind": "none"
+          },
+          {
+            "kind": "none"
+          }
+        ]
+      },
+      {
+        "id": "buffer-c",
+        "enabled": false,
+        "code": "fn mainImage(fragCoord: vec2f) -> vec4f {\n  let uv = fragCoord / iResolution.xy;\n  return vec4f(uv, 0.5 + 0.5 * sin(iTime), 1.0);\n}",
+        "channels": [
+          {
+            "kind": "none"
+          },
+          {
+            "kind": "none"
+          },
+          {
+            "kind": "none"
+          },
+          {
+            "kind": "none"
+          }
+        ]
+      },
+      {
+        "id": "buffer-d",
+        "enabled": false,
+        "code": "fn mainImage(fragCoord: vec2f) -> vec4f {\n  let uv = fragCoord / iResolution.xy;\n  return vec4f(uv, 0.5 + 0.5 * sin(iTime), 1.0);\n}",
+        "channels": [
+          {
+            "kind": "none"
+          },
+          {
+            "kind": "none"
+          },
+          {
+            "kind": "none"
+          },
+          {
+            "kind": "none"
+          }
+        ]
+      },
+      {
+        "id": "image",
+        "enabled": true,
+        "code": "// @shaderlab volume\n\nfn field(p:vec3f)->f32{\n var a=p;var f=0.;var k=.56;\n for(var j=0;j<5;j++){\n  f+=k*dot(sin(a),cos(a.yzx))*.55;\n  a=a.yzx*1.91+vec3f(1.4,-.6,.3)+sin(a.zxy);k*=.53;\n }\n return f;\n}\n\nfn mainImage(fragCoord:vec2f)->vec4f{\n let t=iTime*iParams[0].x;\n let stepSize=(iVolumeRange.y-iVolumeRange.x)/f32(iSteps);\n var transmittance=1.;\n var glow=vec3f(0.);\n for(var j=0;j<iSteps;j++){\n  let p=iCameraPosition+iViewDirection*(iVolumeRange.x+(f32(j)+.5)*stepSize);\n  \n let crack=abs(field(p*4.+vec3f(.1*t,-.23*t,.07*t)));\n let heat=exp(-23.*crack);\n let density=2.+heat*14.;\n let tint=vec3f(.035,.012,.021)+vec3f(3.,.42,.036)*heat+heat*heat*vec3f(.8,.7,.22);\n  let a=1.-exp(-density*stepSize);\n  glow+=transmittance*a*tint;\n  transmittance*=1.-a;\n  if(transmittance<.01){break;}\n }\n let rim=pow(1.-abs(dot(iNormal,iViewDirection)),3.);\n return vec4f((glow+vec3f(.18,.45,.92)*rim)*iParams[1].x,1.);\n}",
+        "channels": [
+          {
+            "kind": "none"
+          },
+          {
+            "kind": "none"
+          },
+          {
+            "kind": "none"
+          },
+          {
+            "kind": "none"
+          }
+        ]
+      }
+    ],
+    "assets": [],
+    "preview": {
+      "mode": "scene",
+      "mesh": "torus",
+      "scale": 0.75
+    },
+    "parameters": [
+      {
+        "slot": 0,
+        "kind": "float",
+        "name": "速度",
+        "value": 1,
+        "initial": 1,
+        "min": 0,
+        "max": 3,
+        "step": 0.05
+      },
+      {
+        "slot": 1,
+        "kind": "float",
+        "name": "亮度",
+        "value": 1,
+        "initial": 1,
+        "min": 0.1,
+        "max": 2.5,
+        "step": 0.05
+      }
+    ]
+  }
+}

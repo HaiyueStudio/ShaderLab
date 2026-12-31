@@ -11,7 +11,7 @@ const load=(file,require)=>{const exports={};vm.runInNewContext(ts.transpileModu
 const {KeyboardState}=load('../../web/src/keyboardTexture.ts',()=>({}));
 function fixture(optimized=true, embedded=false){
  const noop=class{},writes=[],submissions=[],encoders=[],outputs=[];
- const fake={targetSpec:(_pass,width,height)=>({width,height,format:'rgba8unorm'}),usesCurrentFrame:()=>false,...load("../../web/src/scenePointer.ts",()=>({})),NO_GYRO,writeGyro,FRAME_BYTES,FRAME_FLOATS,parameterData,cameraFacing:()=>null,SphericalTransform3D:noop,BasicMaterial:noop,KeyboardState,LiveCamera:class{read(){return null;}configure(){}},orientPreviewSphere,createSphere3D:()=>({getTextureCoordinatesForChannel:()=>null}),createBox3D:()=>({}),createTorus3D:()=>({})};
+ const fake={compileRenderPipeline:(device,descriptor)=>device.createRenderPipelineAsync(descriptor),targetSpec:(_pass,width,height)=>({width,height,format:'rgba8unorm'}),usesCurrentFrame:()=>false,...load("../../web/src/scenePointer.ts",()=>({})),NO_GYRO,writeGyro,FRAME_BYTES,FRAME_FLOATS,parameterData,cameraFacing:()=>null,SphericalTransform3D:noop,BasicMaterial:noop,KeyboardState,LiveCamera:class{read(){return null;}configure(){}},orientPreviewSphere,createSphere3D:()=>({getTextureCoordinatesForChannel:()=>null}),createBox3D:()=>({}),createTorus3D:()=>({})};
  const {NativeShaderRuntime}=load('../src/gpu-runtime.ts',name=>name.endsWith('/frame-rate.js')?{FrameRate}:fake);
  const device={features:new Set(),queue:{writeTexture(d,data){writes.push({kind:'keys',data:Uint8Array.from(data)});},writeBuffer(b,o,data){writes.push({kind:b.name,data:Array.from(data)});},submit(buffers){submissions.push(buffers);}},createCommandEncoder(){const record=[];encoders.push(record);return {beginRenderPass(d){record.push(d);return {setPipeline(){},setBindGroup(){},draw(){},end(){}};},finish(){return record;}};}};
  const engine={device,width:512,height:288,getOutputView:()=> 'screen'};
@@ -70,7 +70,7 @@ test('native gyro values reach the Image frame and clear when capture is hidden'
 });
 
 test('native touch feeds the gesture uniform and normalized mouse without redundant writes',()=>{
- const {runtime,writes}=fixture(),{NativeStudio}=load('../src/studio.ts',()=>({}))
+ const {runtime,writes}=fixture(),{NativeStudio}=load('../src/studio.ts',()=>load('../../web/src/sceneStyle.ts',()=>({})))
  runtime.gestureBuffer={name:'gestures'};runtime.studio=new NativeStudio('test',()=>{})
  runtime.touch('down',1,25,50,100,100);runtime.touch('down',2,50,50,100,100)
  runtime.touch('move',2,75,50,100,100)
@@ -119,7 +119,7 @@ test('preview throttling holds the feedback frame and accumulates time without t
  assert.equal(writes.filter(w=>w.kind==='frame').at(-1).data[5],5)
 })
 test('pencil packs pressure and tilt into the live gesture buffer and clears on release',()=>{
- const {runtime:r,writes}=fixture(),{NativeStudio}=load('../src/studio.ts',()=>({}))
+ const {runtime:r,writes}=fixture(),{NativeStudio}=load('../src/studio.ts',()=>load('../../web/src/sceneStyle.ts',()=>({})))
  r.gestureBuffer={name:'gestures'};r.studio=new NativeStudio('test',()=>{})
  r.pencil=.5;r.studio.pointer.pressure=.75;r.touch('down',1,25,50,100,100)
  r.render(1/60);r.releaseInput();r.render(1/60)

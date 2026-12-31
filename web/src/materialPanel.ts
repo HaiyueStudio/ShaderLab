@@ -1,3 +1,5 @@
+import {options,settings as choices,sliders,labels,cameras,type Options} from './sceneStyle.js';
+import {describeModel} from './preparedModel.js';
 import {modelBaseColor} from './glb.js';
 import {uploadImage} from './textureUpload.js';
 import {passOf} from './model.js';
@@ -43,13 +45,16 @@ export function materialPanel(p: ProductPorts) {
     show();
     r.spin = rotate.field.valueAsNumber || 0;
   };
-  const upload = input('OBJ · GLB · glTF 2.0 + BIN', '', 'file');
-  upload.field.accept = '.glb,.gltf,.obj,.bin,.png,.jpg,.jpeg,.webp';upload.field.multiple=true;
+  const upload = input('OBJ / GLB / glTF / STL / PLY / ZIP', '', 'file');
+  upload.field.accept = '.glb,.gltf,.obj,.mtl,.stl,.ply,.zip,.bin,.png,.jpg,.jpeg,.webp';upload.field.multiple=true;
   upload.row.hidden = shape.field.value !== 'GLB';
-  const baseColor=action(L('底色贴图 → Image 通道 0','Base color → Image channel 0'),async()=>{
-    const data=r.modelData,texture=data&&modelBaseColor(data);
-    if(!texture)throw Error(L('模型没有内嵌底色贴图','No embedded base color texture'));
-    const asset=await uploadImage('Base Color',texture.mime,texture.bytes);
+  const summary=document.createElement('p');summary.style.whiteSpace='pre-line';
+  const info=()=>{summary.textContent=r.modelData?describeModel(r.modelData):''};info();
+  const slot=select('glTF · 贴图',['baseColorTexture','normalTexture','metallicRoughnessTexture','emissiveTexture','occlusionTexture'],'baseColorTexture');
+  const baseColor=action(L('使用贴图 → Image 通道 0','Use texture → Image channel 0'),async()=>{
+    const data=r.modelData,texture=data&&modelBaseColor(data,r.options.material,slot.field.value);
+    if(!texture)throw Error(L('当前材质没有所选贴图','Selected texture is missing from this material'));
+    const asset=await uploadImage(slot.field.value,texture.mime,texture.bytes);
     if(!view.root.open||owner!==p.app.state.session||r.modelData!==data||p.runtime()!==r)return;
     p.flush();
     p.app.change(d=>{
@@ -66,7 +71,7 @@ export function materialPanel(p: ProductPorts) {
       r.setMesh(mesh);
       shape.field.value=mesh;
     }
-    r.modelData=undefined;
+    r.modelData=undefined;info();
     removeModel.hidden=true;
     baseColor.hidden=upload.row.hidden=shape.field.value!=='GLB';
     changed();
@@ -85,8 +90,9 @@ export function materialPanel(p: ProductPorts) {
       if(!bytes||!current())return;
       const mesh=readMesh(bytes);
       show();
-      r.chooseMesh('GLB', mesh);
-      r.modelData = bytes;
+      r.replaceModel(bytes,mesh);
+      for(const key of ['part','material'] as const)controls.get(key)!.value='-1';
+      info();
       removeModel.hidden=false;
       changed();
     } catch (e) {
@@ -112,7 +118,7 @@ export function materialPanel(p: ProductPorts) {
   view.body.append(
     checker.row,
     shape.row,
-    upload.row,baseColor,removeModel,
+    upload.row,summary,slot.row,baseColor,removeModel,
     kind.row,
     rotate.row,
     action(L('重置相机', 'Reset camera'), () => {
@@ -213,7 +219,7 @@ export function materialPanel(p: ProductPorts) {
     if (key === 'wire') {
       field.field.disabled=r.spatialOutput;
       field.field.checked=!r.spatialOutput&&settings.wire;
-      if(r.spatialOutput)field.row.append(L('空间着色仅支持三角面','Spatial shaders require solid triangles'));
+      if(r.spatialOutput)field.row.append(L('空间着色请在网格检查中选择 Wire','For spatial shaders, choose Wire under Inspect'));
     }
     field.field.onchange = () => {
       show();
@@ -291,6 +297,35 @@ export function materialPanel(p: ProductPorts) {
       changed();
     }),
   );
+  function section(name:string){
+    const d=document.createElement('details'),head=document.createElement('summary');
+    head.textContent=name;d.append(head);d.style.padding='10px 0';head.style.cursor='pointer';view.body.append(d);return d
+  }
+  const geo=section(L('模型变换与检查','Transform and inspect')),effects=section(L('空间着色与后期','Spatial effects'));
+  if(!r.spatialOutput)geo.append(L('请切换到 Surface 或 Volume 使用网格检查与空间后期。','Switch to Surface or Volume for inspection and spatial effects.'));
+  const controls=new Map<keyof Options,HTMLInputElement|HTMLSelectElement>();
+  const assign=(next:Options)=>{
+    const old=r.options;
+    try{r.options=next;r.transform(r.uv)}catch(e){r.options=old;throw e}
+    show();changed();
+    for(const [key,field] of controls)field.value=(choices[key as keyof typeof choices] as readonly string[]|undefined)?.[next[key]]??String(next[key]);
+  };
+  for(const key of Object.keys({...choices,...sliders}) as (keyof Options)[]){
+    const list:readonly string[]|undefined=choices[key as keyof typeof choices];
+    const field=list?select(labels[key],list,list[r.options[key]]!):input(labels[key],String(r.options[key]),'number');
+    const el=field.field;controls.set(key,el);
+    if(el instanceof HTMLInputElement){
+      const [,min,max]=sliders[key as keyof typeof sliders];el.min=String(min);el.max=String(max);el.step=key==='material'||key==='part'?'1':'any';
+    }
+    el.onchange=()=>{
+      try{if(el.checkValidity())assign({...r.options,[key]:list?list.indexOf(el.value):Number(el.value)});else el.reportValidity()}
+      catch(e){view.error.textContent=String(e)}
+    };
+    (['blend','tone','quality','bloom','threshold','spread','exposure','reflection','refraction','fresnel','shadow'].includes(key)?effects:geo).append(field.row)
+  }
+  geo.append(action(L('居中并适配','Fit model'),()=>{assign({...r.options,x:0,y:0,z:0,scale:1});r.resetCamera();changed()}),
+  action(L('重置变换及后期','Reset model and effects'),()=>assign(options())));
+  for(const [name,theta,phi] of cameras)geo.append(action(name,()=>{r.setView(r.viewpoint()[0]!,theta,phi,r.fov);changed()}));
   const shot = action(L('场景截图', 'Scene PNG'), async () => {
     show();
     await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));

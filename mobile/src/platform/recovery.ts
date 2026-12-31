@@ -86,7 +86,13 @@ export async function showNativeHistory(page:Page,projects:MobileProjects,app:Sh
         if(owner.session!==app.state.session||revision!==app.state.revision||app.disposed)throw Error('作品已修改，请重新选择历史版本');
         if(studio&&(partial||scope==='all')){
           const renderer=live();
-          try{studio.restore(files,scope);renderer?.applyStudio();}
+          if(files.model instanceof ArrayBuffer&&(scope==='scene'||scope==='all')){
+              files.model=await (await import('./import-model')).warmModel(files.model,()=>owner.session===app.state.session&&revision===app.state.revision&&!app.disposed);
+            }
+          if(owner.session!==app.state.session||revision!==app.state.revision||app.disposed||renderer!==live())throw Error('作品已修改，请重新选择历史版本');
+          try{
+            studio.restore(files,scope);renderer?.applyStudio();
+          }
           catch(e){studio.restore(previous!);renderer?.applyStudio();throw e}
         }
         next.updatedAt=new Date().toISOString();app.restoreSnapshot(next);

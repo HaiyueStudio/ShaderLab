@@ -1,0 +1,192 @@
+{
+  "format": "shaderlab-example",
+  "version": 1,
+  "author": "HaiyueStudio",
+  "category": "VOLUME · SPHERE",
+  "updatedAt": "2026-12-31",
+  "project": {
+    "format": "haiyue-shader",
+    "version": 1,
+    "id": "example-space-plasma-pro",
+    "name": "等离子闪电球 Pro",
+    "description": "旋转玻璃球观察弧光，点击球面触发局部放电和外层电流。",
+    "updatedAt": "2026-12-31T00:00:00.000Z",
+    "tabs": [
+      "image",
+      "buffer-a"
+    ],
+    "common": "",
+    "sound": {
+      "id": "sound",
+      "enabled": false,
+      "code": "// 左右声道范围 -1 到 1；时间单位为秒。\nfn mainSound(sampleIndex: i32, time: f32) -> vec2f {\n  let beat = floor(time * 4.0);\n  let note = select(select(60.0, 64.0, beat % 4.0 == 1.0), select(67.0, 72.0, beat % 4.0 == 3.0), beat % 4.0 >= 2.0);\n  let frequency = 440.0 * pow(2.0, (note - 69.0) / 12.0);\n  let phase = fract(time * 4.0);\n  let envelope = smoothstep(0.0, 0.02, phase) * exp(-phase * 5.0);\n  let tone = sin(6.2831853 * frequency * time) * envelope * 0.3;\n  return vec2f(tone, tone);\n}",
+      "channels": [
+        {
+          "kind": "none"
+        },
+        {
+          "kind": "none"
+        },
+        {
+          "kind": "none"
+        },
+        {
+          "kind": "none"
+        }
+      ],
+      "duration": 60,
+      "volume": 0.25
+    },
+    "passes": [
+      {
+        "id": "buffer-a",
+        "enabled": true,
+        "code": "// 0–32 为主电弧，33–46 和 47–60 是两股次级放电。\n// xyz 存三维位置，w 存局部半径。保留半浮点格式以免负坐标被裁掉。\nfn random3(x:f32)->vec3f {\n let p=fract(vec3f(x)*vec3f(.1031,.11369,.13787));\n let q=p+dot(p,p.yxz+19.19);\n return fract((q.xxy+q.yzz)*q.zyx)*2.-1.;\n}\nfn drift(seed:f32,clock:f32)->vec3f {\n let k=seed+floor(clock);\n return mix(random3(k),random3(k+1.),smoothstep(0.,1.,fract(clock)));\n}\nfn knot(tip:vec3f,s:f32,key:f32,t:f32)->vec3f {\n let x=s*32.;\n let a=drift(key+7.*floor(x/8.),2.7*t);\n let b=drift(key+7.*floor(x/8.)+7.,2.7*t);\n let sweep=mix(a,b,smoothstep(0.,1.,fract(x/8.)));\n let ripple=drift(key+31.*floor(x*.5)+100.,6.*t);\n let spark=drift(key+57.*x+63.,13.*t);\n let offset=(.114*sweep+.040*ripple+.024*spark)*sin(3.14159265*s);\n return tip*s + offset-tip*dot(offset,tip);\n}\nfn mainImage(coord:vec2f)->vec4f {\n let k=i32(coord.x);\n let j=floor(iResolution.y-coord.y);\n let t=iTime*iParams[0].x;\n let key=379.*j+83.;\n let a=j*2.39996+.28*t+.17*sin(t*1.42+j*9.);\n let z=.76*sin(j*1.83+.47*t)+.12*cos(j*3.+t);\n let xy=vec2f(cos(a),sin(a))*sqrt(1.-z*z);\n let tip=normalize(vec3f(.90,0.,-.435)*xy.x+vec3f(-.137,.949,-.284)*xy.y+vec3f(.413,.315,.854)*z);\n // 放电速率、强度和脉冲相位互相错开。\n let power=.72+.23*sin(j*19.+t*4.)+.17*sin(j*3.+t*11.);\n let flow=fract(t*(.97+.21*cos(j))+j*.312);\n var s=f32(k)/32.;\n var taper=1.;\n var pos=vec3f(0.);\n if(k<=32) {\n   pos=knot(tip,s,key,t);\n } else {\n   let second=k>=47;\n   let root=select(11.,21.,second)/32.;\n   let u=f32(k-select(32,46,second))/14.;\n   let start=knot(tip,root,key,t);\n   let fork=key+select(243.,513.,second);\n   let side=drift(fork,t*1.64);\n   let end=normalize(tip+.47*side)*select(.80,.99,second);\n   let jitter=drift(fork+31.*f32(k),9.*t);\n   pos=mix(start,end,u)+(.036*jitter+.056*side)*sin(3.14159*u);\n   taper=.53*(1.-.92*u);\n   s=mix(root,1.,u);\n }\n let flash=exp(-120.*(s-flow)*(s-flow));\n let local=.85+.21*drift(key+31.*f32(k),5.*t).x+.14*cos(s*25.+t*9.);\n let radius=.0062*power*local*(1.32-.78*s+flash)*taper;\n return vec4f(pos,radius);\n}",
+        "channels": [
+          {
+            "kind": "none"
+          },
+          {
+            "kind": "none"
+          },
+          {
+            "kind": "none"
+          },
+          {
+            "kind": "none"
+          }
+        ],
+        "target": {
+          "width": 64,
+          "height": 14,
+          "format": "rgba16float"
+        }
+      },
+      {
+        "id": "buffer-b",
+        "enabled": false,
+        "code": "fn mainImage(fragCoord: vec2f) -> vec4f {\n  let uv = fragCoord / iResolution.xy;\n  return vec4f(uv, 0.5 + 0.5 * sin(iTime), 1.0);\n}",
+        "channels": [
+          {
+            "kind": "none"
+          },
+          {
+            "kind": "none"
+          },
+          {
+            "kind": "none"
+          },
+          {
+            "kind": "none"
+          }
+        ]
+      },
+      {
+        "id": "buffer-c",
+        "enabled": false,
+        "code": "fn mainImage(fragCoord: vec2f) -> vec4f {\n  let uv = fragCoord / iResolution.xy;\n  return vec4f(uv, 0.5 + 0.5 * sin(iTime), 1.0);\n}",
+        "channels": [
+          {
+            "kind": "none"
+          },
+          {
+            "kind": "none"
+          },
+          {
+            "kind": "none"
+          },
+          {
+            "kind": "none"
+          }
+        ]
+      },
+      {
+        "id": "buffer-d",
+        "enabled": false,
+        "code": "fn mainImage(fragCoord: vec2f) -> vec4f {\n  let uv = fragCoord / iResolution.xy;\n  return vec4f(uv, 0.5 + 0.5 * sin(iTime), 1.0);\n}",
+        "channels": [
+          {
+            "kind": "none"
+          },
+          {
+            "kind": "none"
+          },
+          {
+            "kind": "none"
+          },
+          {
+            "kind": "none"
+          }
+        ]
+      },
+      {
+        "id": "image",
+        "enabled": true,
+        "code": "// @shaderlab volume\n// Buffer A 的每一行记录一条三维电弧。用视线到折线的最近距离绘制比步长还细的弧芯。\nfn node(j:i32,k:i32)->vec4f {\n return textureLoad(iChannel0,vec2i(k,j),0);\n}\nfn closest(q:vec3f,e:vec3f,rd:vec3f)->vec2f {\n let v=e-rd*dot(e,rd);\n let u=clamp(-dot(q,v)/max(dot(v,v),1e-9),0.,1.);\n let d=q+u*e;\n let lateral=d-rd*dot(d,rd);\n return vec2f(dot(lateral,lateral),u);\n}\n// 电弧截面由接近白炽的细芯、彩色离子层和宽阔的逸散光叠加。\n// 像素足迹只平滑细芯，缩小预览时仍能看清分叉。\nfn filament(d:f32,w:f32,aa:f32,tint:vec3f)->vec3f {\n let width=sqrt(w*w+aa*aa);\n let v=d/width;\n let core=exp2(-2.4*v*v)*w/width;\n let sheath=exp2(-1.34*d/(w*2.6+.002))*w/(w+.0018);\n let glow=exp2(-d/(.026+3.*w))*w/(w+.004);\n return vec3f(1.45,1.56,1.72)*core+tint*(1.65*sheath+.37*glow);\n}\nfn palette(x:f32)->vec3f {\n let v=.5+.5*cos(vec3f(.0,4.19,2.09)+x);\n return .027+.973*v*v;\n}\n// 在球面建立正交基，牵引时连同分叉一起转向命中点。\nfn basis(n:vec3f)->mat3x3f{\n let tangent=normalize(cross(select(vec3f(0.,1.,0.),vec3f(0.,0.,1.),abs(n.y)>.9999),n));\n return mat3x3f(tangent,cross(n,tangent),n);\n}\nfn arcColor(f:f32,t:f32)->vec3f {\n let hue=2.99+fract(.618*f+.24)*3.97+.26*sin(.77*t+f);\n return palette(hue+iParams[3].x);\n}\nfn arc(j:i32,p:vec3f,rd:vec3f,aa:f32,t:f32,boost:f32)->vec3f {\n let f=f32(j);\n let tint=arcColor(f,t);\n var sum=vec3f(0.);\n for(var section=0;section<3;section++){\n   let root=select(0,select(11,21,section==2),section>0);\n   let first=select(1,select(33,47,section==2),section>0);\n   let count=select(32,14,section>0);\n   let anchor=f32(root)/32.;\n   var prev=node(j,root);\n   if(section>0){prev.w*=.54;}\n   // 每段独立剔除。分叉可能远离主弧，不能直接沿整条主弧裁剪。\n   let end=node(j,first+count-1).xyz;\n   let chord=closest(prev.xyz-p,end-prev.xyz,rd).x;\n   let limit=select(.25,.09,section>0);\n   if(chord>limit){continue;}\n   var best=vec4f(10.);\n   for(var i=0;i<count;i++){\n     let point=node(j,first+i);\n     let s=mix(anchor,1.,f32(i+1)/f32(count));\n     let h=closest(prev.xyz-p,point.xyz-prev.xyz,rd);\n     let hit=mix(prev,point,h.y);\n     best=select(best,vec4f(h.x,hit.w,s,dot(hit.xyz,rd)),h.x<best.x);\n     prev=point;\n   }\n   let depth=clamp(.82-.46*best.w,.32,1.3);\n   let width=best.y*iParams[2].x*boost;\n   let color=mix(vec3f(.51,.074,1.),tint,smoothstep(.02,.57,best.z));\n   let ion=mix(color,vec3f(.05,.64,1.),select(.0,.30,section>0));\n   let falloff=1.-smoothstep(.65*limit,limit,chord);\n   sum+=depth*falloff*filament(sqrt(best.x),width,aa,ion);\n }\n return sum;\n}\nfn coreImage(fragCoord:vec2f)->vec4f{\n let t=iTime*iParams[0].x;\n let rd=iViewDirection;\n let p=iCameraPosition-rd*dot(iCameraPosition,rd);\n let r=length(p);\n let aa=max(.00025,.52*length(fwidth(p)));\n let n=normalize(iPosition);\n let facing=clamp(-dot(n,rd),0.,1.);\n let purple=vec3f(.36,.057,1.);\n let ice=vec3f(.05,.62,1.);\n let flare=vec3f(1.,.15,.045);\n var light=vec3f(.006,.011,.041);\n // 悬浮的带电薄雾沿着磁场运动。对射线与球体相交的区间积分。\n let ds=(iVolumeRange.y-iVolumeRange.x)/f32(iSteps);\n for(var i=0;i<iSteps;i++){\n   let q=iCameraPosition+rd*(iVolumeRange.x+(f32(i)+.5)*ds);\n   let d=length(q);\n   let v=q*6.+sin(q.yzx*5.+t*.55)+.55*sin(q.zxy*9.-t*.42);\n   let cloud=dot(sin(v+sin(v.zxy*1.6+t*.3)),vec3f(.333));\n   let filaments=exp2(-42.*abs(cloud+.23))*smoothstep(.2,.85,d);\n   let gas=.036+.26*cloud*cloud+.68*filaments;\n   light+=ds*gas*mix(purple,ice,.5+.5*sin(q.y*4.+q.x*2.+t*.32))*(.95-.66*d);\n }\n // 玻璃内壁的落点和沿线脉冲。第 0 条放电随射线命中点移动。\n let pressed=select(0.,1.,iMouse.z>0.);\n for(var j=0;j<14;j++){\n   let follow=j==0;\n   if(follow&&iHover<.5){continue;}\n   let end=node(j,32).xyz;\n   let tip=select(end,iHitPosition,follow);\n   let boost=select(1.,1.5+.65*pressed,follow);\n   let strength=select(.67+.24*sin(f32(j)*9.+t*4.),1.06+.16*pressed,follow);\n   var arcRay=rd;\n   var origin=p;\n   if(follow) {\n     let inv=basis(normalize(end))*transpose(basis(normalize(tip)));\n     arcRay=inv*rd;\n     origin=inv*p;\n   }\n   light+=strength*arc(j,origin,arcRay,aa,t,boost);\n   let delta=tip-p;\n   let gap=length(delta-rd*dot(delta,rd));\n   let contact=distance(tip,n);\n   let tint=arcColor(f32(j),t);\n   let footprint=contact/(.045*boost);\n   let lobe=exp2(-1.5*footprint*footprint);\n   light+=strength*(mix(tint,flare,.32)*lobe*1.6+tint*.34*exp2(-12.*gap));\n   light+=strength*vec3f(1.,.72,.83)*exp2(-120.*gap/boost);\n   let corona=exp2(-abs(footprint-1.4)*5.);\n   let ray=abs(dot(n-tip,normalize(cross(tip,vec3f(.81,.48,.34)))));\n   light+=tint*strength*(.34*corona+.78*exp2(-280.*ray-12.*contact));\n }\n // 中心电极的卷动等离子层、炽热边界和细小衍射光。\n let wave=sin(33.*p+sin(p.yzx*67.+t*1.9)+t*2.7);\n let ring=.112+.003*dot(wave,vec3f(1.))+.003*sin(5.*t);\n let core=exp2(-abs(r-ring)*112.);\n let inner=1.-smoothstep(ring-.008,ring+.004,r);\n let spark=exp2(-abs(p.y)*185.-r*6.);\n let dir=p/max(r,.001);\n let rays=sin(dir*62.+sin(dir.yzx*15.+r*17.-t*2.)*3.);\n let streak=pow(max(0.,dot(rays,vec3f(.333))),3.);\n let fire=sin(p*68.+sin(p.zxy*51.+t*2.)*3.+t);\n let field=.5+.16*dot(fire,vec3f(1.));\n let skin=mix(vec3f(.085,.008,.16),vec3f(.99,.082,.16),field*field);\n light=light*(.74+.26*smoothstep(.13,.38,r))*(1.-.99*inner)+inner*skin;\n light+=mix(flare,vec3f(1.,.12,.7),.5+.5*wave.y)*(.98*core+.4*field*inner);\n light+=vec3f(1.,.63,.37)*(.43*core+1.17*exp2(-r*r*760.))+.25*ice*spark;\n light+=vec3f(.65,.18,1.)*exp2(-abs(r-ring)*10.)*(.14+1.45*streak);\n // 离化粒子沿放电方向向玻璃散逸，亮点与低亮度尾迹一起运动。\n let particleDir=normalize(p-rd*.001);\n let cell=particleDir*31.;\n let seed=fract(sin(dot(floor(cell),vec3f(37.,119.,83.)))*873.71);\n let flight=fract(.34*t+seed);\n let dust=length(fract(cell)-.5);\n let spot=exp2(-10.*dust*dust-52.*abs(r-.12-.68*flight));\n light+=mix(ice,vec3f(1.,.55,.25),seed)*spot*(1.-flight);\n // 玻璃边缘的双层反射和弧形柔光箱倒影。\n let refl=reflect(rd,n);\n let rim=1.-facing;\n let fresnel=rim*rim*rim;\n let edge=mix(ice,purple,.5+.5*sin(5.*n.x+4.*n.y+t*.47));\n let band=exp2(-1550.*(facing-.195)*(facing-.195));\n light+=edge*(.24*rim*rim+.83*fresnel+.24*band);\n let edgeWidth=max(.009,fwidth(facing));\n let groove=(facing-.33+.11*n.y)/edgeWidth;\n let caustic=exp2(-groove*groove)*.009/edgeWidth;\n light+=ice*caustic*(.17+.13*sin(13.*n.x));\n let bounce=exp2(-160.*(facing-.24)*(facing-.24))*smoothstep(.57,1.,-n.y+n.x*.22);\n light+=vec3f(.25,.35,.9)*bounce;\n let arcLight=exp2(-260.*(facing-.42)*(facing-.42))*smoothstep(.64,.96,n.y-n.x*.43);\n light+=vec3f(.38,.47,.78)*arcLight;\n let window=dot(refl,normalize(vec3f(-.57,.81,-.14)));\n let stripe=dot(refl,normalize(vec3f(.88,.14,-.46)));\n light+=vec3f(.66,.88,1.)*(.33*exp2(58.*(window-1.))+.54*smoothstep(.989,.996,window));\n light+=ice*.44*exp2(76.*(stripe-1.));\n // 压缩过亮的弧芯，留出辉光叠加的余量。\n let bright=light*iParams[1].x;\n let over=max(bright-.56,vec3f(0.));\n return vec4f(min(bright,vec3f(.56))+over/(1.+over*1.48),1.);\n}\nfn studioRay(d:vec3f)->vec3f{\n let sky=mix(vec3f(.012,.016,.036),vec3f(.44,.67,.96),smoothstep(-.48,.85,d.y));\n let strip=smoothstep(.91,.98,cos(d.x*8.+d.z*3.))*smoothstep(.2,.6,d.y);\n let sun=pow(max(dot(d,normalize(vec3f(-.7,.35,.42))),0.),45.);\n return sky+vec3f(.82,.96,1.)*strip+vec3f(1.,.48,.18)*sun*4.;\n}\n\nfn mainImage(p:vec2f)->vec4f{\n let inner=coreImage(p);\n let edge=pow(1.-abs(dot(iViewDirection,iNormal)),3.);\n let d=distance(iHitPosition,iPosition);\n let ring=iHover*exp(-3.*d)*pow(.5+.5*cos(42.*d-iTime*10.),8.);\n let glass=studioRay(reflect(iViewDirection,iNormal));\n return vec4f(inner.rgb*(1.-edge*.3)+glass*(.1+.65*edge)+vec3f(.2,.92,1.8)*ring,1.);\n}",
+        "channels": [
+          {
+            "kind": "buffer",
+            "pass": "buffer-a"
+          },
+          {
+            "kind": "none"
+          },
+          {
+            "kind": "none"
+          },
+          {
+            "kind": "none"
+          }
+        ]
+      }
+    ],
+    "assets": [],
+    "preview": {
+      "mode": "scene",
+      "mesh": "sphere",
+      "scale": 0.75
+    },
+    "parameters": [
+      {
+        "slot": 0,
+        "kind": "float",
+        "name": "速度",
+        "value": 1,
+        "initial": 1,
+        "min": 0,
+        "max": 3,
+        "step": 0.05
+      },
+      {
+        "slot": 1,
+        "kind": "float",
+        "name": "亮度",
+        "value": 1,
+        "initial": 1,
+        "min": 0.1,
+        "max": 2.5,
+        "step": 0.05
+      },
+      {
+        "slot": 2,
+        "kind": "float",
+        "name": "电弧粗细",
+        "value": 1,
+        "initial": 1,
+        "min": 0.35,
+        "max": 2.5,
+        "step": 0.05
+      },
+      {
+        "slot": 3,
+        "kind": "float",
+        "name": "电弧色相",
+        "value": 0,
+        "initial": 0,
+        "min": 0,
+        "max": 6.28,
+        "step": 0.01
+      }
+    ]
+  }
+}

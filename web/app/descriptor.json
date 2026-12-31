@@ -116,7 +116,7 @@
   "electronRendererDirectory": "electron/app-dist",
   "budget": {
     "maxRawBytes": 43000000,
-    "maxGzipBytes": 20710000
+    "maxGzipBytes": 20900000
   },
   "pwa": {
     "enabled": true,

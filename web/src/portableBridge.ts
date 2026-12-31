@@ -1,3 +1,4 @@
+import {sceneView,type SceneView} from './sceneStyle.js';
 import {
   pack,
   unpack,
@@ -26,6 +27,7 @@ export function toMobile(project: ShaderProject, { saved: s, sky, model }: Scene
   const takes = track.length ? [{ name: 'Web', count: track.length }] : [];
   const files = {
     saved: add({
+      view:sceneView({...s,skyPreset:typeof sky==='string'?sky:undefined}),
       useModel: s.shape === 'GLB',
       camera: { radius: s.radius, theta: s.theta, phi: s.phi },
       uv: s.uv,
@@ -79,6 +81,7 @@ export function fromMobile(files: VersionFiles, _id?:string,project?:Readonly<Sh
   validateAttachments(files);
   if (!files.saved) return;
   const s = files.saved as {
+    view?:SceneView;
     useModel?:boolean;
     camera: object;
     uv: object;
@@ -86,20 +89,15 @@ export function fromMobile(files: VersionFiles, _id?:string,project?:Readonly<Sh
     index: number;
     takes: { name: string; count: number }[];
   };
+  const view=sceneView(s.view,!!files.sky);
   const saved = {
-    ...s.camera,
-    uv: s.uv,
-    spin: 0,
-    fov: 45,
-    direction: [0, -1, 1],
-    color: '#ffffff',
-    intensity: 1,
-    env: s.intensity,
-    shape: files.model && s.useModel !== false ? 'GLB' : (project?.preview.mesh ?? 'sphere'),
-    output: files.sky ? 'PBR Base' : 'Basic',
-    maps: { base: 'none', normal: 'none', roughness: 'none', emissive: 'none' },
+    ...view,...s.camera,uv:s.uv,env:s.intensity,
+    shape:files.model&&s.useModel!==false?'GLB':view.shape||project?.preview.mesh||'sphere',
   };
-  const scene = parseScene({ saved, model: files.model, sky: files.sky }, [], true);
+  if(!files.sky&&view.skyPreset)files.sky=view.skyPreset;
+  const passes=project?.passes?.filter(p=>p.enabled).map(p=>p.id)??['image'];
+  for(const k of Object.keys(view.maps) as (keyof typeof view.maps)[])if(!passes.some(id=>id===view.maps[k]))view.maps[k]='none';
+  const scene=parseScene({saved,model:files.model,sky:files.sky},passes,true);
   const takes = unpack(s.takes, (files.track as ArrayBuffer) ?? new ArrayBuffer(0)).map((t) => ({
     id: crypto.randomUUID(),
     name: t.name,

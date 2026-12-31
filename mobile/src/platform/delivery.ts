@@ -1,3 +1,4 @@
+import {warmModel} from './import-model';
 import { ApplicationSettings, Application, Image, path, knownFolders, File } from '@nativescript/core';
 import { NativeCanvasTextures } from '@haiyue/native/engine';
 import {
@@ -224,7 +225,7 @@ export function queue(u: StudioUI) {
     return movieSpec(x!, y!, number(seconds, 1, 60), Number(fps()), kind());
   };
   u.label('PNG / 图集最多 300 帧、128 MiB。关闭面板后可继续，退出编辑器或进入后台会中止，返回后可重试。');
-  const plan = () => exportPlan(u.app.state.project.passes, spec(), number(start, 0, 3600), u.r.bufferFormat,true);
+  const plan = () => exportPlan(u.app.state.project.passes, spec(), number(start, 0, 3600), u.r.bufferFormat,true,true);
   u.button('估算资源', () => {
     const p = plan();
     u.note(
@@ -373,7 +374,7 @@ export function queue(u: StudioUI) {
       await u.r.isolated(doc, async (r) => {
         const s = (r.studio = new NativeStudio(doc.id, () => {}));
         if (saved) {
-          s.restore({saved,model},'scene');
+          s.restore({saved,model:await warmModel(model as ArrayBuffer|undefined,()=>!task.cancel)},'scene');
           s.restore({saved},'material');
           if(recordInput!==false){
             s.restore({saved,track},'input');

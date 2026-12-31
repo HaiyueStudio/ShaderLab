@@ -8,7 +8,7 @@ function copy(url: NSURL) {
   const access = url.startAccessingSecurityScopedResource();
   try {
     const source = File.fromPath(url.path);
-    if (/\.(obj|glb|gltf)$/i.test(url.lastPathComponent)&&source.size>32*1024*1024) throw Error('模型最大 32 MiB');
+    if (/\.(obj|glb|gltf|stl|ply|zip)$/i.test(url.lastPathComponent)&&source.size>32*1024*1024) throw Error('模型最大 32 MiB');
     if (!source.size || source.size > 128 * 1024 * 1024) throw Error('文件为空或超过 128 MiB');
     const file = transferPath(url.lastPathComponent);
     try {

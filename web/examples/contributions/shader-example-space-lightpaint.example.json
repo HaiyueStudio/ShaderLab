@@ -1,0 +1,168 @@
+{
+  "format": "shaderlab-example",
+  "version": 1,
+  "author": "HaiyueStudio",
+  "category": "SURFACE · SPHERE",
+  "updatedAt": "2026-12-31",
+  "project": {
+    "format": "haiyue-shader",
+    "version": 1,
+    "id": "example-space-lightpaint",
+    "name": "触摸绘光",
+    "description": "长按拖动在 UV 空间留下光迹。Buffer A 保存笔触，旋转后仍附着于表面。",
+    "updatedAt": "2026-12-31T00:00:00.000Z",
+    "tabs": [
+      "image",
+      "buffer-a"
+    ],
+    "common": "",
+    "sound": {
+      "id": "sound",
+      "enabled": false,
+      "code": "// 左右声道范围 -1 到 1；时间单位为秒。\nfn mainSound(sampleIndex: i32, time: f32) -> vec2f {\n  let beat = floor(time * 4.0);\n  let note = select(select(60.0, 64.0, beat % 4.0 == 1.0), select(67.0, 72.0, beat % 4.0 == 3.0), beat % 4.0 >= 2.0);\n  let frequency = 440.0 * pow(2.0, (note - 69.0) / 12.0);\n  let phase = fract(time * 4.0);\n  let envelope = smoothstep(0.0, 0.02, phase) * exp(-phase * 5.0);\n  let tone = sin(6.2831853 * frequency * time) * envelope * 0.3;\n  return vec2f(tone, tone);\n}",
+      "channels": [
+        {
+          "kind": "none"
+        },
+        {
+          "kind": "none"
+        },
+        {
+          "kind": "none"
+        },
+        {
+          "kind": "none"
+        }
+      ],
+      "duration": 60,
+      "volume": 0.25
+    },
+    "passes": [
+      {
+        "id": "buffer-a",
+        "enabled": true,
+        "code": "// Buffer A 保存 UV 空间笔迹，红通道为热度，绿通道为笔迹年龄。\nfn mainImage(p:vec2f)->vec4f{\n let uv=p/iResolution.xy;\n let old=channel0(uv).rg;\n let d=abs(uv-iMouse.xy/iResolution.xy);\n let brush=exp(-2400.*dot(d,d))*select(0.,1.,iMouse.z>0.);\n let fade=exp(-max(iTimeDelta,.001)*.78);\n return vec4f(max(old.x*fade,brush),select(old.y+.015,0.,brush>.15),0.,1.);\n}",
+        "channels": [
+          {
+            "kind": "buffer",
+            "pass": "buffer-a"
+          },
+          {
+            "kind": "none"
+          },
+          {
+            "kind": "none"
+          },
+          {
+            "kind": "none"
+          }
+        ]
+      },
+      {
+        "id": "buffer-b",
+        "enabled": false,
+        "code": "fn mainImage(fragCoord: vec2f) -> vec4f {\n  let uv = fragCoord / iResolution.xy;\n  return vec4f(uv, 0.5 + 0.5 * sin(iTime), 1.0);\n}",
+        "channels": [
+          {
+            "kind": "none"
+          },
+          {
+            "kind": "none"
+          },
+          {
+            "kind": "none"
+          },
+          {
+            "kind": "none"
+          }
+        ]
+      },
+      {
+        "id": "buffer-c",
+        "enabled": false,
+        "code": "fn mainImage(fragCoord: vec2f) -> vec4f {\n  let uv = fragCoord / iResolution.xy;\n  return vec4f(uv, 0.5 + 0.5 * sin(iTime), 1.0);\n}",
+        "channels": [
+          {
+            "kind": "none"
+          },
+          {
+            "kind": "none"
+          },
+          {
+            "kind": "none"
+          },
+          {
+            "kind": "none"
+          }
+        ]
+      },
+      {
+        "id": "buffer-d",
+        "enabled": false,
+        "code": "fn mainImage(fragCoord: vec2f) -> vec4f {\n  let uv = fragCoord / iResolution.xy;\n  return vec4f(uv, 0.5 + 0.5 * sin(iTime), 1.0);\n}",
+        "channels": [
+          {
+            "kind": "none"
+          },
+          {
+            "kind": "none"
+          },
+          {
+            "kind": "none"
+          },
+          {
+            "kind": "none"
+          }
+        ]
+      },
+      {
+        "id": "image",
+        "enabled": true,
+        "code": "// @shaderlab surface\n\nfn mainImage(fragCoord:vec2f)->vec4f{\n let p=iPosition;\n let n=iWorldNormal;\n let t=iTime*iParams[0].x;\n let v=iViewDirection;\n let rim=pow(1.-clamp(dot(-v,n),0.,1.),3.);\n let touch=distance(iHitPosition,p);\n var c=vec3f(.02,.035,.075);\n \n let ink=channel0(iUV).rg;\n let line=abs(iUV.y-.5-.12*sin(12.566*iUV.x+t)-.06*cos(25.133*iUV.x-t*.7));\n c+=vec3f(.14,.55,1.)*exp(-line*50.);\n let pattern=.5+.5*cos(18.*p.y+3.*sin(p.x*6.+t));\n c+=vec3f(.016,.064,.12)+vec3f(.08,.38,.73)*(rim+.18*pattern);\n c+=(.55+.45*cos(vec3f(1.,3.,5.)+ink.y*3.))*ink.x*2.+vec3f(.5,.88,1.)*iHover*exp(-36.*touch);\n return vec4f(c*iParams[1].x,1.);\n}",
+        "channels": [
+          {
+            "kind": "buffer",
+            "pass": "buffer-a"
+          },
+          {
+            "kind": "none"
+          },
+          {
+            "kind": "none"
+          },
+          {
+            "kind": "none"
+          }
+        ]
+      }
+    ],
+    "assets": [],
+    "preview": {
+      "mode": "scene",
+      "mesh": "sphere",
+      "scale": 1
+    },
+    "parameters": [
+      {
+        "slot": 0,
+        "kind": "float",
+        "name": "速度",
+        "value": 1,
+        "initial": 1,
+        "min": 0,
+        "max": 3,
+        "step": 0.05
+      },
+      {
+        "slot": 1,
+        "kind": "float",
+        "name": "亮度",
+        "value": 1,
+        "initial": 1,
+        "min": 0.1,
+        "max": 2.5,
+        "step": 0.05
+      }
+    ]
+  }
+}

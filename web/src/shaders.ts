@@ -1,4 +1,4 @@
-import {spatialHeader,spatialInit,spatialMode} from './spatialShader.js';
+import {spatialFinish,spatialHeader,spatialInit,spatialMode} from './spatialShader.js';
 import {parameterAnimation} from '../../shared/dist/domain/automation.js';
 import type {ShaderParameter} from '../../shared/dist/domain/parameters.js';
 import type { RenderPass, CodeId } from './model.js';
@@ -74,7 +74,9 @@ export function wrapShader(pass: RenderPass, common = '', parameters?:readonly S
       `fn channel${index}(direction: vec3f) -> vec4f { return textureSampleLevel(iChannel${index}, iSampler, direction, 0.0); }`);
   });
   const space=studio&&pass.id==='image'?spatialMode(pass.code):undefined;
-  const prefix = header + (space?spatialHeader:VERTEX) + '\n';
+  const hasVertex=space&&/\bfn\s+mainVertex\s*\(/.test(pass.code.replace(/\/\/[^\n]*/g,'').replace(/\/\*[\s\S]*?\*\//g,''));
+  const vertex=hasVertex?spatialHeader.replace('let displaced=p;', 'let displaced=mainVertex(p,n,iUV);'):spatialHeader;
+  const prefix=header+(space?vertex+spatialFinish:VERTEX)+'\n';
   const suffix = pass.id === 'sound' ? `
 @fragment fn hy_fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
   let base = bitcast<u32>(hy_uniforms.timing.x);
@@ -107,7 +109,7 @@ export function wrapShader(pass: RenderPass, common = '', parameters?:readonly S
   }
   for (var hy_param = 0u; hy_param < 8u; hy_param++) { iParams[hy_param] = hy_uniforms.params[hy_param]; } ${parameterAnimation(parameters)}
   ${commonInit ? commonInit + '(vec2f(position.x, iResolution.y - position.y));' : ''}
-  return mainImage(${space==='surface'?'iUV*iResolution.xy':'vec2f(position.x, iResolution.y - position.y)'});
+  return ${space?'hy_finish(':''}mainImage(${space==='surface'?'iUV*iResolution.xy':'vec2f(position.x, iResolution.y - position.y)'})${space?', '+String(space==='volume')+')':''};
 }`;
   const commonPrefix = common ? common + '\n' : '';
   const commonOffset = prefix.split('\n').length - 1;

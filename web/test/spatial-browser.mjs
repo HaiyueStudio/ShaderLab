@@ -141,7 +141,7 @@ const report = await runEditorBrowserScenario({
       `window.restoreModelWorker();document.querySelector('${card}').dispatchEvent(new PointerEvent('pointerleave'))`,
     );
     const gallery = await evaluate("document.querySelectorAll('#geometry-examples img').length");
-    assert.equal(gallery, 12);
+    assert.equal(gallery, 24);
     await evaluate("document.querySelector('#geometry-examples [data-poster=space-plasma] button').click()");
     await waitFor(
       () => evaluate('document.querySelector("#shader-space").value==="volume" && shaderEditor.getStatus().frame>2'),

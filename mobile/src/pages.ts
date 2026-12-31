@@ -2,7 +2,8 @@ import {remedy} from './authoring'
 import {withTransfer,releaseTransfer} from './platform/temporary'
 import {bindAppearance} from './platform/appearance'
 import {dropFiles,indexProjects,widgetAvailable,widgetSnapshot,type Launch} from './platform/launch'
-import {loadModel} from './platform/import-model'
+import {reviewModel} from './platform/model-preview';
+import {warmModel} from './platform/import-model'
 import {QuickControls} from './platform/quick-controls'
 import {design,designs,daily} from './creative'
 import {PRACTICE_STORAGE,PRACTICE_CHALLENGES,parsePracticeRecords} from '../../shared/dist/domain/practice.js'
@@ -247,6 +248,17 @@ export function galleryPage() {
         open.accessibilityLabel = sample.project.name;
         localizedProperty(open,'accessibilityHint',sample.project.description);
         open.accessibilityIdentifier = 'example-' + sample.id;
+        if(sample.id.startsWith('space-'))open.on('longPress',()=>{
+          if(!galleryActive||ApplicationSettings.getBoolean('shaderlab.reduceMotion',false))return;
+          if(!previews||previews.closed)previews=new NativeGalleryPreviews(root,projects,id=>{
+            if(manual(id))return;
+            const k='shaderlab.thumbnail.'+id;ApplicationSettings.setBoolean(k,true);
+            return ()=>ApplicationSettings.remove(k)
+          });
+          previews.enqueue(sample.project.id,url=>{
+            if(galleryActive&&url)preview.imageSource=ImageSource.fromBase64Sync(url.slice(url.indexOf(',')+1));
+          },()=>{},true,sample.project);
+        });
         open.horizontalAlignment = 'stretch';
         open.verticalAlignment = 'stretch';
         card.addChild(open);
@@ -533,6 +545,8 @@ class MobileEditor {
         const entry=await projects.archive.sceneEntry(studio.id,undefined,!!recovered,recovered);
         if(this.studio!==studio)return;
         studio.base=entry.base;studio.restore(entry.files);
+        if(studio.model)studio.model=await warmModel(studio.model,()=>!this.disposed&&this.studio===studio);
+        if(this.studio!==studio||this.disposed)return;this.updateMode();
         if(this.runtime&&!this.disposed)this.runtime.studio=undefined;
       })();
       void this.loaded.catch(e=>this.message(String(e)));
@@ -622,7 +636,7 @@ class MobileEditor {
                     await this.loaded;
                     if(this.disposed||runtime!==this.runtime||this.session.project.id!==project.id)throw Error('作品已切换');
                     if(this.guarded)throw Error('仅源码模式，请点击运行');
-                    const bytes=estimate(project,runtime.engine.width||1280,runtime.engine.height||720,runtime.bufferFormat)+(this.studio.model?.byteLength??0)+(this.studio.sky?.byteLength??0);
+                    const bytes=estimate(project,runtime.engine.width||1280,runtime.engine.height||720,runtime.bufferFormat,runtime.engine.msaaSamples===4)+(this.studio.model?.byteLength??0)*4+(this.studio.sky?.byteLength??0);
                     if(bytes>96*1048576&&!await Dialogs.confirm('渲染目标与模型、环境文件合计约 '+Math.ceil(bytes/1048576)+' MiB，实际内存可能更高。继续运行？'))throw Error('已取消高负载预览');
                     if(this.disposed||runtime!==this.runtime)throw Error('预览已关闭');
                     this.guard(project.id);
@@ -701,7 +715,7 @@ class MobileEditor {
             if(this.session.dirty)await this.session.application.saveDraft();
             const doc=await importWork(file)
             if(!this.disposed)this.page.frame.navigate({create:()=>editorPage(doc,true,'image',undefined,true)})
-          }else if(/\.(glb|gltf|obj)$/i.test(file)){
+          }else if(/\.(glb|gltf|obj|ply|stl|zip)$/i.test(file)){
             await this.importGeometry(file)
           }else if(/\.(png|jpe?g|heic|webp)$/i.test(file)){
             if(!await Dialogs.confirm('把图片用作 Image 通道 0？')||this.disposed)return
@@ -790,8 +804,9 @@ class MobileEditor {
         modeButton.on('tap',()=>void perform(async()=>{
             const studio=this.studio;
             const choice=await pickNative(modeButton,'渲染方式',[...shaderPreviewModes.map(option=>({value:option.value,label:t(option.label)})),
-                ...(studio.model?[{value:'model',label:t('自定义模型')}]:[]),{value:'upload',label:t('上传模型…')+'  OBJ / GLB / glTF'}],
-                this.session.project.preview.mode==='canvas'?'canvas':studio.model&&studio.useModel?'model':this.session.project.preview.mesh);
+                ...['plane','cylinder','capsule','compare'].map((value,i)=>({value,label:['平面','圆柱体','胶囊体','几何体对比'][i]})),
+                ...(studio.model?[{value:'model',label:t('自定义模型')}]:[]),{value:'upload',label:t('上传模型…')+'  OBJ / GLB / glTF / STL / PLY / ZIP'}],
+                this.session.project.preview.mode==='canvas'?'canvas':studio.model&&studio.useModel?'model':studio.view.shape||this.session.project.preview.mesh);
             if(!choice||this.disposed||studio!==this.studio)return;
             if(choice==='upload'){
               const f=await pickFile('model')
@@ -801,7 +816,11 @@ class MobileEditor {
             if(studio.model&&choice!=='canvas'){
               studio.useModel=choice==='model';studio.changed()
             }
-            if(choice==='model'){
+            if(choice!=='canvas'){
+              const next=['plane','cylinder','capsule','compare'].includes(choice)?choice:'';
+              if(studio.view.shape!==next){studio.view.shape=next;studio.changed()}
+            }
+            if(choice==='model'||(studio.view.shape&&choice!=='canvas')){
               const mesh=this.session.project.preview.mesh
               this.session.application.dispatch({type:'preview.mode',mode:'scene',mesh});this.runtime?.setMode('scene',mesh);this.updateMode();return;
             }
@@ -838,13 +857,15 @@ class MobileEditor {
       await this.loaded;
       const s=this.studio,r=this.runtime,old=s.model,enabled=s.useModel;
       if(!r||r.studio!==s)throw Error('请先运行作品')
-      const model=await loadModel(file,()=>!this.disposed&&s===this.studio)
+      const model=await reviewModel(file,this.page,r,()=>!this.disposed&&s===this.studio&&r===this.runtime)
+      if(!model)return
       if(this.disposed||s!==this.studio||r!==this.runtime||s!==r.studio)return
-      try{s.model=model;s.useModel=true;r.applyStudio()}catch(e){s.model=old;s.useModel=enabled;r.applyStudio();throw e}
+      const previousView=s.view;
+      try{s.replaceModel(model);r.applyStudio()}catch(e){s.view=previousView;s.model=old;s.useModel=enabled;r.applyStudio();throw e}
       const mesh=this.session.project.preview.mesh
       this.session.application.dispatch({type:'preview.mode',mode:'scene',mesh});r.setMode('scene',mesh);s.changed();this.updateMode()
     }
-    private updateMode(){if(this.modeButton){const value=this.session.project.preview;this.modeButton.text=value.mode==='scene'&&this.studio?.model&&this.studio.useModel?t('自定义模型'):t(shaderPreviewModes.find(option=>option.value===(value.mode==='canvas'?'canvas':value.mesh))?.label??'Canvas');}}
+    private updateMode(){if(this.modeButton){const value=this.session.project.preview;this.modeButton.text=value.mode==='scene'&&this.studio?.model&&this.studio.useModel?t('自定义模型'):value.mode==='scene'&&this.studio?.view?.shape?this.studio.view.shape:t(shaderPreviewModes.find(option=>option.value===(value.mode==='canvas'?'canvas':value.mesh))?.label??'Canvas');}}
     private createLegacyPreview() {
         this.preview.rows = 'auto,*,auto,auto';
         const bar = row(iconButton(editorIcons.run, '运行', () => this.compile(true), 'primary'));

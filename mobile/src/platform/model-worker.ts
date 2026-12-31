@@ -58,6 +58,7 @@ globalThis.onmessage = async ({ data }: MessageEvent) => {
       postMessage({ count: 0 });
       return;
     }
+    postMessage({ progress: '读取模型、材质与附件' });
     const bytes = await importModel(await read(data.source), async (name) => {
       const path = await new Promise<string>((resolve) => {
         provide = resolve;
@@ -65,6 +66,7 @@ globalThis.onmessage = async ({ data }: MessageEvent) => {
       });
       return read(path);
     });
+    postMessage({ progress: '合并网格并构建拾取索引' });
     const buffers = modelBuffers(prepareModel(bytes));
     buffers.forEach((buffer, i) => writeBytes(data.outputs[i], new Uint8Array(buffer)));
     postMessage({ count: buffers.length });

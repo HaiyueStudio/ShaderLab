@@ -110,7 +110,23 @@ test('Web export opens in App archive and imports back into Web with keyboard an
   p.preview.mesh = 'box';
   const model = await m.importModel(new TextEncoder().encode('v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3').buffer);
   const hit = { point: [0, 0, 1], normal: [0, 0, 1], uv: [0.25, 0.75] };
-  const scene = { model, saved: { shape: 'box', radius: 3, theta: 0.1, phi: 1, env: 1, uv: m.defaults() } };
+  const scene = {
+    model,
+    saved: {
+      shape: 'box',
+      fov: 65,
+      spin: 15,
+      color: '#ee8534',
+      output: 'PBR Multi',
+      options: { exposure: 1.5 },
+      maps: { base: 'image', normal: 'none', roughness: 'none', emissive: 'none' },
+      radius: 3,
+      theta: 0.1,
+      phi: 1,
+      env: 1,
+      uv: m.defaults(),
+    },
+  };
   const frame = { ...basic, hit, keyboard: new Uint8Array(96), acc: [1, 2, 3], rotation: [4, 5, 6] };
   frame.keyboard[1] = 4;
   const a = store(),
@@ -132,6 +148,15 @@ test('Web export opens in App archive and imports back into Web with keyboard an
   assert.deepEqual(files.track[0].acc, [1, 2, 3]);
   assert.equal(files.saved.theta, 0.1);
   assert.equal(files.saved.shape, 'box');
+  assert.equal(files.saved.fov, 65);
+  assert.equal(files.saved.spin, 15);
+  assert.equal(files.saved.output, 'PBR Multi');
+  assert.equal(files.saved.options.exposure, 1.5);
+  assert.equal(files.saved.maps.base, 'image');
+  assert.equal(files.saved.color, '#ee8534');
+  const capsule = m.decodePack(m.toMobile(p, { ...scene, saved: { ...scene.saved, shape: 'capsule' } }, []).buffer);
+  const [capsuleId] = await b.importBundle(capsule.records, capsule.entries, m.fromMobile);
+  assert.equal((await b.versionFiles(capsuleId)).saved.shape, 'capsule');
   assert.deepEqual(files.model, model);
   assert.deepEqual(files.track[0].hit, hit);
 });

@@ -10,11 +10,11 @@ import {orientPreviewSphere} from '../../shared/dist/domain/previewGeometry.js';
 import {PassProfiler} from '../../web/src/gpuProfiler.js';
 import {FRAME_BYTES,FRAME_FLOATS,parameterData,type ShaderParameter} from '../../shared/dist/domain/parameters.js';
 import type {NativeStudio} from './studio';
-import {SpatialRenderer,spatialPipeline} from '../../web/src/spatialRenderer.js';
+import {SpatialRenderer,spatialPipeline,compileRenderPipeline} from '../../web/src/spatialRenderer.js';
 import {spatialMode,type SpatialMode} from '../../web/src/spatialShader.js';
-import {readMesh,transformed,defaults} from '../../web/src/meshTools.js';
+import {drawUVGrid,readMesh,styledMesh,extraMesh,comparison} from '../../web/src/meshTools.js';
 import {environmentMap} from '../../web/src/environment.js';
-import { EnvironmentLight,PbrMaterial,HaiyueEngine, Entity, Camera3D, CartesianTransform3D, SphericalTransform3D, OrbitControl, BasicMaterial, Mesh3D, createSphere3D, createBox3D } from '@haiyue/engine';
+import { DirectionalLight,EnvironmentLight,PbrMaterial,HaiyueEngine, Entity, Camera3D, CartesianTransform3D, SphericalTransform3D, OrbitControl, BasicMaterial, Mesh3D, createSphere3D, createBox3D } from '@haiyue/engine';
 import { createTorus3D } from '@haiyue/engine/geometry';
 import { NativeVideo } from './video';
 import { openCamera } from './camera';
@@ -122,7 +122,16 @@ export class NativeShaderRuntime {
   private lighting?:EnvironmentLight;
   private pbr?:PbrMaterial;
   private sky?:GPUTexture;
-  private skySource?:ArrayBuffer;
+  private skySource?:ArrayBuffer|string;
+  private keyLight?:DirectionalLight;
+  private shapeCache=new Map<string,ReturnType<typeof readMesh>>();
+  private baseMesh(name:PreviewMesh){
+    if(this.studio?.useModel!==false&&this.shape)return this.shape;
+    const extra=this.studio?.view?.shape;
+    if(!extra)return this.geometry[name];
+    if(!this.shapeCache.has(extra))this.shapeCache.set(extra,extra==='compare'?comparison([this.geometry.box,this.geometry.sphere,this.geometry.torus]):extraMesh(extra));
+    return this.shapeCache.get(extra)!;
+  }
     private spatialRenderer?:SpatialRenderer;
     private spatial?:SpatialMode;
     private shape?:ReturnType<typeof readMesh>;
@@ -130,6 +139,9 @@ export class NativeShaderRuntime {
   syncView(){
     const s=this.studio;if(!s||this.mode!=='scene')return;
     const {radius,theta,phi}=this.camera;
+    if(s.view&&this.camera.target&&s.view.target.some((v,i)=>v!==this.camera.target[i])){
+      s.view.target=Array.from(this.camera.target);s.camera={radius,theta,phi};return true;
+    }
     if(s.camera.radius!==radius||s.camera.theta!==theta||s.camera.phi!==phi){s.camera={radius,theta,phi};return true}
   }
   private exportGeometry?:ReturnType<typeof readMesh>;
@@ -137,24 +149,38 @@ export class NativeShaderRuntime {
   applyStudio(){
     const s=this.studio;if(!s||(!this.mesh&&!this.detached))return;
     const {radius,theta,phi}=s.camera;
+    const view=s.view;
+    if(view?.target)this.camera.setTarget(view.target[0],view.target[1],view.target[2]);
+    (this.lens??this.fallbackLens).fov=(view?.fov??45)*Math.PI/180;
     const shape=s.model===this.modelSource?this.shape:s.model?readMesh(s.model):undefined;
     if(this.detached){
       this.camera.set(radius,theta,phi);
       this.shape=shape;this.modelSource=s.model;
-      const base=(s.useModel?shape:undefined)??this.geometry[this.selectedMesh];
-      this.exportGeometry=transformed(base,{...s.uv,wire:false});
+      const base=this.baseMesh(this.selectedMesh);
+      this.exportGeometry=styledMesh(base,{...s.uv,wire:false},view?.options);
       this.dirty=true;
       return;
     }
-    if(this.skySource!==s.sky){
+    const source=s.sky??view?.skyPreset;
+    if(this.skySource!==source){
       const prev=this.sky;
-      this.sky=s.sky?environmentMap(this.device,new Uint8Array(s.sky)):undefined;
-      this.skySource=s.sky;
+      this.sky=source?environmentMap(this.device,typeof source==='string'?source:new Uint8Array(source)):undefined;
+      this.skySource=source;
       if(prev)this.releaseAfterGpu(()=>prev.destroy());
     }
     this.shape=shape;this.modelSource=s.model;
     this.camera.set(radius,theta,phi);
-    if(this.sky&&!this.lighting){
+    const pbr=view?.output?.startsWith('PBR')??!!this.sky;
+    if(pbr&&!this.keyLight){
+      this.keyLight=new DirectionalLight({direction:[-.6,-1,-1],intensity:3});
+      this.scene.add(new Entity('Key').addComponent(this.keyLight));
+    }
+    if(this.keyLight&&view){
+      this.keyLight.direction=view.direction as [number,number,number];
+      this.keyLight.intensity=view.intensity;
+      this.keyLight.color=[1,3,5].map(i=>parseInt(view.color.slice(i,i+2),16)/255) as [number,number,number];
+    }
+    if((this.sky||pbr)&&!this.lighting){
       this.lighting=new EnvironmentLight({intensity:0});
       this.scene.add(new Entity('Environment').addComponent(this.lighting));
       this.pbr=new PbrMaterial({metallic:0,roughness:.6});
@@ -163,7 +189,8 @@ export class NativeShaderRuntime {
       this.lighting.diffuseTexture=this.lighting.specularTexture=this.sky??null;
       this.lighting.intensity=this.sky?s.intensity:0;
     }
-    this.mesh.material=this.sky?this.pbr!:this.material;
+    this.syncCamera();
+    this.mesh.material=pbr?this.pbr!:this.material;
     // Mesh switches do not require recompiling the shader graph.
     this.setMode(this.mode,this.selectedMesh);
     this.dirty=true;
@@ -237,6 +264,20 @@ export class NativeShaderRuntime {
     private readonly uniformData = new Float32Array(FRAME_FLOATS);
     private readonly presentData = new Float32Array(4);
     private readonly noOffsets = new Uint32Array(0);
+    private grid?:Texture;
+    private gridTexture(){
+      if(this.grid)return this.grid.texture;
+      const raster=new NativeCanvasTextures(this.device);
+      try{
+        const canvas=raster.createCanvas2D(512,512),ctx=canvas.getContext('2d');
+        if(!ctx)throw Error('无法创建 UV 网格');
+        drawUVGrid(ctx);
+        const pixels=raster.readAtlasPixels(canvas);
+        this.grid=this.texture(512,512,'rgba8unorm-srgb');
+        this.device.queue.writeTexture({texture:this.grid.texture},pixels,{bytesPerRow:2048},[512,512]);
+        return this.grid.texture;
+      }finally{raster.dispose()}
+    }
     private black!: Texture;
     private cube!: Texture;
     private keys!: Texture;
@@ -314,7 +355,7 @@ export class NativeShaderRuntime {
         const createGestureBuffer=()=>d.createBuffer({size:4240,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
         this.profiler=new PassProfiler(d,false); // Native bridge timestamp sampling is opt-in only after device qualification.
         this.sampler = d.createSampler({ minFilter: 'linear', magFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat' });
-        this.frameLayout = d.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', minBindingSize: FRAME_BYTES } }] });
+        this.frameLayout = d.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT|GPUShaderStage.VERTEX, buffer: { type: 'uniform', minBindingSize: FRAME_BYTES } }] });
         this.emptyLayout = d.createBindGroupLayout({ entries: [] });
         this.emptyGroup = d.createBindGroup({ layout: this.emptyLayout, entries: [] });
         this.black = this.texture(1, 1, 'rgba8unorm');
@@ -457,7 +498,7 @@ export class NativeShaderRuntime {
                 const custom=!nativeModule&&pass.sampling?.some(Boolean);
                 if(nativeModule&&pass.sampling?.some(Boolean))next.diagnostics.push({pass:pass.id,line:1,column:1,severity:'warning',message:'HLSL / Slang · 使用默认纹理采样'});
                 const samplers=custom?channelSamplers(this.device,pass):[];
-                const layout = this.device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } }, ...binding.dimensions.map((viewDimension, i) => ({ binding: i + 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' as const, viewDimension } })),...samplers.map(({binding})=>({binding,visibility:GPUShaderStage.FRAGMENT,sampler:{type:'filtering' as const}})),{binding:9,visibility:GPUShaderStage.FRAGMENT,buffer:{type:"uniform",minBindingSize:4240}}] });
+                const layout = this.device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } }, ...binding.dimensions.map((viewDimension, i) => ({ binding: i + 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' as const, viewDimension } })),...samplers.map(({binding})=>({binding,visibility:GPUShaderStage.FRAGMENT,sampler:{type:'filtering' as const}})),{binding:9,visibility:GPUShaderStage.FRAGMENT|GPUShaderStage.VERTEX,buffer:{type:"uniform",minBindingSize:4240}}] });
                 const wrapped = wrapShader(pass, snapshot.common, snapshot.parameters,0,"native");
                 this.device.pushErrorScope('validation');
                 const module = this.device.createShaderModule({ label: 'ShaderLab.' + pass.id, code: custom?sampledCode(wrapped.code,pass):wrapped.code });
@@ -470,7 +511,7 @@ export class NativeShaderRuntime {
                 if (error || info.messages.some(m => m.type === 'error'))
                     continue;
                 try {
-                    const pipeline = await this.device.createRenderPipelineAsync({ layout: this.device.createPipelineLayout({ bindGroupLayouts: [this.frameLayout, spatial?this.spatialRenderer!.layout:this.emptyLayout, layout] }),
+                    const pipeline = await compileRenderPipeline(this.device,{ layout: this.device.createPipelineLayout({ bindGroupLayouts: [this.frameLayout, spatial?this.spatialRenderer!.layout:this.emptyLayout, layout] }),
                      ...(spatial?spatialPipeline(module):{vertex:{module,entryPoint:'hy_vertex'}}),
                      fragment:{module,entryPoint:'hy_fragment',targets:[{format:spatial==='volume'?'rgba16float':targetFormat}]} });
                     live();
@@ -600,7 +641,10 @@ export class NativeShaderRuntime {
           if(!this.feedbackSources.size||!this.targets.size||!this.policy?.preserveFeedback)
             this.liveScale=this.policy?.scale??1;
         }
-        const scale = this.exportSize ? 1 : Math.min(this.liveScale,this.active.project.preview.scale); const factor = this.detached&&this.exportSize?1:Math.min(scale, 1280 / Math.max(size.width, size.height), Math.sqrt(786432 / (size.width * size.height))); const width = Math.max(1, Math.floor(size.width * factor)), height = Math.max(1, Math.floor(size.height * factor)); if (width === this.width && height === this.height && this.targets.size)
+        const mesh=this.studio?.useModel?this.shape:undefined;
+        const complexity=mesh?(mesh.positions.length/3*184+(mesh.indices?.length??0)*15):0;
+        const ceiling=complexity>80*1048576?.5:complexity>48*1048576?.75:1;
+        const scale = this.exportSize ? 1 : Math.min(ceiling,this.liveScale,this.active.project.preview.scale); const factor = this.detached&&this.exportSize?1:Math.min(scale, 1280 / Math.max(size.width, size.height), Math.sqrt(786432 / (size.width * size.height))); const width = Math.max(1, Math.floor(size.width * factor)), height = Math.max(1, Math.floor(size.height * factor)); if (width === this.width && height === this.height && this.targets.size)
         return; this.clearTargets(); this.width = width; this.height = height;
         for (const {pass} of this.active.passes) {
             const spec=targetSpec(pass,width,height,this.bufferFormat);
@@ -616,7 +660,7 @@ export class NativeShaderRuntime {
     }
     playRate=1;
     private spatialMesh(){
-      const base=this.studio?.useModel!==false&&this.shape?this.shape:this.geometry[this.selectedMesh];
+      const base=this.baseMesh(this.selectedMesh);
       return this.exportGeometry??this.mesh?.geometry??base;
     }
     private render(delta: number, exportIndex?: number) {
@@ -637,6 +681,13 @@ export class NativeShaderRuntime {
             } else if (this.frame > 0) this.time += dt;
             for (const [id, video] of this.active.videos)
                 this.videoFrame(this.active, id, video, this.time);
+            const motion=this.studio?.view;
+            if(motion?.path){
+              const {start,end,duration}=motion.path;
+              const f=.5-.5*Math.cos(this.time*Math.PI*2/duration);
+              const v=start.map((x,i)=>x+(end[i]!-x)*f);
+              this.camera.set(v[0],v[1],v[2]);(this.lens??this.fallbackLens).fov=v[3]*Math.PI/180;
+            }else if(motion?.spin)this.camera.theta=exportIndex!==undefined?this.studio!.camera.theta+this.time*motion.spin*Math.PI/180:this.camera.theta+dt*motion.spin*Math.PI/180;
             const camera = this.cameraInput.read();
             if (camera) {
                 try { this.cameraTexture = this.uploadFrame(camera.image, this.cameraTexture); this.cameraTime = camera.time; }
@@ -644,6 +695,10 @@ export class NativeShaderRuntime {
             }
             const encoder = this.device.createCommandEncoder();
             const sensor=this.gyro?.read()??NO_GYRO;
+            if(motion?.gyroCamera&&!this.offscreenRendering&&!motion.path){
+              this.camera.theta+=sensor[1]*dt;
+              this.camera.phi=Math.min(Math.PI-.02,Math.max(.02,this.camera.phi+sensor[0]*dt));
+            }
             const extra=this.studio&&this.gestureBuffer&&(this.active.extended||this.studio.recording||this.audioInput||this.motion||this.simulation||!this.clearedSpectrum)?this.sampleInputs(this.time):undefined;
             const hit=this.spatial&&!this.studio?.frozen&&!(this.studio?.replay&&this.studio.track.length)
               ?this.spatialRenderer!.pick(this.camera,this.lens??this.fallbackLens,this.spatialMesh(),this.width/this.height):undefined;
@@ -683,11 +738,11 @@ export class NativeShaderRuntime {
                 if(compiled.spatial){
                     const geometry=this.spatialMesh();
                     this.spatialRenderer!.draw(encoder,out,this.watchPass==='image'?this.bufferFormat:'rgba8unorm',compiled.spatial,
-                      geometry,this.camera,this.lens??this.fallbackLens,this.selectedMesh==='box'&&(!this.shape||this.studio?.useModel===false),
-                      this.detached?48:Math.max(16,Math.round(40*Math.min(1,this.liveScale))), sample?sample.hit:hit, (pass,scene)=>{
-                        pass.setPipeline(compiled.pipeline);
+                      geometry,this.camera,this.lens??this.fallbackLens,this.baseMesh(this.selectedMesh)===this.geometry.box,
+                      this.detached?48:Math.max(16,Math.round(40*Math.min(1,this.liveScale))), sample?sample.hit:hit,compiled.pipeline,this.studio?.view?.options,!this.detached&&this.engine?.msaaSamples===4,{direction:motion?.direction??[-.6,-1,-1],color:motion?.color??'#ffffff',power:motion?.intensity??3,time:this.time,custom:![this.geometry.box,this.geometry.sphere].includes(this.baseMesh(this.selectedMesh)),code:compiled.pass.code},(pass,scene,pipeline,count)=>{
+                        pass.setPipeline(pipeline);
                         pass.setBindGroup(0,compiled.group);pass.setBindGroup(1,scene);pass.setBindGroup(2,group);
-                        pass.drawIndexed(geometry.indices!.length)
+                        pass.drawIndexed(count)
                       },this.profiler.pass(compiled.pass.id));
                     this.profiler.endPass(compiled.pass.id);
                     continue;
@@ -716,7 +771,20 @@ export class NativeShaderRuntime {
         if (!output) { if (pendingEncoder) this.submitCommands(pendingEncoder); return; }
         if (this.embedded) this.embedded.output(output.texture);
         else if (this.mode === 'scene'&&!this.spatial)
-            {this.material.texture = output.texture;if(this.pbr)this.pbr.baseColorTexture=output.texture;}
+            {
+              const v=this.studio?.view;
+              this.material.texture=v?.output==='UV Grid'?this.gridTexture():output.texture;
+              if(this.pbr&&v){
+                const map=(key:keyof typeof v.maps,mode:string)=>{
+                  const name=v.output==='PBR Multi'?v.maps[key]:v.output===mode?'image':'none';
+                  return this.targets.get(name as PassId)?.[this.current]?.texture??null;
+                };
+                this.pbr.baseColorTexture=map('base','PBR Base');
+                this.pbr.normalTexture=map('normal','PBR Normal');
+                this.pbr.metallicRoughnessTexture=map('roughness','PBR Roughness');
+                this.pbr.emissiveTexture=map('emissive','PBR Emissive');
+              }
+            }
         else {
             this.updatePresentSize();
             const group = this.bindOutput(output);
@@ -740,13 +808,12 @@ export class NativeShaderRuntime {
         this.selectedMesh = mesh;
         this.orbit?.dispose();
         this.orbit = undefined;
-        const base=(this.studio?.useModel===false?undefined:this.shape)??this.geometry[mesh],uv=this.studio?.uv;
-        this.mesh.geometry=uv&&Object.keys(defaults).some(k=>defaults[k as keyof typeof defaults]!==uv[k as keyof typeof defaults])
-            ? transformed(base,this.spatial?{...uv,wire:false}:uv) : base;
+        const base=this.baseMesh(mesh),uv=this.studio?.uv;
+        this.mesh.geometry=uv?styledMesh(base,this.spatial?{...uv,wire:false}:uv,this.spatial?this.studio?.view?.options:this.studio?{...this.studio.view.options,face:0}:undefined):base;
         this.engine.switchScene(mode === 'scene'&&!this.spatial ? this.scene : null);
         if (mode === 'scene')
         this.orbit = new OrbitControl(this.orbitTarget, this.camera, { minRadius: 1.8, maxRadius: 12, enablePan: false }); this.requestFrame(); }
-    setMSAA(value:boolean) { const samples=value?4:1;this.engine.msaaSamples=samples;this.scene.renderView.sampleCount=samples;this.requestFrame(); }
+    setMSAA(value:boolean) { const samples=value?4:1;this.engine.msaaSamples=samples;this.scene.renderView.sampleCount=samples;this.dirty=true;this.requestFrame(); }
     private hit(x:number,y:number,w:number,h:number):[number,number]|undefined {
         const u=x/w,v=1-y/h;
         if(this.mode!=='scene')return [Math.max(0,Math.min(1,u)),Math.max(0,Math.min(1,v))];
@@ -777,6 +844,7 @@ export class NativeShaderRuntime {
         this.touchId=null;
         this.invalidateInput();
     }
+    private pinch?:{center:readonly [number,number];angle:number};
     touch(action:string,id:number,x:number,y:number,w:number,h:number){
         if(this.spatial&&(this.touchId===null||this.touchId===id)){
           if(action==='up'||action==='cancel'){
@@ -786,6 +854,18 @@ export class NativeShaderRuntime {
         }
         if(this.studio){
             this.touchExtent=[w,h];this.studio.pointer.update(action,id,x,y);
+            const center=this.studio.pointer.center?.();
+            if(center&&this.mode==='scene'&&this.camera.target&&h>0){
+              const angle=this.studio.pointer.gesture[1],last=this.pinch;
+              if(last){
+                const scale=2*this.camera.radius*Math.tan(this.lens.fov/2)/h;
+                const dx=(last.center[0]-center[0])*scale,dy=(center[1]-last.center[1])*scale;
+                const m=this.camera.localMatrix,t=this.camera.target;
+                this.camera.setTarget(t[0]+dx*m[0]+dy*m[4],t[1]+dx*m[1]+dy*m[5],t[2]+dx*m[2]+dy*m[6]);
+                this.camera.theta+=angle-last.angle;
+              }
+              this.pinch={center,angle};
+            }else this.pinch=undefined;
             this.invalidateInput();
             if(action==='up'&&this.syncView())this.studio.changed();
         }
@@ -802,6 +882,7 @@ export class NativeShaderRuntime {
             if(!this.orbit){this.press(uv);return;}
             // A short tap and a held drag target the material. A quick drag orbits.
             this.orbit.enableRotate=false;
+            if(this.pencil!==undefined){this.press(uv);return}
             this.pendingHit={x,y,uv};
             this.hold=setTimeout(()=>{if(this.pendingHit)this.press(this.pendingHit.uv);},180);
         }else if(this.touchId===id){
@@ -817,12 +898,12 @@ export class NativeShaderRuntime {
         }
     }
     invalidateInput(){this.dirty=true;this.requestFrame();}
-    releaseInput() { this.spatialRenderer?.pointer();this.playRate=1;this.pencil=undefined;this.studio?.pointer.clear(); this.finishTouch(true); this.keyboard.release(); this.dirty = true; }
+    releaseInput() {this.pinch=undefined; this.spatialRenderer?.pointer();this.playRate=1;this.pencil=undefined;this.studio?.pointer.clear(); this.finishTouch(true); this.keyboard.release(); this.dirty = true; }
     trimCaches(){this.pipelineCache.clear();this.inputBindings=new WeakMap();this.presentBindings=new WeakMap();this.policy?.pressure(Date.now());}
     private syncCamera() {
         const enabled = this.playing && this.captureVisible && !this.dead;
         this.cameraInput.configure(this.active ? cameraFacing(this.active.project) : null, enabled);
-        if (enabled && (this.motion||this.active?.gyro||this.studio?.recording) && !this.offscreenRendering) {
+        if (enabled && (this.motion||this.active?.gyro||this.studio?.recording||this.studio?.view?.gyroCamera) && !this.offscreenRendering) {
             try { this.gyro ??= startGyroscope(this.motion); }
             catch { /* No motion access. The frame keeps its zero vector. */ }
         } else {
@@ -875,7 +956,7 @@ export class NativeShaderRuntime {
         if (this.active) this.release(this.active, true);
         this.active = undefined; this.pipelineCache.clear();
         this.gyro?.stop(); this.gyro = undefined; this.cameraInput.dispose(); this.cameraTexture?.texture.destroy(); this.cameraTexture = undefined;
-        for (const t of [this.black, this.cube, this.keys]) t?.texture.destroy();
+        for (const t of [this.black, this.cube, this.keys,this.grid]) t?.texture.destroy();
         this.gestureBuffer?.destroy();this.sky?.destroy();this.profiler?.dispose();this.presentSize?.destroy(); this.scene?.destroy();
         this.onFrame = undefined; this.onCameraError = undefined;
     }

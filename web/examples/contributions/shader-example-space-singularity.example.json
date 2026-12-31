@@ -1,0 +1,165 @@
+{
+  "format": "shaderlab-example",
+  "version": 1,
+  "author": "HaiyueStudio",
+  "category": "VOLUME · SPHERE",
+  "updatedAt": "2026-12-31",
+  "project": {
+    "format": "haiyue-shader",
+    "version": 1,
+    "id": "example-space-singularity",
+    "name": "黑洞引力透镜",
+    "description": "在吸积盘附近弯曲视线并观察光子环。",
+    "updatedAt": "2026-12-31T00:00:00.000Z",
+    "tabs": [
+      "image"
+    ],
+    "common": "",
+    "sound": {
+      "id": "sound",
+      "enabled": false,
+      "code": "// 左右声道范围 -1 到 1；时间单位为秒。\nfn mainSound(sampleIndex: i32, time: f32) -> vec2f {\n  let beat = floor(time * 4.0);\n  let note = select(select(60.0, 64.0, beat % 4.0 == 1.0), select(67.0, 72.0, beat % 4.0 == 3.0), beat % 4.0 >= 2.0);\n  let frequency = 440.0 * pow(2.0, (note - 69.0) / 12.0);\n  let phase = fract(time * 4.0);\n  let envelope = smoothstep(0.0, 0.02, phase) * exp(-phase * 5.0);\n  let tone = sin(6.2831853 * frequency * time) * envelope * 0.3;\n  return vec2f(tone, tone);\n}",
+      "channels": [
+        {
+          "kind": "none"
+        },
+        {
+          "kind": "none"
+        },
+        {
+          "kind": "none"
+        },
+        {
+          "kind": "none"
+        }
+      ],
+      "duration": 60,
+      "volume": 0.25
+    },
+    "passes": [
+      {
+        "id": "buffer-a",
+        "enabled": false,
+        "code": "fn mainImage(fragCoord: vec2f) -> vec4f {\n  let uv = fragCoord / iResolution.xy;\n  return vec4f(uv, 0.5 + 0.5 * sin(iTime), 1.0);\n}",
+        "channels": [
+          {
+            "kind": "none"
+          },
+          {
+            "kind": "none"
+          },
+          {
+            "kind": "none"
+          },
+          {
+            "kind": "none"
+          }
+        ]
+      },
+      {
+        "id": "buffer-b",
+        "enabled": false,
+        "code": "fn mainImage(fragCoord: vec2f) -> vec4f {\n  let uv = fragCoord / iResolution.xy;\n  return vec4f(uv, 0.5 + 0.5 * sin(iTime), 1.0);\n}",
+        "channels": [
+          {
+            "kind": "none"
+          },
+          {
+            "kind": "none"
+          },
+          {
+            "kind": "none"
+          },
+          {
+            "kind": "none"
+          }
+        ]
+      },
+      {
+        "id": "buffer-c",
+        "enabled": false,
+        "code": "fn mainImage(fragCoord: vec2f) -> vec4f {\n  let uv = fragCoord / iResolution.xy;\n  return vec4f(uv, 0.5 + 0.5 * sin(iTime), 1.0);\n}",
+        "channels": [
+          {
+            "kind": "none"
+          },
+          {
+            "kind": "none"
+          },
+          {
+            "kind": "none"
+          },
+          {
+            "kind": "none"
+          }
+        ]
+      },
+      {
+        "id": "buffer-d",
+        "enabled": false,
+        "code": "fn mainImage(fragCoord: vec2f) -> vec4f {\n  let uv = fragCoord / iResolution.xy;\n  return vec4f(uv, 0.5 + 0.5 * sin(iTime), 1.0);\n}",
+        "channels": [
+          {
+            "kind": "none"
+          },
+          {
+            "kind": "none"
+          },
+          {
+            "kind": "none"
+          },
+          {
+            "kind": "none"
+          }
+        ]
+      },
+      {
+        "id": "image",
+        "enabled": true,
+        "code": "// @shaderlab volume\nfn mainImage(pixel:vec2f)->vec4f{\n var ray=iViewDirection;\n var q=iCameraPosition+ray*iVolumeRange.x;\n let t=iTime*iParams[0].x;\n var color=vec3f(0.);\n var rmin=1.;\n for(var k=0;k<iSteps;k++){\n  let r=length(q);rmin=min(rmin,r);if(r<.16||r>1.02){break;}\n  let h=.045;\n  ray=normalize(ray-.085*h*q/pow(max(.15,r),3.));\n  q+=ray*h;\n  let a=atan2(q.z,q.x)-t/max(.1,r);\n  let disk=exp(-65.*abs(q.y+.11*q.z))*smoothstep(.18,.36,r)*(1.-smoothstep(.62,1.,r));\n  color+=disk*vec3f(1.5,.45,.12)*(.7+.3*sin(48.*r+3.*sin(a*6.)))*(.72+.56*q.x);\n }\n let stars=pow(fract(sin(dot(floor(ray*340.),vec3f(27.11,57.2,13.94)))*14231.),90.);\n color+=vec3f(1.,.65,.3)*exp(-140.*abs(rmin-.205))+select(vec3f(stars*.62),vec3f(0.),rmin<.16);\n return vec4f(color*iParams[1].x,1.);\n}",
+        "channels": [
+          {
+            "kind": "none"
+          },
+          {
+            "kind": "none"
+          },
+          {
+            "kind": "none"
+          },
+          {
+            "kind": "none"
+          }
+        ]
+      }
+    ],
+    "assets": [],
+    "preview": {
+      "mode": "scene",
+      "mesh": "sphere",
+      "scale": 0.75
+    },
+    "parameters": [
+      {
+        "slot": 0,
+        "kind": "float",
+        "name": "速度",
+        "value": 1,
+        "initial": 1,
+        "min": 0,
+        "max": 3,
+        "step": 0.05
+      },
+      {
+        "slot": 1,
+        "kind": "float",
+        "name": "亮度",
+        "value": 1,
+        "initial": 1,
+        "min": 0.1,
+        "max": 2.5,
+        "step": 0.05
+      }
+    ]
+  }
+}

@@ -1,11 +1,13 @@
+import {options,settings,sliders,labels,cameras,outputs,type Options} from '../../../web/src/sceneStyle.js';
+import {describeModel} from '../../../web/src/preparedModel.js';
 import {spatialMode,withSpatialMode} from '../../../web/src/spatialShader.js';
 import {passOf} from '../project';
 import {languageOf} from '../../../web/src/sourceLanguage.js';
-import {loadModel} from './import-model';
+import {reviewModel} from './model-preview';
 import { duplicateProject } from '../../../shared/dist/domain/library.js';
 import { StackLayout, ApplicationSettings, getFileAccess, File, Dialogs } from '@nativescript/core';
 import {modelBaseColor} from '../../../web/src/glb.js';
-import {transferPath,releaseTransfer} from './temporary';
+import {modelCache,transferPath,releaseTransfer} from './temporary';
 import { pickFile, dataUrl, writeBytes } from '../files';
 import { inspectProject, compactAssets, references, urls } from '../../../web/src/projectAnalysis.js';
 import { withControl } from '../../../shared/dist/domain/parameters.js';
@@ -138,7 +140,7 @@ function scene(u: StudioUI) {
   u.leave(() => clearInterval(timer));
   const change = async (edit: () => void) => {
     u.assert();
-    const old = { useModel:s.useModel,model: s.model, sky: s.sky, uv: s.uv, camera: s.camera, intensity: s.intensity };
+    const old = {view:s.view, useModel:s.useModel,model: s.model, sky: s.sky, uv: s.uv, camera: s.camera, intensity: s.intensity };
     try {
       edit();
       u.r.applyStudio();
@@ -155,9 +157,12 @@ function scene(u: StudioUI) {
     s.changed();
     u.show(scene);
   };
-  if(s.model)u.button('底色贴图 → Image 通道 0',async()=>{
-    const texture=s.model&&modelBaseColor(s.model);
-    if(!texture)throw Error('模型没有内嵌底色贴图');
+  if(s.model)u.label(describeModel(s.model));
+  if(s.view)u.button('模型变换、材质与空间着色',()=>u.show(sceneSettings));
+  const slot=s.model?u.select('glTF 贴图',['baseColorTexture','normalTexture','metallicRoughnessTexture','emissiveTexture','occlusionTexture'],'baseColorTexture'):undefined;
+  if(s.model)u.button('使用贴图 → Image 通道 0',async()=>{
+    const texture=s.model&&modelBaseColor(s.model,s.view.options.material,slot?.());
+    if(!texture)throw Error('当前材质没有所选贴图');
     const file=transferPath('base.'+texture.mime.slice(6));
     try{
       writeBytes(file,texture.bytes.slice());
@@ -170,7 +175,7 @@ function scene(u: StudioUI) {
     }finally{releaseTransfer(file)}
   });
   for (const [kind, label] of [
-    ['model', 'OBJ / GLB / glTF 模型'],
+    ['model', 'OBJ / GLB / glTF / STL / PLY / ZIP 模型'],
     ['sky', 'HDR 环境光'],
   ] as const) {
     u.button('载入 ' + label, async () => {
@@ -180,8 +185,8 @@ function scene(u: StudioUI) {
         const current=()=>!u.closed&&u.r.studio===s;
         if(!current())return;
         if(File.fromPath(f).size>64*1024*1024)throw Error('附件不能大于 64 MB');
-        const buf=kind==='model'?await loadModel(f,current):await getFileAccess().readBufferAsync(f);
-        if(current())await change(()=>{s[kind]=buf;if(kind==='model')s.useModel=true});
+        const buf=kind==='model'?await reviewModel(f,u.p.page,u.r,current):await getFileAccess().readBufferAsync(f);
+        if(buf&&current())await change(()=>{if(kind==='model')s.replaceModel(buf);else {s.sky=buf;s.view={...s.view,output:'PBR Base'}}});
       }finally{if(kind==='model')releaseTransfer(f)}
     });
     if (s[kind])
@@ -202,7 +207,7 @@ function scene(u: StudioUI) {
   const wire = u.toggle('线框', !spatial&&s.uv.wire);
   if(spatial){
     wire.isEnabled=false;
-    u.label('空间着色仅支持三角面，切回 Image 后可使用线框。');
+    u.label('空间着色可在网格检查中选择 Wire，Image 使用这里的线框开关。');
   }
   u.button('应用场景', () =>
     change(() => {
@@ -225,6 +230,55 @@ function scene(u: StudioUI) {
     s.simulator = gyro.text?.trim() ? (v as [number, number, number]) : undefined;
     u.r.reset();
   });
+}
+function sceneSettings(u:StudioUI){
+ const s=u.s,v=s.view,edit={...v.options},fields:(()=>void)[]=[];
+ const apply=(next:typeof v,camera=s.camera)=>{
+   const before=s.view,prev=s.camera;
+   try{s.view=next;s.camera=camera;u.r.applyStudio()}
+   catch(e){s.view=before;s.camera=prev;u.r.applyStudio();throw e}
+   s.changed();u.show(scene)
+ };
+ u.button('返回场景',()=>u.show(scene));
+ u.button('模型临时缓存',async()=>{
+   const size=await modelCache();
+   if(await Dialogs.confirm('未使用的模型副本 '+(size/1048576).toFixed(2)+' MiB，清理缓存？'))u.note('剩余 '+((await modelCache(true))/1048576).toFixed(2)+' MiB')
+ });
+ const gyroCamera=u.toggle('陀螺仪控制视角',v.gyroCamera);
+ u.button('居中并适配',()=>apply({...v,target:[0,0,0],options:{...v.options,x:0,y:0,z:0,scale:1},spin:0,path:undefined},{radius:3.6,theta:.45,phi:1.25}));
+ for(const [name,theta,phi] of cameras)u.button(name,()=>apply({...v,path:undefined,spin:0},{...s.camera,theta,phi}));
+ const current=()=>[s.camera.radius,s.camera.theta,s.camera.phi,v.fov];
+ u.button('记录相机起点',()=>{u.r.syncView();apply({...v,path:{start:current(),end:current(),duration:6}})});
+ if(v.path){
+ u.button('记录终点并播放',()=>{u.r.syncView();apply({...v,path:{...v.path!,end:current()}})});
+ u.button('关闭路径动画',()=>apply({...v,path:undefined}));
+ }
+ const duration=v.path?u.input('往返周期（秒）',v.path.duration):undefined;
+ const fov=u.input('FOV °',v.fov),spin=u.input('自动旋转 °/s',v.spin),power=u.input('主光强度',v.intensity);
+ const color=u.input('主光颜色 #RRGGBB',v.color),dir=v.direction.map((x,i)=>u.input('光方向 '+'XYZ'[i],x));
+ const output=u.select('材质模式',outputs,v.output);
+ const env=u.select('环境预设（已载入 HDR 优先）',['None','Studio','Ice','Dusk'],v.skyPreset??'None');
+ const maps={...v.maps};
+ const ids=['none',...u.app.state.project.passes.filter(p=>p.enabled).map(p=>p.id)];
+ for(const k of Object.keys(v.maps) as (keyof typeof maps)[]){
+   const value=u.select('PBR Multi · '+k,ids,v.maps[k]);fields.push(()=>{maps[k]=value()})
+ }
+ u.label('模型、检查与后期','section');
+ if(!u.r.spatialOutput)u.label('切换到 Surface 或 Volume 后可以使用网格检查与空间后期。');
+ for(const k of Object.keys(settings) as (keyof typeof settings)[]){
+   const list:readonly string[]=settings[k],value=u.select(labels[k],list,list[edit[k]]);fields.push(()=>{edit[k]=list.indexOf(value())})
+ }
+ for(const k of Object.keys(sliders) as (keyof typeof sliders)[]){
+   const f=u.input(labels[k],edit[k]),[,min,max]=sliders[k];
+   fields.push(()=>{edit[k]=number(f,min,max)})
+ }
+ u.button('应用',()=>{
+   fields.forEach(f=>f());
+   const direction=dir.map(f=>number(f));
+   if(!/^#[a-f0-9]{6}$/i.test(color.text)||Math.hypot(...direction)<.0001)throw Error('请检查灯光颜色和方向');
+   apply({...v,gyroCamera:gyroCamera.checked,maps,output:output(),skyPreset:env()==='None'?undefined:env(),options:options(edit),direction,color:color.text,intensity:number(power,0,100),spin:number(spin,-3600,3600),fov:number(fov,15,110),path:v.path&&duration?{...v.path,duration:number(duration,.1,3600)}:undefined})
+ });
+ u.button('重置模型与后期',()=>apply({...v,options:options()}));
 }
 function controls(u: StudioUI) {
   const type = u.select('类型', ['vec2', 'vec3', 'vec4', 'direction', 'angle', 'enum', 'gradient'] as const, 'vec2');

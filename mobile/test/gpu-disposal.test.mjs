@@ -8,7 +8,7 @@ import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
 import {FrameRate} from '../../shared/dist/views/frame-rate.js';
-const sphereFixture={targetSpec,animationSignature,usesGyro,orientPreviewSphere,createSphere3D:()=>({getTextureCoordinatesForChannel:()=>null})};
+const sphereFixture={compileRenderPipeline:(device,descriptor)=>device.createRenderPipelineAsync(descriptor),cameraFacing:()=>null,targetSpec,animationSignature,usesGyro,orientPreviewSphere,createSphere3D:()=>({getTextureCoordinatesForChannel:()=>null})};
 
 test('final GPU disposal destroys resources before the host destroys the device, without a deferred fence',()=>{
  const destroyed=[],exports={};let fences=0;
@@ -144,7 +144,7 @@ test('application compile hands off an independent snapshot without validating o
 });
 
 test('embedded preview compilation leaves the caller GUI scene active; standalone keeps scene selection',()=>{
- const exports={},noop=class{},switches=[],fake={SphericalTransform3D:noop,BasicMaterial:noop,KeyboardState:noop,LiveCamera:noop,OrbitControl:noop,
+ const exports={},noop=class{},switches=[],fake={SphericalTransform3D:noop,BasicMaterial:noop,KeyboardState:noop,LiveCamera:class{configure(){}},OrbitControl:noop,
   ...sphereFixture,createBox3D:()=>({}),createTorus3D:()=>({})};
  const js=ts.transpileModule(readFileSync(new URL('../src/gpu-runtime.ts',import.meta.url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
  vm.runInNewContext(js,{exports,require:name=>name.endsWith('/frame-rate.js')?{FrameRate}:fake});

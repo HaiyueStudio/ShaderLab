@@ -42,7 +42,7 @@ const report=await runEditorBrowserScenario({root,route:'mobile/artifacts/gpu/in
    }
    return results;
  }).toString()+')(nativeGraph)');
- assert.equal(posters.length,12);
+ assert.equal(posters.length,24);
  for(const {id,url,colors} of posters){
    writeFileSync(resolve(out,id+'.png'),Buffer.from(url.split(',')[1],'base64'));
    assert.ok(colors>64,id+' has '+colors+' colors');
@@ -147,6 +147,32 @@ const report=await runEditorBrowserScenario({root,route:'mobile/artifacts/gpu/in
  }
  assert.equal(hits.later[0],0);
  assert.equal(hits.frames,1);
+ const spatialTools=await evaluate('('+(async function(g){
+   const p=g.spatialExamples().find(x=>x.id==='space-chrome').project,r=g.runtime;
+   const s=r.studio=new g.NativeStudio(p.id,()=>{});
+   const colors=async ()=>{
+     r.renderLiveFrame(30);
+     const {pixels}=await r.readImage();
+     return new Set(new Uint32Array(pixels.buffer)).size;
+   };
+   const results=[];
+   try{
+     await g.compile(p);
+     r.setMSAA(true);
+     for(const inspect of [0,1,2,3,4,5,6,7,8,9,10,11]){
+       Object.assign(s.view.options,{inspect,face:2,blend:1,ry:22,exposure:.87,shadow:.25,tone:1});
+       r.applyStudio();
+       results.push(await colors());
+     }
+     const vol=g.spatialExamples().find(x=>x.id==='space-nebula').project;
+     await g.compile(vol);
+     s.view.options.inspect=0;s.view.options.blend=0;s.view.shape='capsule';
+     r.applyStudio();
+     results.push(await colors());
+     return results;
+   }finally{r.setMSAA(false);r.studio=undefined}
+ }).toString()+')(nativeGraph)');
+ assert.ok(spatialTools.length===13&&spatialTools.every(n=>n>1),JSON.stringify(spatialTools));
  const templates=await evaluate('('+(async function(g){
   const results=[];
   for(let i=0;i<g.designs.length;i++){

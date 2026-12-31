@@ -41,17 +41,48 @@ Web 独立安装只选择 Web 工作区，跳过安装脚本。日常验证可�
 
 ## 三维着色与模型导入
 
-在预览区的几何体列表选择「上传模型…」，或把 OBJ、GLB、glTF 2.0 拖入预览。网页端可同时选择或拖入一个 glTF 及其 BIN、PNG、JPEG、WebP 附件，App 端按提示选择附件。文件只在本地处理，不会自动访问外部链接。推荐用单个 GLB 跨端传递。
+在网页预览区的几何体列表选择「上传模型…」，也可以把模型和附件一起拖入预览。App 从几何体列表选文件，或在创作工作台打开「场景、UV 与手势」。App 会先显示可旋转的线框预览，确认后再替换当前模型。两端都在本地处理，导入中可取消。跨端传递推荐单个 GLB 或 ZIP。
 
-- 支持静态三角网格，合并后上限 32 MiB、50 万顶点、50 万三角面。导入会合并节点变换、居中并等比缩放，自动补齐缺失的法线和投影 UV。OBJ 多边形按扇形拆分，凹多边形请先三角化。暂不解析 MTL、骨骼动画、Draco 和 Meshopt 压缩。
-- 默认保留现有 Shader 和纹理通道。在材质面板可把 glTF 的第一张内嵌底色贴图绑定到 Image 通道 0。导入的模型用于预览几何体，不会复现原软件的整套材质。
-- 编辑 WGSL 的 Image 时，网页端可用预览区下方的模式菜单，App 端可在创作工作台的场景工具中切换。选择 Image 会移除模式标记，已有三维变量需自行改写。
-- `// @shaderlab surface` 直接处理三角形片元，传给 `mainImage` 的像素坐标为 `iUV * iResolution.xy`。可读取 `iPosition`、`iWorldPosition`、`iNormal`、`iCameraPosition` 和从相机指向表面的 `iViewDirection`。网格已烘焙到统一坐标系，因此局部位置和世界位置一致。
-- `// @shaderlab volume` 使用屏幕坐标，增加 HDR 辉光合成。用 `iVolumeRange.xy` 获取视线的进出距离，按 `iSteps` 控制采样开销。内置立方体使用半边长 0.8 的盒子，其余使用单位球。自定义网格仅用作裁剪轮廓，如需精确体积边界请在 WGSL 中定义求交函数。
-- 两种模式都可读取射线命中的 `iHitPosition`、`iHitNormal`、`iHitUV`。仅在 `iHover > 0.5` 时使用这些值。移动鼠标或触摸「等离子闪电球」可以吸引电弧，点击增强放电，拖动旋转相机。首页「3D 交互教程」提供三个可直接修改的练习。
-- 切换到内置几何体后，保存作品仍保留已导入的模型。可在材质或场景面板显式移除模型。网页「我的作品」悬停时加载保存的三维场景，当前使用的模型超过 4 MiB 时保留静态封面。
-- Surface 和 Volume 使用实体三角面并保留 UV 变换。线框偏好会在切回 Image 后生效。新录制会保存每帧在模型上的命中点、法线和 UV，回放和导出按录制时的落点重现交互。旧录制仍可读取，其中没有的命中信息无法恢复。
-- 自定义模型请用完整工程包保存和交换。`.hyshader` 保存源码和内置几何体选择。三维着色可导出图像、帧序列或视频，现有 HYA 实时效果播放器缺少三维输入，不能直接播放这两种模式。
+### 文件与材质
+
+- 支持 OBJ、GLB、glTF 2.0、STL 和带面的 PLY。ZIP 放一个模型和对应附件，文件名应唯一。ZIP 最多 256 项，解压总量最多 32 MiB。单个源模型和合并后的 GLB 各限 32 MiB，合并后的几何体最多 50 万顶点、50 万三角面。
+- OBJ 可带 MTL，支持 `usemtl`、`Kd` 和 `map_Kd`。glTF 支持外置 BIN、PNG、JPEG、WebP 附件和 Draco、Meshopt 压缩的静态三角网格。网页一起选取附件，App 按提示添加。不会自动访问外部链接。OBJ 和 PLY 多边形按扇形拆分，凹多边形请先三角化。
+- 节点变换会烘焙到顶点并统一居中缩放，缺少法线或 UV 时自动生成。导入报告列出几何体规模、顶点属性、估算内存和警告。只显示静态网格，骨骼、动画与原软件完整材质不参与播放。
+- 在网页材质面板或 App「模型变换、材质与空间着色」调整位置、旋转、缩放、法线与 UV 投影。材质和子网格 ID 从 0 开始，-1 显示全部。可选择底色、法线、金属粗糙度、自发光或遮蔽贴图放入 Image 通道 0。普通 Image 支持 Basic、UV Grid 和 PBR 输出，可为 PBR Multi 分配不同 Pass。
+- 切换内置几何体会保留导入文件，可在场景面板显式移除。跨端保存自定义模型请用完整工程包。`.hyshader` 只保存源码及内置几何体选择。空间着色可导出图像、帧序列或视频，当前 HYA 播放器缺少三维输入。
+
+### WGSL 三维入口
+
+在 Image 的第一行写入模式标记，或使用编辑器中的模式菜单。下面的代码沿顶点法线做周期位移，并用世界空间法线着色。
+
+```wgsl
+// @shaderlab surface
+fn mainVertex(position:vec3f, normal:vec3f, uv:vec2f) -> vec3f {
+  return position + .055 * normal * sin(12. * position.y + 3. * iTime);
+}
+fn mainImage(p:vec2f) -> vec4f {
+  return vec4f(.5 + .5 * iWorldNormal, 1.);
+}
+```
+
+- Surface 逐三角形着色，`mainImage` 收到 `iUV * iResolution.xy`。可选入口 `mainVertex` 接收模型变换后的位置、法线和 UV，返回世界空间位置。启用位移后片元法线由导数估算。
+- `iLocalPosition` 为导入居中缩放后的局部坐标。`iPosition` 和 `iWorldPosition` 为世界坐标。另有 `iModelMatrix`、`iViewMatrix`、`iProjectionMatrix`、`iBoundsMin/Max`、`iUV1`、`iTangent`、`iBitangent`、`iVertexColor`、`iMaterialID`、`iSubmeshID`、`iLightDirection` 和 `iLightColor`。
+- `// @shaderlab volume` 使用屏幕坐标，支持 HDR 辉光。沿 `iCameraPosition + t * iViewDirection` 在 `iVolumeRange.xy` 之间积分，按 `iSteps` 控制开销。原始球体和立方体使用解析求交，其他网格用可见表面和最远背面估计单段区间。推荐封闭、朝向一致的网格，凹形或分离网格可能填充空隙。`iSceneDepth` 是背面深度纹理，`iBackDepth` 为当前像素的非线性深度，`iScreenUV` 原点在左上。
+- 当 `iHover > .5` 时，可读取 `iHitPosition`、`iHitNormal`、`iHitUV`、`iHitDistance`、`iPreviousHitPosition` 和 `iHitVelocity`。射线拾取、包围盒与法线辅助线基于顶点着色前的网格。录制保留命中坐标，回放时可重现交互。App 轻触触发，长按拖动绘制，直接拖动旋转，双指平移和缩放。
+- 网格检查可切换 UV、法线颜色、位置、深度、线框、顶点色、材质、地面网格、坐标轴、包围盒与法线方向。选 Shader 恢复作品。空间后期可调曝光、色调映射、辉光、反射、折射、菲涅尔边缘光与接触阴影。反射和折射使用程序化天空，接触阴影用屏幕空间深度近似。
+
+### 官方三维示例
+
+在三维示例区可直接打开和编辑。已有 12 个示例之外，新增以下 12 个项目。
+
+| 示例 | 适合尝试的操作 |
+| --- | --- |
+| 等离子闪电球 Pro、交互式能量护盾、触摸绘光 | 点击球面，拖动观察放电、冲击波和 Buffer A 轨迹 |
+| 液态铬金属、音频生命体 | 修改顶点位移幅度，或接入音频频谱 |
+| 全息扫描、数字消散、魔法符文方块 | 替换几何体，比较世界坐标、裁剪、顶点色与面朝向 |
+| 熔岩雕塑、星云容器、黑洞引力透镜、水晶能量核心 | 尝试封闭模型，调整体积步数或观察折射光路 |
+
+维护示例时，先运行 `npm run build` 和 `npm run test:gpu -w ./mobile`，再运行 `node scripts/space-demos.mjs` 同步网页发布文件和 App 封面。用 `node scripts/space-demos.mjs --check` 检查发布文件。
 
 ## 草稿、历史与编辑转换
 

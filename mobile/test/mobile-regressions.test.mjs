@@ -120,7 +120,10 @@ test('F077 automatic compile and scale stay guarded until an explicit command in
   assert.equal(editor.guarded, true);
 });
 test('F078 source-only history restore pairs draft and checkpoint with their own scene data', async () => {
-  const { NativeStudio } = load('studio', load('../../web/src/portablePack', { crc32, utf8Bytes }));
+  const { NativeStudio } = load('studio', {
+    ...load('../../web/src/portablePack', { crc32, utf8Bytes }),
+    ...load('../../web/src/sceneStyle'),
+  });
   const studio = new NativeStudio('p', () => {}),
     buttons = [];
   studio.camera.radius = 3;
@@ -141,6 +144,7 @@ test('F078 source-only history restore pairs draft and checkpoint with their own
     }
   }
   const { showNativeHistory } = load('platform/recovery', {
+    warmModel: async (bytes) => bytes,
     StackLayout: View,
     TextView: View,
     TextField: View,
@@ -436,7 +440,7 @@ test('model worker transfers are released on success, failed copy, picker cancel
           : job.copy
             ? { count: 0 }
             : job.attachment
-              ? { count: 5 }
+              ? { count: 6 }
               : { need: 'mesh.bin' };
       queueMicrotask(() => this.onmessage({ data }));
     }

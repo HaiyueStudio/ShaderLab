@@ -1,3 +1,4 @@
+import {showcase,trailBuffer} from './showcase.js';
 import { plasmaPaths, plasmaVolume } from './plasma.js';
 import { createProject, passOf, type PreviewMesh } from './model.js';
 import type { Example } from './examples.js';
@@ -176,7 +177,7 @@ const templates: [string, string, PreviewMesh, SpatialMode, string, string][] = 
   ],
 ];
 export function spatialExamples(): Example[] {
-  return templates.map(([id, name, mesh, mode, description, body], index) => {
+  return [...templates,...showcase].map(([id, name, mesh, mode, description, body], index) => {
     const project = createProject(name);
     project.id = 'example-space-' + id;
     project.description = description;
@@ -186,7 +187,13 @@ export function spatialExamples(): Example[] {
       { slot: 0, kind: 'float', name: '速度', value: 1, initial: 1, min: 0, max: 3, step: 0.05 },
       { slot: 1, kind: 'float', name: '亮度', value: 1, initial: 1, min: 0.1, max: 2.5, step: 0.05 },
     ];
-    if (id === 'plasma') {
+    if(id==='resonance')project.parameters.push({slot:2,kind:'float',name:'振幅',value:.3,initial:.3,min:0,max:1,step:.01});
+    if(id==='lightpaint'){
+      const paths=passOf(project,'buffer-a');paths.enabled=true;paths.code=trailBuffer;
+      paths.channels[0]={kind:'buffer',pass:'buffer-a'};passOf(project,'image').channels[0]={kind:'buffer',pass:'buffer-a'};
+      project.tabs=['image','buffer-a'];
+    }
+    if (id === 'plasma'||id==='plasma-pro') {
       const paths = passOf(project, 'buffer-a');
       paths.enabled = true;
       paths.target = { width: 64, height: 14, format: 'rgba16float' };

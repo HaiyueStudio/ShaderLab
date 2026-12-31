@@ -1,3 +1,4 @@
+import {sceneView,type SceneView} from '../../web/src/sceneStyle.js';
 import type { VersionFiles } from '../../shared/dist/application/project-archive.js';
 import type { KeyboardState } from '../../web/src/keyboardTexture.js';
 import type { GyroVector } from '../../shared/dist/domain/gyroscope.js';
@@ -7,6 +8,10 @@ export { pack, unpack, validateTrack, type NativeFrame, type Take } from '../../
 export const defaults = (): Transform => ({ x: 1, y: 1, u: 0, v: 0, angle: 0, wire: false });
 export class PointerState {
   private points = new Map<number, [number, number]>();
+  center(){
+    if(this.points.size!==2)return;
+    const [a,b]=this.points.values();return [(a[0]+b[0])/2,(a[1]+b[1])/2] as const;
+  }
   private start = 0;
   private angle = 0;
   pressure = 0;
@@ -79,8 +84,14 @@ export class NativeStudio {
   readonly pointer = new PointerState();
   camera = { radius: 3.6, theta: 0.45, phi: 1.25 };
   uv = defaults();
+  view=sceneView();
   useModel=true;
   model?: ArrayBuffer;
+  replaceModel(bytes:ArrayBuffer){
+    this.model=bytes;
+    this.useModel=true;
+    this.view={...this.view,options:{...this.view.options,part:-1,material:-1}};
+  }
   sky?: ArrayBuffer;
   intensity = 1;
   takes: Take[] = [];
@@ -107,7 +118,7 @@ export class NativeStudio {
   }
   snapshot(): VersionFiles {
     const saved = {
-      useModel:this.useModel,
+      view:sceneView(this.view),useModel:this.useModel,
       camera: { ...this.camera },
       uv: { ...this.uv },
       intensity: this.intensity,
@@ -120,7 +131,7 @@ export class NativeStudio {
     if (!files.saved) {
       if (part === 'all' || part === 'scene') {
         this.camera = { radius: 3.6, theta: 0.45, phi: 1.25 };
-        this.useModel=true;
+        this.view=sceneView();this.useModel=true;
         this.model = this.sky = undefined;
         this.intensity = 1;
       }
@@ -134,7 +145,7 @@ export class NativeStudio {
       return;
     }
     const saved = files.saved as {
-      useModel?:boolean;
+      view?:SceneView;useModel?:boolean;
       camera: { radius: number; theta: number; phi: number };
       uv: Transform;
       index: number;
@@ -146,13 +157,17 @@ export class NativeStudio {
         ? unpack(saved.takes ?? [], (files.track as ArrayBuffer) ?? new ArrayBuffer(0))
         : undefined;
     if (part === 'all' || part === 'scene') {
+      this.view=sceneView(saved.view,!!files.sky);
       this.camera = { ...saved.camera };
       this.useModel=saved.useModel!==false;
       this.model = files.model as ArrayBuffer | undefined;
       this.sky = files.sky as ArrayBuffer | undefined;
       this.intensity = saved.intensity ?? 1;
     }
-    if (part === 'all' || part === 'material') this.uv = { ...defaults(), ...saved.uv };
+    if (part === 'all' || part === 'material') {
+      this.uv = { ...defaults(), ...saved.uv };
+      if(part==='material'){const {options,maps,output}=sceneView(saved.view,!!files.sky);Object.assign(this.view,{options,maps,output})}
+    }
     if (takes) {
       this.stop();
       this.index = takes[saved.index] ? saved.index : 0;

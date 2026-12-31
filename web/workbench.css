@@ -550,3 +550,19 @@ body:has(#tutorial-drawer[open]) {overflow:hidden}
 #shader-space {width:104px;flex:none}
 #scene-controls {container-type:inline-size}
 @container (max-width:390px) {#scene-controls span {display:none}}
+
+.model-progress[open] {
+  display: grid;
+  gap: 14px;
+  width: min(320px, 80vw);
+  padding: 22px;
+  background: #101923;
+  color: #ecf6ff;
+  border: 1px solid #294154;
+  border-radius: 14px;
+  box-shadow: 0 20px 70px #0009;
+}
+.model-progress::backdrop { background: #03091180; }
+.model-progress progress { width: 100%; accent-color: #50deff; }
+.model-progress span { color: #a7bed0; font-size: 13px; }
+.model-progress button { justify-self: end; cursor: pointer; padding: 6px 16px; border-radius: 8px; background: #204454; color: #ecfaff; border: 1px solid #40738a; }

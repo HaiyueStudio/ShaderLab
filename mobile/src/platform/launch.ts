@@ -29,7 +29,7 @@ export function dropFiles(view: View, receive: (file: string) => void) {
         } finally {
           rows?.close();
         }
-        const ext = /\.(glb|gltf|obj|hyshader|png|jpe?g|webp)$/i.exec(name)?.[0];
+        const ext = /\.(glb|gltf|obj|ply|stl|zip|hyshader|png|jpe?g|webp)$/i.exec(name)?.[0];
         if (!ext) throw Error('请拖入 OBJ、glTF、GLB、图片或 .hyshader 工程');
         const id = ++request;
         void copyModel(uri.toString(), 'drop' + ext, () => request === id)

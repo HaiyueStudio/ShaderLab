@@ -8,12 +8,15 @@ type NodeData = {
 };
 type Primitive = {
   mode?: number;
+  material?: number;
   attributes: Record<string, number>;
   indices?: number;
   extensions?: Record<string, unknown>;
 };
 type SceneFile = {
   scene?: number;
+  accessors?: { type: string }[];
+  materials?: { pbrMetallicRoughness?: { baseColorFactor?: number[] } }[];
   scenes?: { nodes: number[] }[];
   nodes?: NodeData[];
   meshes: { primitives: Primitive[] }[];
@@ -53,7 +56,10 @@ export function mergeScene(doc: SceneFile, read: (index: number, size: number) =
     uv: number[] = [],
     norm: number[] = [],
     indices: number[] = [];
-  let visits = 0;
+  let visits = 0,
+    part = 0;
+  // RGBA, tangent XYZW, secondary UV, material and submesh.
+  const extra: number[] = [];
   function emit(p: Primitive, m: Matrix) {
     if ((p.mode ?? 4) !== 4 || p.extensions?.KHR_draco_mesh_compression) throw Error('Expected uncompressed triangles');
     const vertices = read(p.attributes.POSITION!, 3),
@@ -63,6 +69,22 @@ export function mergeScene(doc: SceneFile, read: (index: number, size: number) =
       count = vertices.length / 3;
     if (base + count > 500000 || (tex && tex.length !== count * 2) || (n && n.length !== vertices.length))
       throw Error('GLB vertex limit or attribute mismatch');
+    const material = p.material ?? 0;
+    if (!Number.isInteger(material) || material < 0 || material > 65535 || part > 65535)
+      throw Error('无效材质或子网格编号');
+    const colorId = p.attributes.COLOR_0,
+      cs = colorId !== undefined && doc.accessors?.[colorId]?.type === 'VEC4' ? 4 : 3;
+    const attr = (key: string, size: number) => {
+      const id = p.attributes[key];
+      if (id === undefined) return;
+      const data = read(id, size);
+      if (data.length !== count * size) throw Error('顶点属性数不匹配 ' + key);
+      return data;
+    };
+    const colors = attr('COLOR_0', cs),
+      tangent = attr('TANGENT', 4),
+      second = attr('TEXCOORD_1', 2);
+    const factor = doc.materials?.[material]?.pbrMetallicRoughness?.baseColorFactor;
     const idx = p.indices === undefined ? null : read(p.indices, 1),
       length = idx?.length ?? count;
     if (length % 3 || indices.length + length > 1500000) throw Error('Invalid GLB triangle count');
@@ -76,12 +98,27 @@ export function mergeScene(doc: SceneFile, read: (index: number, size: number) =
     for (let i = 0; i < vertices.length; i += 3) {
       for (let j = 0; j < 3; j++)
         pos.push(m[j]! * vertices[i]! + m[j + 4]! * vertices[i + 1]! + m[j + 8]! * vertices[i + 2]! + m[j + 12]!);
+      const k = i / 3;
+      for (let j = 0; j < 4; j++)
+        extra.push(colors ? (j < cs ? colors[k * cs + j]! : 1) : Number.isFinite(factor?.[j]) ? factor![j]! : 1);
+      for (let j = 0; j < 3; j++)
+        extra.push(
+          tangent ? m[j]! * tangent[k * 4]! + m[j + 4]! * tangent[k * 4 + 1]! + m[j + 8]! * tangent[k * 4 + 2]! : 0,
+        );
+      extra.push(
+        (tangent?.[k * 4 + 3] ?? 1) * Math.sign(det),
+        second?.[k * 2] ?? tex?.[k * 2] ?? 0,
+        second?.[k * 2 + 1] ?? tex?.[k * 2 + 1] ?? 0,
+        material,
+        part,
+      );
       if (n) {
         const q = u.map((t, j) => (t * n[i]! + v[j]! * n[i + 1]! + w[j]! * n[i + 2]!) / det),
           scale = Math.hypot(...q) || 1;
         norm.push(...q.map((x) => x / scale));
       } else norm.push(NaN, NaN, NaN);
     }
+    part++;
     if (tex) for (const value of tex) uv.push(value);
     else for (let i = 0; i < count; i++) uv.push(NaN, NaN);
     for (let i = 0; i < length; i++) {
@@ -108,6 +145,7 @@ export function mergeScene(doc: SceneFile, read: (index: number, size: number) =
   } else for (const mesh of doc.meshes) for (const p of mesh.primitives) emit(p, identity);
   if (!pos.length || !pos.every((v) => Number.isFinite(Math.fround(v)))) throw Error('Invalid GLB positions');
   return {
+    extra: new Float32Array(extra),
     positions: new Float32Array(pos),
     indices: new Uint32Array(indices),
     normals: new Float32Array(norm),
