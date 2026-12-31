@@ -106,6 +106,7 @@ test('Web export opens in App archive and imports back into Web with keyboard an
         { ids: { next: () => crypto.randomUUID() }, clock: { nowISO: () => new Date().toISOString() } },
       );
     };
+  p.preview.mesh="box";
   const scene = { saved: { radius: 3, theta: 0.1, phi: 1, env: 1, uv: m.defaults() } };
   const frame = { ...basic, keyboard: new Uint8Array(96), acc: [1, 2, 3], rotation: [4, 5, 6] };
   frame.keyboard[1] = 4;
@@ -124,6 +125,7 @@ test('Web export opens in App archive and imports back into Web with keyboard an
   assert.deepEqual(files.track[0].keys, [10]);
   assert.deepEqual(files.track[0].acc, [1, 2, 3]);
   assert.equal(files.saved.theta, 0.1);
+  assert.equal(files.saved.shape, 'box');
 });
 test('debug lens marks invalid floats and preserves source pixels', () => {
   const data = { width: 1, height: 1, pixels: Uint8Array.of(12, 13, 14, 255), raw: Float32Array.of(0, 0, NaN, 1) };

@@ -1,3 +1,4 @@
+import {spatialHeader,spatialInit,spatialMode} from './spatialShader.js';
 import {parameterAnimation} from '../../shared/dist/domain/automation.js';
 import type {ShaderParameter} from '../../shared/dist/domain/parameters.js';
 import type { RenderPass, CodeId } from './model.js';
@@ -72,7 +73,8 @@ export function wrapShader(pass: RenderPass, common = '', parameters?:readonly S
       `fn channel${index}(uv: vec2f) -> vec4f { return textureSampleLevel(iChannel${index}, iSampler, vec2f(uv.x, 1.0 - uv.y), 0.0); }`,
       `fn channel${index}(direction: vec3f) -> vec4f { return textureSampleLevel(iChannel${index}, iSampler, direction, 0.0); }`);
   });
-  const prefix = header + VERTEX + '\n';
+  const space=studio&&pass.id==='image'?spatialMode(pass.code):undefined;
+  const prefix = header + (space?spatialHeader:VERTEX) + '\n';
   const suffix = pass.id === 'sound' ? `
 @fragment fn hy_fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
   let base = bitcast<u32>(hy_uniforms.timing.x);
@@ -87,7 +89,8 @@ export function wrapShader(pass: RenderPass, common = '', parameters?:readonly S
   ${commonInit ? commonInit + '(vec2f(0.0));' : ''}
   return vec4f(mainSound(i32(index), iTime), 0.0, 1.0);
 }` : `
-@fragment fn hy_fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
+@fragment fn hy_fragment(${space?'hy_surface:HySurface':'@builtin(position) position: vec4f'}) -> @location(0) vec4f {
+  ${space?'let position=hy_surface.clip;'+spatialInit:''}
   iResolution = hy_uniforms.resolutionTime.xyz;
   iTime = hy_uniforms.resolutionTime.w${startTime?' + '+startTime+'f':''};
   iTimeDelta = hy_uniforms.timing.x;
@@ -104,7 +107,7 @@ export function wrapShader(pass: RenderPass, common = '', parameters?:readonly S
   }
   for (var hy_param = 0u; hy_param < 8u; hy_param++) { iParams[hy_param] = hy_uniforms.params[hy_param]; } ${parameterAnimation(parameters)}
   ${commonInit ? commonInit + '(vec2f(position.x, iResolution.y - position.y));' : ''}
-  return mainImage(vec2f(position.x, iResolution.y - position.y));
+  return mainImage(${space==='surface'?'iUV*iResolution.xy':'vec2f(position.x, iResolution.y - position.y)'});
 }`;
   const commonPrefix = common ? common + '\n' : '';
   const commonOffset = prefix.split('\n').length - 1;

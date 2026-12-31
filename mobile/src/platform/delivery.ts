@@ -332,13 +332,16 @@ export function queue(u: StudioUI) {
       start: p.timing.startFrame,
       state: '等待',
     };
-    const input = replay.checked ? u.s.snapshot() : undefined;
+    u.r.syncView();
+    const input = u.s.snapshot();
+    const recordInput=replay.checked, includeModel=u.s.useModel;
     await db.run(async (tx) => {
       const jobs = ((await tx.get(key)) as Job[] | undefined) ?? [];
       if (jobs.length >= 16) throw Error('请先清理已完成任务');
       await tx.set(key, [...jobs, job]);
-      await tx.set('snapshot:' + id, { doc, saved: input?.saved });
-      if (input?.track) await tx.set('binary:' + id, input.track);
+      await tx.set('snapshot:' + id, { doc, saved: input.saved, recordInput });
+      if(input.model&&includeModel)await tx.set('binary:model:'+id,input.model);
+      if (recordInput&&input.track) await tx.set('binary:' + id, input.track);
     });
     u.show(queue);
   });
@@ -360,17 +363,23 @@ export function queue(u: StudioUI) {
       if (cancelled()) throw Error('已中止，可重试');
     };
     try {
-      const { doc, saved, track } = await db.run(async (tx) => ({
-        ...((await tx.get('snapshot:' + id)) as { doc: ShaderProject; saved?: unknown }),
+      const { doc, saved, track, model, recordInput } = await db.run(async (tx) => ({
+        ...((await tx.get('snapshot:' + id)) as { doc: ShaderProject; saved?: unknown;recordInput?:boolean }),
         track: await tx.get('binary:' + id),
+        model: await tx.get('binary:model:' + id),
       }));
       if (!doc) throw Error('工程快照缺失');
       check();
       await u.r.isolated(doc, async (r) => {
         const s = (r.studio = new NativeStudio(doc.id, () => {}));
         if (saved) {
-          s.restore({ saved, track });
-          s.replay = true;
+          s.restore({saved,model},'scene');
+          s.restore({saved},'material');
+          if(recordInput!==false){
+            s.restore({saved,track},'input');
+            s.replay=true;
+          }
+          r.applyStudio();
         }
         r.setExportSize(spec);
         const feedback = exportPlan(doc.passes, spec, job.start / spec.fps, r.bufferFormat).replay > 1;
@@ -494,6 +503,7 @@ export function queue(u: StudioUI) {
             );
             await tx.remove('snapshot:' + j.id);
             await tx.remove('binary:' + j.id);
+            await tx.remove('binary:model:' + j.id);
           });
           if (j.file && File.exists(j.file)) await File.fromPath(j.file).remove();
           u.show(queue);

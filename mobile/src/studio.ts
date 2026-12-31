@@ -79,6 +79,7 @@ export class NativeStudio {
   readonly pointer = new PointerState();
   camera = { radius: 3.6, theta: 0.45, phi: 1.25 };
   uv = defaults();
+  useModel=true;
   model?: ArrayBuffer;
   sky?: ArrayBuffer;
   intensity = 1;
@@ -106,6 +107,7 @@ export class NativeStudio {
   }
   snapshot(): VersionFiles {
     const saved = {
+      useModel:this.useModel,
       camera: { ...this.camera },
       uv: { ...this.uv },
       intensity: this.intensity,
@@ -118,6 +120,7 @@ export class NativeStudio {
     if (!files.saved) {
       if (part === 'all' || part === 'scene') {
         this.camera = { radius: 3.6, theta: 0.45, phi: 1.25 };
+        this.useModel=true;
         this.model = this.sky = undefined;
         this.intensity = 1;
       }
@@ -131,6 +134,7 @@ export class NativeStudio {
       return;
     }
     const saved = files.saved as {
+      useModel?:boolean;
       camera: { radius: number; theta: number; phi: number };
       uv: Transform;
       index: number;
@@ -143,6 +147,7 @@ export class NativeStudio {
         : undefined;
     if (part === 'all' || part === 'scene') {
       this.camera = { ...saved.camera };
+      this.useModel=saved.useModel!==false;
       this.model = files.model as ArrayBuffer | undefined;
       this.sky = files.sky as ArrayBuffer | undefined;
       this.intensity = saved.intensity ?? 1;

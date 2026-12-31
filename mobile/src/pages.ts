@@ -2,7 +2,7 @@ import {remedy} from './authoring'
 import {withTransfer,releaseTransfer} from './platform/temporary'
 import {bindAppearance} from './platform/appearance'
 import {dropFiles,indexProjects,widgetAvailable,widgetSnapshot,type Launch} from './platform/launch'
-import {getFileAccess} from '@nativescript/core'
+import {loadModel} from './platform/import-model'
 import {QuickControls} from './platform/quick-controls'
 import {design,designs,daily} from './creative'
 import {PRACTICE_STORAGE,PRACTICE_CHALLENGES,parsePracticeRecords} from '../../shared/dist/domain/practice.js'
@@ -69,6 +69,7 @@ import { NativeRenderHost, NativeTouchInput, NativeCanvasTextures } from '@haiyu
 import { NativeDesktopInput } from '@haiyue/native/input/desktop';
 import { savePhoto } from '@haiyue/native/media';
 import { createProject, parseProject, passOf, PASS_IDS, PASS_LABELS, PREVIEW_SCALES, CUBE_FACES, CUBE_FACE_LABELS, cameraFacing, codeOf, type CodeId, type ShaderLanguage, type ShaderProject, type Channel, type BufferId, type PassId } from './project';
+import { spatialExamples, spatialLessons } from '../../web/src/spatialExamples.js';
 import { examples } from '../../web/src/examples.js';
 import { BUILTIN_TEXTURES, builtinTexture } from '../../shared/dist/domain/builtinTextures.js';
 import { TUTORIAL_CHAPTERS } from '../../shared/dist/domain/tutorials/tutorialContent.js';
@@ -212,7 +213,14 @@ export function galleryPage() {
         navigate(()=>new MobileEditor(design(Number(choice)),false,'image',false,undefined,false,true).page)
     },'',false)
     content.addChild(start)
-    const samples = examples();
+    const lessons=button('3D 交互教程',async()=>{
+        const items=spatialLessons();
+        const selected=await pickNative(lessons,'3D 交互教程',items.map(p=>({value:p.id,label:p.name})));
+        const item=items.find(p=>p.id===selected);
+        if(item&&await Dialogs.confirm({title:item.name,message:item.description,okButtonText:'打开练习',cancelButtonText:t('取消')}))navigate(()=>editorPage(item,true));
+    });
+    content.addChild(lessons);
+    const samples = [...examples(),...spatialExamples()];
     const examplesHeading=new GridLayout();examplesHeading.columns='*,8,auto';
     const examplesTitle=localizedNativeText(new Label(),'示例 · {count} 个 · 打开即可编辑',undefined,{count:samples.length});examplesTitle.className='section';examplesTitle.textWrap=true;examplesTitle.verticalAlignment='middle';examplesHeading.addChild(examplesTitle);
     const github=button('官方示例',()=>navigate(githubExamplesPage));github.id=github.accessibilityIdentifier='gallery-github-examples';
@@ -693,22 +701,14 @@ class MobileEditor {
             if(this.session.dirty)await this.session.application.saveDraft();
             const doc=await importWork(file)
             if(!this.disposed)this.page.frame.navigate({create:()=>editorPage(doc,true,'image',undefined,true)})
-          }else if(/\.glb$/i.test(file)){
-            if(File.fromPath(file).size>64*1024*1024)throw Error('模型不能大于 64 MiB')
-            await this.loaded
-            const s=this.studio,r=this.runtime,old=s.model
-            const model=await getFileAccess().readBufferAsync(file)
-            if(!r||this.disposed||s!==this.studio)return
-            if(r.studio!==s)throw Error('请先运行当前作品，再拖入模型')
-            try{s.model=model;r.applyStudio()}catch(e){s.model=old;r.applyStudio();throw e}
-            const mesh=this.session.project.preview.mesh
-            this.session.application.dispatch({type:'preview.mode',mode:'scene',mesh});r.setMode('scene',mesh);s.changed()
+          }else if(/\.(glb|gltf|obj)$/i.test(file)){
+            await this.importGeometry(file)
           }else if(/\.(png|jpe?g|heic|webp)$/i.test(file)){
             if(!await Dialogs.confirm('把图片用作 Image 通道 0？')||this.disposed)return
             const dataUrl=imageDataUrl(file),assetId=crypto.randomUUID()
             this.session.application.change(d=>{d.assets.push({id:assetId,name:'Image '+(d.assets.length+1),kind:'image',dataUrl});passOf(d,'image').channels[0]={kind:'image',assetId}})
             this.renderChannels();this.draft();if(!this.guarded)await this.compile()
-          }else throw Error('请拖入图片、GLB 模型或 .hyshader 工程')
+          }else throw Error('请拖入图片、GLB / glTF / OBJ 模型或 .hyshader 工程')
         })))
         const stopLifecycle=this.bindLifecycle();
         const stateOff = this.shared ? observeEditorDocument(this.session, {
@@ -788,7 +788,23 @@ class MobileEditor {
         const modeButton=new HYNativeButton({text:'Canvas',icon:'chevronDown',variant:'secondary',size:'compact',a11y:{label:t('渲染方式')}},shaderTheme);
         localizedProperty(modeButton,'accessibilityLabel','渲染方式');modeButton.width=110;modeButton.height=44;modeButton.accessibilityIdentifier='editor-preview-mode';this.modeButton=modeButton;
         modeButton.on('tap',()=>void perform(async()=>{
-            const choice=await pickNative(modeButton,'渲染方式',shaderPreviewModes.map(option=>({value:option.value,label:t(option.label)})),this.session.project.preview.mode==='canvas'?'canvas':this.session.project.preview.mesh);
+            const studio=this.studio;
+            const choice=await pickNative(modeButton,'渲染方式',[...shaderPreviewModes.map(option=>({value:option.value,label:t(option.label)})),
+                ...(studio.model?[{value:'model',label:t('自定义模型')}]:[]),{value:'upload',label:t('上传模型…')+'  OBJ / GLB / glTF'}],
+                this.session.project.preview.mode==='canvas'?'canvas':studio.model&&studio.useModel?'model':this.session.project.preview.mesh);
+            if(!choice||this.disposed||studio!==this.studio)return;
+            if(choice==='upload'){
+              const f=await pickFile('project')
+              if(f&&!this.disposed&&studio===this.studio)await this.importGeometry(f)
+              return
+            }
+            if(studio.model&&choice!=='canvas'){
+              studio.useModel=choice==='model';studio.changed()
+            }
+            if(choice==='model'){
+              const mesh=this.session.project.preview.mesh
+              this.session.application.dispatch({type:'preview.mode',mode:'scene',mesh});this.runtime?.setMode('scene',mesh);this.updateMode();return;
+            }
             const selected=shaderPreviewModes.find(option=>option.value===choice);if(!selected||this.disposed)return;
             const mesh=selected.value==='canvas'?this.session.project.preview.mesh:selected.value as typeof this.session.project.preview.mesh;
             this.session.application.dispatch({type:'preview.mode',mode:selected.value==='canvas'?'canvas':'scene',mesh});this.runtime?.setMode(this.session.project.preview.mode,mesh);this.updateMode();this.draft();
@@ -818,7 +834,17 @@ class MobileEditor {
         const playback=this.playbackBar=new GridLayout();playback.columns='*,auto';playback.className='editor-playback';const toolbar=new GridLayout();playback.addChild(toolbar);this.shared.mount('toolbar',toolbar);
         const stats=new StackLayout();stats.verticalAlignment='middle';stats.paddingLeft=4;this.time.fontSize=11;this.fps.fontSize=11;this.time.textAlignment=this.fps.textAlignment='right';stats.addChild(this.time);stats.addChild(this.fps);GridLayout.setColumn(stats,1);playback.addChild(stats);GridLayout.setRow(playback,1);this.preview.addChild(playback);
     }
-    private updateMode(){if(this.modeButton){const value=this.session.project.preview;this.modeButton.text=t(shaderPreviewModes.find(option=>option.value===(value.mode==='canvas'?'canvas':value.mesh))?.label??'Canvas');}}
+    private async importGeometry(file:string){
+      await this.loaded;
+      const s=this.studio,r=this.runtime,old=s.model,enabled=s.useModel;
+      if(!r||r.studio!==s)throw Error('请先运行作品')
+      const model=await loadModel(file,()=>!this.disposed&&s===this.studio)
+      if(this.disposed||s!==this.studio||r!==this.runtime||s!==r.studio)return
+      try{s.model=model;s.useModel=true;r.applyStudio()}catch(e){s.model=old;s.useModel=enabled;r.applyStudio();throw e}
+      const mesh=this.session.project.preview.mesh
+      this.session.application.dispatch({type:'preview.mode',mode:'scene',mesh});r.setMode('scene',mesh);s.changed();this.updateMode()
+    }
+    private updateMode(){if(this.modeButton){const value=this.session.project.preview;this.modeButton.text=value.mode==='scene'&&this.studio?.model&&this.studio.useModel?t('自定义模型'):t(shaderPreviewModes.find(option=>option.value===(value.mode==='canvas'?'canvas':value.mesh))?.label??'Canvas');}}
     private createLegacyPreview() {
         this.preview.rows = 'auto,*,auto,auto';
         const bar = row(iconButton(editorIcons.run, '运行', () => this.compile(true), 'primary'));

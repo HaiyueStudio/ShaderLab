@@ -436,7 +436,7 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
       const first = await checkedFrame(runtime, async () => {
         if (!previous || previous.variant !== variant || previous.revision !== revision || previous.session !== session)
           runtime.commit(await runtime.prepare(snapshot));
-        if (isScene) {
+        if (isScene||runtime.spatialOutput&&bundle.initialScene) {
           if (!bundle.initialScene) throw Error('请先运行作品');
           theta = runtime.copyScene(bundle.initialScene);
         }

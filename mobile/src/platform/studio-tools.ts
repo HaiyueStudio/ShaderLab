@@ -1,6 +1,12 @@
+import {spatialMode,withSpatialMode} from '../../../web/src/spatialShader.js';
+import {passOf} from '../project';
+import {languageOf} from '../../../web/src/sourceLanguage.js';
+import {loadModel} from './import-model';
 import { duplicateProject } from '../../../shared/dist/domain/library.js';
 import { StackLayout, ApplicationSettings, getFileAccess, File, Dialogs } from '@nativescript/core';
-import { pickFile, dataUrl } from '../files';
+import {modelBaseColor} from '../../../web/src/glb.js';
+import {transferPath,releaseTransfer} from './temporary';
+import { pickFile, dataUrl, writeBytes } from '../files';
 import { inspectProject, compactAssets, references, urls } from '../../../web/src/projectAnalysis.js';
 import { withControl } from '../../../shared/dist/domain/parameters.js';
 import { StudioUI, number, type StudioPorts } from './studio-ui';
@@ -30,6 +36,17 @@ function home(u: StudioUI) {
       '另存为副本（含附件）',
       async () => {
         u.r.syncView();
+  const project=u.app.state.project;
+  if(languageOf(project,'image')==='wgsl'){
+    const mode=u.select('Image 着色模式',['image','surface','volume'] as const,spatialMode(passOf(project as import('../project').ShaderProject,'image').code)??'image');
+    u.button('应用着色模式',async()=>{
+      await u.change(d=>{
+        const pass=passOf(d,'image');
+        pass.code=withSpatialMode(pass.code,mode());
+        if(mode()!=='image')d.preview.mode='scene';
+      });
+    });
+  }
         const copy = duplicateProject(u.app.snapshot(), crypto.randomUUID(), new Date().toISOString());
         await u.p.projects.archive.saveChecked(copy, null, undefined, undefined, false, u.s.snapshot());
         u.note('已保存副本 · ' + copy.name);
@@ -121,7 +138,7 @@ function scene(u: StudioUI) {
   u.leave(() => clearInterval(timer));
   const change = async (edit: () => void) => {
     u.assert();
-    const old = { model: s.model, sky: s.sky, uv: s.uv, camera: s.camera, intensity: s.intensity };
+    const old = { useModel:s.useModel,model: s.model, sky: s.sky, uv: s.uv, camera: s.camera, intensity: s.intensity };
     try {
       edit();
       u.r.applyStudio();
@@ -138,16 +155,30 @@ function scene(u: StudioUI) {
     s.changed();
     u.show(scene);
   };
+  if(s.model)u.button('底色贴图 → Image 通道 0',async()=>{
+    const texture=s.model&&modelBaseColor(s.model);
+    if(!texture)throw Error('模型没有内嵌底色贴图');
+    const file=transferPath('base.'+texture.mime.slice(6));
+    try{
+      writeBytes(file,texture.bytes.slice());
+      const dataUrl=u.p.imageDataUrl(file);
+      const id=crypto.randomUUID();
+      await u.change(d=>{
+        d.assets.push({name:'Base Color',kind:'image',id,dataUrl});
+        passOf(d,'image').channels[0]={kind:'image',assetId:id};
+      });
+    }finally{releaseTransfer(file)}
+  });
   for (const [kind, label] of [
-    ['model', 'GLB 模型'],
+    ['model', 'OBJ / GLB / glTF 模型'],
     ['sky', 'HDR 环境光'],
   ] as const) {
     u.button('载入 ' + label, async () => {
       const f = await pickFile('project');
       if (!f) return;
       if (File.fromPath(f).size > 64 * 1024 * 1024) throw Error('附件不能大于 64 MB');
-      const buf = await getFileAccess().readBufferAsync(f);
-      await change(() => (s[kind] = buf));
+      const buf=kind==='model'?await loadModel(f,()=>!u.closed&&u.r.studio===s):await getFileAccess().readBufferAsync(f);
+      await change(()=>{s[kind]=buf;if(kind==='model')s.useModel=true});
     });
     if (s[kind])
       u.button('移除 ' + label + ' · ' + Math.ceil(s[kind]!.byteLength / 1024) + ' KB', () =>

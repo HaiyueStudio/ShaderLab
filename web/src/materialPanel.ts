@@ -1,3 +1,7 @@
+import {modelBaseColor} from './glb.js';
+import {uploadImage} from './textureUpload.js';
+import {passOf} from './model.js';
+import {readModelFiles} from './modelImport.js';
 import { dock } from './controlWidgets.js';
 import { action, input, productDialog, select, type ProductPorts } from './toolDialog.js';
 import { localizeText as L } from '../../shared/dist/views/i18n.js';
@@ -39,17 +43,29 @@ export function materialPanel(p: ProductPorts) {
     show();
     r.spin = rotate.field.valueAsNumber || 0;
   };
-  const upload = input('GLB 2.0 · TEXCOORD_0', '', 'file');
-  upload.field.accept = '.glb';
+  const upload = input('OBJ · GLB · glTF 2.0 + BIN', '', 'file');
+  upload.field.accept = '.glb,.gltf,.obj,.bin,.png,.jpg,.jpeg,.webp';upload.field.multiple=true;
   upload.row.hidden = shape.field.value !== 'GLB';
+  const baseColor=action(L('底色贴图 → Image 通道 0','Base color → Image channel 0'),async()=>{
+    const data=r.modelData,texture=data&&modelBaseColor(data);
+    if(!texture)throw Error(L('模型没有内嵌底色贴图','No embedded base color texture'));
+    const asset=await uploadImage('Base Color',texture.mime,texture.bytes);
+    if(!view.root.open||owner!==p.app.state.session||r.modelData!==data||p.runtime()!==r)return;
+    p.flush();
+    p.app.change(d=>{
+      d.assets.push(asset);
+      passOf(d,'image').channels[0]={kind:'image',assetId:asset.id};
+    });
+    await p.compile();
+  });
+  baseColor.hidden=upload.row.hidden;
   upload.field.onchange = async () => {
-    const file = upload.field.files?.[0];
-    if (!file) return;
+    const files=Array.from(upload.field.files??[]);
+    if(!files.length)return;
+    upload.field.value='';
     try {
-      if (file.size > 32 * 1024 ** 2) throw Error('GLB ≤ 32 MiB');
-      const bytes = await file.arrayBuffer(),
-        mesh = readMesh(bytes);
-      if (!view.root.open) return;
+      const bytes=await readModelFiles(files),mesh=readMesh(bytes);
+      if(!view.root.open||owner!==p.app.state.session||shape.field.value!=='GLB'||p.runtime()!==r)return;
       show();
       r.chooseMesh('GLB', mesh);
       r.modelData = bytes;
@@ -60,7 +76,7 @@ export function materialPanel(p: ProductPorts) {
   };
   shape.field.onchange = () => {
     const name = shape.field.value;
-    upload.row.hidden = name !== 'GLB';
+    baseColor.hidden=upload.row.hidden = name !== 'GLB';
     if (name === 'GLB') return;
     show();
     if (name === 'compare') return r.compareModels();
@@ -76,7 +92,7 @@ export function materialPanel(p: ProductPorts) {
   view.body.append(
     checker.row,
     shape.row,
-    upload.row,
+    upload.row,baseColor,
     kind.row,
     rotate.row,
     action(L('重置相机', 'Reset camera'), () => {

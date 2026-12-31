@@ -22,6 +22,10 @@ import {loadWebExamples} from './exampleCatalog.js';
 import {exampleUpdatedAt,type CatalogExample} from '../../shared/dist/domain/exampleCatalog.js';
 import {localizeText as L, t, onLocaleChange, getLocale } from '../../shared/dist/views/i18n.js';
 import { preferredProject, preferredSource } from '../../shared/dist/domain/preferences.js';
+import { spatialMode,withSpatialMode } from './spatialShader.js';
+import { spatialExamples,spatialLessons } from './spatialExamples.js';
+import { readModelFiles } from './modelImport.js';
+import { readMesh } from './meshTools.js';
 import { shaderPreviewModes } from '../../shared/dist/views/presentation.js';
 import { saveIndicator, saveMessage } from '../../shared/dist/views/editor-controller.js';
 import type {} from '@haiyue/editor-app-kit';
@@ -74,16 +78,22 @@ $<HYCheckbox>('detect-language').checked = true;
 $<HYSelect>('preview-scale').options = PREVIEW_SCALES.map(scale => ({ value: String(scale), label: scale * 100 + '%' }));
 $<HYSelect>('sound-duration').options = [1, 4, 8, 16, 30, 60, 120].map(value => ({ value: String(value), label: `${value} 秒` }));
 $<HYSelect>('sound-volume').options = [0, 0.1, 0.25, 0.5, 1].map(value => ({ value: String(value), label: `${value * 100}%` }));
-$<HYSelect>('preview-mode').options = shaderPreviewModes.map(option=>({...option,label:t(option.label)}));
+$<HYSelect>('shader-space').options=['image','surface','volume'].map(value=>({value,label:value[0]!.toUpperCase()+value.slice(1)}));
+function previewOptions(){
+ return [...shaderPreviewModes.map(option=>({...option,label:t(option.label)})),
+ ...(workspace.runtime?.modelData?[{value:'model',label:t('自定义模型')}]:[]),
+ {value:'upload',label:t('上传模型…')}];
+}
 $<HYSelect>('mesh-select').options = [{ value: 'sphere', label: t('球体') }, { value: 'box', label: t('立方体') }, { value: 'torus', label: t('圆环') }];
-const workspace = new ShaderWorkspace(), store = new GalleryStore(), samples = examples();
+const workspace = new ShaderWorkspace(), store = new GalleryStore(), samples = examples(), geometrySamples=spatialExamples();
+$<HYSelect>('preview-mode').options=previewOptions();
 let publishedExamples: CatalogExample[] = [];
 let publishedExamplesStarted = false, publishedExamplesLoading = false, publishedExamplesFailed = false;
 const app = workspace.application;
 const createPreferred=()=>preferredProject(preferences().shaderLanguage,{ids:{next:()=>crypto.randomUUID()},clock:{nowISO:()=>new Date().toISOString()}});
 const disposeSettings=initializeSettings(enabled=>workspace.runtime?.setMSAA(enabled));
 const localeOff=onLocaleChange(()=>{controlSignature='';sharedHostState=undefined;sync();renderDiagnostics();renderGallery();renderPublishedExamples();
-  document.querySelectorAll<ShaderGalleryCard>('shader-gallery-card').forEach(card=>card.localize());channelPicker.localize();$('back-gallery').setAttribute('aria-label',t('返回 Gallery'));$<HYSelect>('preview-mode').options=shaderPreviewModes.map(option=>({...option,label:t(option.label)}));});
+  document.querySelectorAll<ShaderGalleryCard>('shader-gallery-card').forEach(card=>card.localize());channelPicker.localize();$('back-gallery').setAttribute('aria-label',t('返回 Gallery'));$<HYSelect>('preview-mode').options=previewOptions();});
 const uploadCube = createCubeUploader(workspace, async(pass,index)=>{const session=app.state.session;await compile();if(sharedUI&&session===app.state.session)channelPicker.open(pass,index);});
 const tutorial = new TutorialPage(id => { setRoute('tutorial/' + id); $('tutorial-title').focus({ preventScroll: true }); }, project => { void run(() => open(project, true)); },id=>setRoute('practice/'+id));
 const practice=new PracticePage(id=>setRoute(id?'practice/'+id:'practice'),project=>{void run(async()=>{await open(project);await save();});},id=>setRoute('tutorial/'+id));
@@ -132,6 +142,7 @@ let useSceneDraft=false;
 function recordScene(runtime:ShaderRuntime){
  if(disposed||!opened||readOnlyPayload||runtime!==workspace.runtime||runtime.projectId!==app.state.project.id)return;
  sceneEdit={session:app.state.session,scene:runtime.sceneSnapshot()};
+ if(runtime.shape==='GLB'||$<HYSelect>('preview-mode').value==='model')sync();
  app.markModified();refreshSaveState();queueDraft();
 }
 let draftTimer:ReturnType<typeof setTimeout>|undefined;let draftSession='';
@@ -440,7 +451,7 @@ function sync() {
   // host controls when their inputs change; compiling a new scale does not
   // rewrite the language, sound selectors or CodeMirror contents.
   if(sharedUI){
-    const hostSignature=JSON.stringify([signature,p.preview.mode,p.preview.mesh,p.sound.duration,p.sound.volume]);
+    const hostSignature=JSON.stringify([signature,p.preview.mode,p.preview.mesh,workspace.runtime?.shape,!!workspace.runtime?.modelData,p.sound.duration,p.sound.volume]);
     const same=sharedHostState?.signature===hostSignature&&sharedHostState.source===source&&controlSignature===signature;
     sharedHostState={signature:hostSignature,source};
     if (same) { if (workspace.compiledRevision !== workspace.document.revision) compileStatus('edit', '代码已修改 · Ctrl / ⌘ + Enter 运行'); return; }
@@ -455,7 +466,11 @@ function sync() {
     $('mode-canvas').setAttribute('aria-pressed', String(p.preview.mode === 'canvas'));
     $('mode-scene').setAttribute('aria-pressed', String(p.preview.mode === 'scene'));
   }
-  const previewMode=p.preview.mode==='canvas'?'canvas':p.preview.mesh;
+  const space=$<HYSelect>('shader-space');
+  space.hidden=languageOf(p,'image')!=='wgsl';
+  space.value=spatialMode(passOf(p as ShaderProject,'image').code)??'image';
+  const previewMode=p.preview.mode==='canvas'?'canvas':workspace.runtime?.shape==='GLB'?'model':p.preview.mesh;
+  if(Boolean(workspace.runtime?.modelData)!==$<HYSelect>('preview-mode').options.some(o=>o.value==='model'))$<HYSelect>('preview-mode').options=previewOptions();
   if($<HYSelect>('preview-mode').value!==previewMode)$<HYSelect>('preview-mode').value=previewMode;
   $('scene-controls').hidden = p.preview.mode !== 'scene';
   $('sound-settings').hidden = app.state.activePass !== 'sound';
@@ -757,6 +772,8 @@ function renderGallery() {
   // Updating a poster must not detach a hovered, focused or pressed button.
   const grid = $('examples');
   if (!grid.childElementCount) grid.append(...samples.map(sample => exampleCard(sample.project, sample.category, sample.id)));
+  const geometryGrid=$('geometry-examples');
+  if(!geometryGrid.childElementCount)geometryGrid.append(...geometrySamples.map(sample=>exampleCard(sample.project,sample.category,sample.id)));
   refreshPosters();
   $('examples').setAttribute('aria-busy', String(Boolean(exampleThumbnailJob)));
   $('retry-example-previews').hidden = !thumbnailFailures.size || Boolean(exampleThumbnailJob);
@@ -788,7 +805,7 @@ function generateExampleThumbnails(retryFailures = true): Promise<void> {
   // Keep completed posters across routes and resume only the missing ones.
   if (exampleThumbnailJob) return exampleThumbnailJob;
   const candidates = [
-    ...samples.map(sample => ({id: sample.id, project: sample.previewProject ?? sample.project})),
+    ...[...samples,...geometrySamples].map(sample => ({id: sample.id, project: sample.previewProject ?? sample.project})),
     ...publishedExamples.map(item => ({id: 'published:' + item.id, project: item.project})),
   ];
   const missing = candidates.filter(({id}) => !thumbnails.has(id) && (retryFailures || !thumbnailFailures.has(id)));
@@ -861,9 +878,12 @@ async function start() {
     controlSignature = ''; revision = 0; setRoute('editor'); changed();
     openPromise = (async () => { const owner=app.state.session;await run(compile);
       const r=workspace.runtime;
-      if(draft&&r&&app.state.session===owner){
+      if(r&&app.state.session===owner){
         await r.sceneReady;
-        if(app.state.session===owner&&r.loadedSceneDraft&&!sceneEdit)recordScene(r);
+        if(app.state.session===owner){
+          if(draft&&r.loadedSceneDraft&&!sceneEdit)recordScene(r);
+          sync();
+        }
       }
       if(app.state.session===owner){useSceneDraft=false;if(!readOnlyPayload)tabs.opened();}
      })();
@@ -889,6 +909,14 @@ async function start() {
   hero.id = 'hero-example';
   $('gallery-hero').append(hero);
   bind('nav-practice',()=>setRoute('practice'));
+  bind('spatial-lessons',async()=>{
+    const {productDialog,productElement,action}=await import('./toolDialog.js');
+    const panel=productDialog(L('3D 交互教程','Interactive 3D lessons'));
+    for(const lesson of spatialLessons()){
+      panel.body.append(productElement('h3',lesson.name),productElement('p',lesson.description),
+        action(L('打开练习','Open exercise'),async()=>{panel.root.close();await open(lesson,true);}));
+    }
+  });
   bind('nav-tutorial', () => setRoute('tutorial'));
   window.addEventListener('hashchange', () => { void run(async () => {
     const hash = location.hash.slice(1);
@@ -1006,7 +1034,66 @@ async function start() {
   bind('download-shadertoy-all', () => { if (shadertoyBundle) download(JSON.stringify(shadertoyBundle, null, 2), `${basename()}-shadertoy.json`, 'application/json'); });
   bind('compile', compile);
   $('auto-run').addEventListener('checked-change', () => { if ($<HYCheckbox>('auto-run').checked) void run(compile); else if (autoTimer) clearTimeout(autoTimer); });
-  $('preview-mode').addEventListener('value-change', () => { void run(() => { const value=$<HYSelect>('preview-mode').value;workspace.preview(value==='canvas'?'canvas':'scene',value==='canvas'?workspace.document.state.preview.mesh:value as PreviewMesh); }); });
+  const modelPicker = $<HTMLInputElement>('model-input'), viewport=$('viewport');
+  let modelSession='',importSequence=0;
+  const applyModel=async(files:File[],owner:string)=>{
+    const runtime=workspace.runtime,seq=++importSequence;
+    if(!runtime||runtime.projectId!==app.state.project.id||owner!==app.state.session)throw Error(t('请先运行作品'));
+    const bytes=await readModelFiles(files);
+    if(disposed||seq!==importSequence||owner!==app.state.session||runtime!==workspace.runtime)return;
+    const geometry=readMesh(bytes);
+    app.dispatch({type:'preview.mode',mode:'scene',mesh:app.state.project.preview.mesh});
+    runtime.setMode('scene');
+    runtime.chooseMesh('GLB',geometry);
+    runtime.modelData=bytes;
+    runtime.chooseOutput('Basic');
+    runtime.sceneEdited();
+    sync();
+  };
+  modelPicker.onchange=()=>{
+    const files=Array.from(modelPicker.files??[]);modelPicker.value='';
+    if(files.length)void run(()=>applyModel(files,modelSession));
+  };
+  const dragging=(e:DragEvent)=>e.dataTransfer?.types.includes('Files')&&!readOnlyPayload;
+  viewport.addEventListener('dragover',e=>{
+    if(!dragging(e))return;
+    e.preventDefault();e.dataTransfer!.dropEffect='copy';viewport.classList.add('model-drop');
+  });
+  viewport.addEventListener('dragleave',e=>{
+    if(!viewport.contains(e.relatedTarget as Node|null))viewport.classList.remove('model-drop')
+  });
+  viewport.addEventListener('drop',e=>{
+    viewport.classList.remove('model-drop');
+    if(!dragging(e))return;
+    e.preventDefault();
+    const files=Array.from(e.dataTransfer!.files);
+    void run(()=>applyModel(files,app.state.session));
+  });
+  $('shader-space').addEventListener('value-change',()=>void run(async()=>{
+    sharedUI?.controller.flushEdits();
+    const mode=$<HYSelect>('shader-space').value;
+    if((mode!=='surface'&&mode!=='volume'&&mode!=='image')||languageOf(app.state.project,'image')!=='wgsl')return;
+    const code=passOf(app.state.project as ShaderProject,'image').code;
+    if((spatialMode(code)??'image')===mode)return;
+    app.setCode('image',withSpatialMode(code,mode));
+    selectPass('image');
+    await compile();
+  }));
+  $('preview-mode').addEventListener('value-change', () => { void run(() => {
+    const value=$<HYSelect>('preview-mode').value;
+    ++importSequence;
+    if(value==='upload'){
+      modelSession=app.state.session;
+      sharedHostState=undefined;sync();modelPicker.click();return;
+    }
+    const runtime=workspace.runtime;
+    if(value==='model'&&runtime?.modelData){
+      const mesh=readMesh(runtime.modelData);
+      app.dispatch({type:'preview.mode',mode:'scene',mesh:app.state.project.preview.mesh});
+      runtime.setMode('scene');runtime.chooseMesh('GLB',mesh);runtime.sceneEdited();
+    }else workspace.preview(value==='canvas'?'canvas':'scene',value==='canvas'?workspace.document.state.preview.mesh:value as PreviewMesh);
+    sync();
+  }); });
   const mode = (mode: PreviewMode) => { workspace.preview(mode, $<HYSelect>('mesh-select').value as PreviewMesh); };
   if (!sharedUI) {
   bind('mode-canvas', () => mode('canvas')); bind('mode-scene', () => mode('scene'));

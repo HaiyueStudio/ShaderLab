@@ -544,3 +544,9 @@ body:has(#tutorial-drawer[open]) {overflow:hidden}
 .course-stages pre,.lesson-notebook pre{white-space:pre-wrap;overflow-wrap:anywhere}
 
 .pixel-surface{position:relative;justify-self:center;overflow:hidden;margin:auto}.pixel-surface .inspection-image{display:block;height:auto}.probe-pins{pointer-events:none;position:absolute;inset:0}.probe-pins span{position:absolute;transform:translate(-50%,-50%);width:20px;height:20px;line-height:19px;text-align:center;font:600 12px/19px monospace;border-radius:50%;background:#081019ba;border:1px solid currentColor;box-shadow:0 0 0 1px #07101e}
+
+#viewport.model-drop::after{content:"OBJ  /  GLB  /  glTF + BIN";position:absolute;inset:8px;z-index:5;display:grid;place-items:center;background:#0c2034db;border:2px dashed #66e5ff;border-radius:10px;color:#dbfaff;pointer-events:none}
+
+#shader-space {width:104px;flex:none}
+#scene-controls {container-type:inline-size}
+@container (max-width:390px) {#scene-controls span {display:none}}

@@ -1,6 +1,6 @@
 import { mergeScene } from './sceneGeometry.js';
 // Static GLB preview. Deliberately never follows external URI references.
-export function parseMesh(buffer: ArrayBuffer) {
+function readContainer(buffer: ArrayBuffer) {
   const data = new DataView(buffer);
   if (
     buffer.byteLength < 32 ||
@@ -21,12 +21,46 @@ export function parseMesh(buffer: ArrayBuffer) {
     throw Error('Missing GLB BIN chunk');
   const doc = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 20, len)));
   if (doc.buffers?.[0]?.uri) throw Error('External GLB buffers unsupported');
+  return { doc, data, start };
+}
+
+// Only expose the first base color as an optional channel. Importing geometry
+// must never replace a project's own textures or fetch remote material URLs.
+export function modelBaseColor(buffer: ArrayBuffer) {
+  const { doc, start } = readContainer(buffer);
+  const reference = doc.materials?.find(
+    (m: { pbrMetallicRoughness?: { baseColorTexture?: unknown } }) => m?.pbrMetallicRoughness?.baseColorTexture,
+  )?.pbrMetallicRoughness.baseColorTexture;
+  const image = doc.images?.[doc.textures?.[reference?.index]?.source];
+  if (!image) return;
+  const view = doc.bufferViews?.[image.bufferView];
+  const offset = view?.byteOffset ?? 0,
+    size = view?.byteLength;
+  if (
+    view?.buffer !== 0 ||
+    !Number.isSafeInteger(offset) ||
+    offset < 0 ||
+    !Number.isSafeInteger(size) ||
+    size <= 0 ||
+    size > 8 * 1024 * 1024 ||
+    offset + size > buffer.byteLength - start
+  )
+    throw Error('底色贴图需内嵌在模型中，且不超过 8 MiB');
+  const mime = image.mimeType;
+  if (mime !== 'image/png' && mime !== 'image/jpeg' && mime !== 'image/webp')
+    throw Error('底色贴图仅支持 PNG、JPEG 和 WebP');
+  return { mime, bytes: new Uint8Array(buffer, start + offset, size) };
+}
+
+export function parseMesh(buffer: ArrayBuffer) {
+  const { doc, data, start } = readContainer(buffer);
   function values(id: number, size: number) {
     const a = doc.accessors[id],
       b = doc.bufferViews[a.bufferView];
     if (
       !a ||
       a.sparse ||
+      (size === 1 && a.normalized) ||
       b.buffer !== 0 ||
       a.type !== ['', 'SCALAR', 'VEC2', 'VEC3'][size] ||
       !Number.isSafeInteger(a.count) ||
@@ -81,10 +115,49 @@ export function parseMesh(buffer: ArrayBuffer) {
   }
   if (span <= 0) throw Error('Empty GLB geometry');
   for (let i = 0; i < positions.length; i++) positions[i]! *= 2 / span;
+  const surfaceNormals = normals ?? generateNormals(positions, indices);
+  for (let i = 0; i < uv.length; i += 2) {
+    if (Number.isFinite(uv[i])) continue;
+    // A fallback box projection for meshes without a UV set.
+    const j = (i / 2) * 3,
+      x = positions[j]!,
+      y = positions[j + 1]!,
+      z = positions[j + 2]!;
+    const a = Math.abs(surfaceNormals[j]!),
+      b = Math.abs(surfaceNormals[j + 1]!),
+      c = Math.abs(surfaceNormals[j + 2]!);
+    uv[i] = 0.5 + 0.5 * (a > b && a > c ? z : x);
+    uv[i + 1] = 0.5 - 0.5 * (b > a && b > c ? z : y);
+  }
   return {
     positions,
     indices,
-    ...(normals ? { normals } : {}),
+    normals: surfaceNormals,
     textureCoordinates: [{ set: 0, data: uv }],
   };
+}
+
+export function generateNormals(p: Float32Array, indices: ArrayLike<number>) {
+  const out = new Float32Array(p.length);
+  for (let i = 0; i < indices.length; i += 3) {
+    const a = 3 * indices[i]!,
+      b = 3 * indices[i + 1]!,
+      c = 3 * indices[i + 2]!;
+    const x = p[b]! - p[a]!,
+      y = p[b + 1]! - p[a + 1]!,
+      z = p[b + 2]! - p[a + 2]!;
+    const u = p[c]! - p[a]!,
+      v = p[c + 1]! - p[a + 1]!,
+      w = p[c + 2]! - p[a + 2]!;
+    for (const j of [a, b, c]) {
+      out[j]! += y * w - z * v;
+      out[j + 1]! += z * u - x * w;
+      out[j + 2]! += x * v - y * u;
+    }
+  }
+  for (let i = 0; i < out.length; i += 3) {
+    const d = Math.hypot(out[i]!, out[i + 1]!, out[i + 2]!) || 1;
+    for (let j = i; j < i + 3; j++) out[j]! /= d;
+  }
+  return out;
 }

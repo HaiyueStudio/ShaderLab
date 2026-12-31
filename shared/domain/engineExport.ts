@@ -32,7 +32,9 @@ export function portableExportIssues(project: Readonly<ShaderProject>, target: P
   return issues;
 }
 
-export function engineExportIssues(project:Readonly<ShaderProject>){const issues:string[]=[];if(project.sound.enabled)issues.push('Sound：效果组件仅输出纹理，请先关闭声音 / Disable Sound; effect components output textures.');for(const p of project.passes.filter(v=>v.enabled))for(const [i,c] of p.channels.entries())if(['camera','video','keyboard'].includes(c.kind))issues.push(p.id+' · iChannel'+i+'：'+c.kind+' 需要宿主实时输入，请先替换为静态纹理 / Replace live input with a static texture.');return issues;}
+export function engineExportIssues(project:Readonly<ShaderProject>){const issues:string[]=[];
+if(project.passes.some(p=>p.id==='image'&&/^[ \t]*\/\/[ \t]*@shaderlab[ \t]+(surface|volume)\b/m.test(p.code)))issues.push('Surface / Volume 需要三维场景，当前引擎效果与 HYA 仅支持平面着色。请导出完整工程或视频。 / Export a project bundle or video for spatial shaders.');
+if(project.sound.enabled)issues.push('Sound：效果组件仅输出纹理，请先关闭声音 / Disable Sound; effect components output textures.');for(const p of project.passes.filter(v=>v.enabled))for(const [i,c] of p.channels.entries())if(['camera','video','keyboard'].includes(c.kind))issues.push(p.id+' · iChannel'+i+'：'+c.kind+' 需要宿主实时输入，请先替换为静态纹理 / Replace live input with a static texture.');return issues;}
 export function effectModule(manifest:EffectManifest){return 'export const effectManifest = '+JSON.stringify(manifest,null,2)+';\n'+ENGINE_RUNTIME_SOURCE;}
 /** Native has no TextEncoder; allocate the final byte buffer without a number[] copy. */
 export function utf8Bytes(text:string){

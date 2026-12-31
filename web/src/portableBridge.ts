@@ -74,16 +74,18 @@ function convert(f: NativeFrame): Track[number] {
     [0, 1, 2].map((j) => f.signals?.[n + j] ?? 0) as [number, number, number];
   return { ...f, keys, acc: vec(0), rotation: vec(4) };
 }
-export function fromMobile(files: VersionFiles) {
+export function fromMobile(files: VersionFiles, _id?:string,project?:Readonly<ShaderProject>) {
   validateAttachments(files);
   if (!files.saved) return;
   const s = files.saved as {
+    useModel?:boolean;
     camera: object;
     uv: object;
     intensity: number;
     index: number;
     takes: { name: string; count: number }[];
   };
+  if(s.useModel===false)delete files.model;
   const saved = {
     ...s.camera,
     uv: s.uv,
@@ -93,7 +95,7 @@ export function fromMobile(files: VersionFiles) {
     color: '#ffffff',
     intensity: 1,
     env: s.intensity,
-    shape: files.model ? 'GLB' : 'sphere',
+    shape: files.model ? 'GLB' : project?.preview.mesh??'sphere',
     output: files.sky ? 'PBR Base' : 'Basic',
     maps: { base: 'none', normal: 'none', roughness: 'none', emissive: 'none' },
   };
@@ -125,10 +127,10 @@ export async function restoreMobile(store: GalleryStore, file: File) {
   await store.ready();
   const tracks = new Map<string, ReturnType<typeof fromMobile>>();
   let total = 0;
-  const ids = await store.archive.importBundle(records, entries, (files, id) => {
+  const ids = await store.archive.importBundle(records, entries, (files, id,project) => {
     if (files.track instanceof ArrayBuffer && (total += files.track.byteLength) > 64 * 1024 * 1024)
       throw Error('录制过大，请分批导入');
-    const takes = fromMobile(files);
+    const takes = fromMobile(files,id,project);
     if (takes) tracks.set(id, takes);
   });
   for (const id of ids) {

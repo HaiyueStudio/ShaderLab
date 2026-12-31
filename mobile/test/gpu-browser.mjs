@@ -3,7 +3,7 @@ const root=resolve(import.meta.dirname,'../..'),out=resolve(root,'mobile/artifac
 // Only the platform IO adapters are replaced. The mobile shader graph, Engine,
 // WGSL compilation, ping-pong textures and readback execute on a real GPU.
 await build({stdin:{resolveDir:root,loader:'ts',contents:
-'import {HaiyueEngine} from "@haiyue/engine";import {makeTutorialProject} from "./shared/dist/domain/tutorials/tutorialLabs.js";import {lessonExperiment} from "./web/src/tutorialExperiments.ts";import {cases,errorRatio} from "./web/src/lessonMetrics.ts";import {previewKeys} from "./mobile/src/lesson-input.ts";import {design,designs} from "./mobile/src/creative.ts";import {NativeStudio} from "./mobile/src/studio.ts";import {AudioInput} from "./mobile/src/spectrum.ts";import {PreviewPolicy} from "./mobile/src/preview-policy.ts";import {NativeShaderRuntime} from "./mobile/src/gpu-runtime";import {createProject,passOf} from "./mobile/src/project.ts";import {examples} from "./web/src/examples.js";import {MobileSession} from "./mobile/src/session.ts";import {preparedPreview} from "./shared/dist/ports/preparedPreview.js";import {createSourceConverter} from "./web/src/sourceConversion.js";const canvas=document.querySelector("canvas");const engine=new HaiyueEngine({canvas,renderProfile:"simple",msaaSamples:1,timestampQuery:false});await engine.init();const runtime=new NativeShaderRuntime(engine,()=>{},canvas,(code,options)=>window.__translateNativeHlsl(code,options),undefined,(code,options)=>window.__translateNativeWgsl(code,options));await runtime.initialize();const session=new MobileSession();session.application.connect({convertSource:createSourceConverter({wgsl:(c,o)=>window.__translateNativeWgsl(c,o),hlsl:(c,o)=>window.__translateNativeHlsl(c,o)}),preview:preparedPreview(()=>({prepare:p=>runtime.prepare(p),commit:p=>runtime.commit(p),release:p=>runtime.releasePrepared(p),play:v=>runtime.setPlaying(v),step:()=>runtime.step(),reset:()=>runtime.reset()}))});Object.assign(window,{nativeGraph:{runtime,engine,session,design,designs,NativeStudio,AudioInput,PreviewPolicy,makeTutorialProject,lessonExperiment,cases,errorRatio,previewKeys,createProject,passOf,examples,compile:async p=>{session.open(p);if(!await session.application.compile())throw Error(JSON.stringify(session.application.state.compile));}}});'},bundle:true,format:'esm',platform:'browser',target:'es2022',outfile:resolve(out,'test.js'),plugins:[{name:'browser-io-port',setup(b){
+'import {HaiyueEngine} from "@haiyue/engine";import {makeTutorialProject} from "./shared/dist/domain/tutorials/tutorialLabs.js";import {lessonExperiment} from "./web/src/tutorialExperiments.ts";import {cases,errorRatio} from "./web/src/lessonMetrics.ts";import {previewKeys} from "./mobile/src/lesson-input.ts";import {importModel} from "./web/src/modelImport.ts";import {spatialExamples,spatialLessons} from "./web/src/spatialExamples.ts";import {design,designs} from "./mobile/src/creative.ts";import {NativeStudio} from "./mobile/src/studio.ts";import {AudioInput} from "./mobile/src/spectrum.ts";import {PreviewPolicy} from "./mobile/src/preview-policy.ts";import {NativeShaderRuntime} from "./mobile/src/gpu-runtime";import {createProject,passOf} from "./mobile/src/project.ts";import {examples} from "./web/src/examples.js";import {MobileSession} from "./mobile/src/session.ts";import {preparedPreview} from "./shared/dist/ports/preparedPreview.js";import {createSourceConverter} from "./web/src/sourceConversion.js";const canvas=document.querySelector("canvas");const engine=new HaiyueEngine({canvas,renderProfile:"simple",msaaSamples:1,timestampQuery:false});await engine.init();const runtime=new NativeShaderRuntime(engine,()=>{},canvas,(code,options)=>window.__translateNativeHlsl(code,options),undefined,(code,options)=>window.__translateNativeWgsl(code,options));await runtime.initialize();const session=new MobileSession();session.application.connect({convertSource:createSourceConverter({wgsl:(c,o)=>window.__translateNativeWgsl(c,o),hlsl:(c,o)=>window.__translateNativeHlsl(c,o)}),preview:preparedPreview(()=>({prepare:p=>runtime.prepare(p),commit:p=>runtime.commit(p),release:p=>runtime.releasePrepared(p),play:v=>runtime.setPlaying(v),step:()=>runtime.step(),reset:()=>runtime.reset()}))});Object.assign(window,{nativeGraph:{runtime,engine,session,spatialExamples,spatialLessons,importModel,design,designs,NativeStudio,AudioInput,PreviewPolicy,makeTutorialProject,lessonExperiment,cases,errorRatio,previewKeys,createProject,passOf,examples,compile:async p=>{session.open(p);if(!await session.application.compile())throw Error(JSON.stringify(session.application.state.compile));}}});'},bundle:true,format:'esm',platform:'browser',target:'es2022',outfile:resolve(out,'test.js'),plugins:[{name:'browser-io-port',setup(b){
  b.onResolve({filter:/^@nativescript\/core$/},()=>({path:'core',namespace:'ports'}));b.onResolve({filter:/^@nativescript\/canvas$/},()=>({path:'canvas',namespace:'ports'}));b.onResolve({filter:/^@haiyue\/native\/engine$/},()=>({path:'native',namespace:'ports'}));b.onResolve({filter:/^\.\/video$/},()=>({path:'video',namespace:'ports'}));b.onResolve({filter:/^\.\/camera$/},()=>({path:'camera',namespace:'ports'}));
  b.onLoad({filter:/.*/,namespace:'ports'},args=>({loader:'js',contents:args.path==='core'?'export const ImageSource={fromBase64Sync(){throw Error("fixture does not use native image bytes")}};export const knownFolders={currentApp:()=>({path:"/mobile/src"})};export const path={join:(...p)=>p.join("/")};':args.path==='canvas'?'export class ImageAsset{async fromFile(url){this.image=new Image();this.image.src=url;await this.image.decode();}get width(){return this.image.width;}get height(){return this.image.height;}}':args.path==='camera'?'export const openCamera=(...args)=>window.__openNativeCamera?window.__openNativeCamera(...args):Promise.reject(Error("Native camera requires a device"));':args.path==='video'?'export class NativeVideo{constructor(){throw Error("Native decoder needs a real device")}}':'export class NativeCanvasTextures{createCanvas2D(w,h){const c=document.createElement("canvas");c.width=w;c.height=h;const context=c.getContext("2d"),draw=context.drawImage.bind(context);context.drawImage=(image,...rest)=>draw(image.image??image,...rest);return c;}readAtlasPixels(c){return new Uint8Array(c.getContext("2d").getImageData(0,0,c.width,c.height).data);}dispose(){}}'}));
 }}]});
@@ -26,6 +26,78 @@ const report=await runEditorBrowserScenario({root,route:'mobile/artifacts/gpu/in
  assert.deepEqual(disposedDuringStart,{initialized:false,allocations:0});
  const compile=async expression=>{await evaluate('(async()=>{await nativeGraph.compile('+expression+');nativeGraph.engine.run();})()');await waitFor(()=>evaluate('nativeGraph.runtime.status().frame>2'),'mobile graph renders');await evaluate('nativeGraph.runtime.setPlaying(false)');};
  await compile('nativeGraph.createProject()');let stats=await evaluate('(async()=>{const r=await nativeGraph.runtime.readImage();return {width:r.width,height:r.height,center:Array.from(r.pixels.slice((Math.floor(r.height/2)*r.width+Math.floor(r.width/2))*4,(Math.floor(r.height/2)*r.width+Math.floor(r.width/2))*4+4))};})()');assert.ok(stats.width>0&&stats.height>0);assert.equal(stats.center[3],255);
+ const posters=await evaluate('('+(async function(g){
+   const results=[];
+   for(const {id,project} of g.spatialExamples()){
+     try {
+       results.push(await g.runtime.isolated(project,async r=>{
+         r.setExportSize({width:352,height:210});
+         r.renderExportFrame(0,30);
+         const {pixels,width,height}=await r.readImage();
+         const c=document.createElement('canvas');c.width=width;c.height=height;
+         c.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(pixels),width,height),0,0);
+         return {id,url:c.toDataURL(),colors:new Set(new Uint32Array(pixels.buffer)).size};
+       }));
+     } catch(e){throw Error(id+' '+String(e)+' '+JSON.stringify(e.diagnostics));}
+   }
+   return results;
+ }).toString()+')(nativeGraph)');
+ assert.equal(posters.length,12);
+ for(const {id,url,colors} of posters){
+   writeFileSync(resolve(out,id+'.png'),Buffer.from(url.split(',')[1],'base64'));
+   assert.ok(colors>64,id+' has '+colors+' colors');
+ }
+ // Compare the same time sample so animation cannot hide a broken control.
+ const plasma=await evaluate('('+(async function(g){
+   const {project}=g.spatialExamples().find(s=>s.id==='space-plasma');
+   return g.runtime.isolated(project,async r=>{
+     r.setExportSize({width:256,height:192});
+     const frame=async(width,hue,time=0)=>{
+       project.parameters[2].value=width;
+       project.parameters[3].value=hue;
+       r.setParameters(project.parameters);
+       r.renderExportFrame(time,30);
+       return (await r.readImage()).pixels;
+     };
+     const thin=await frame(.45,0);
+     const wide=await frame(2,0);
+     const tinted=await frame(2,2);
+     const moving=await frame(2,2,45);
+     const energy=bytes=>bytes.reduce((sum,v,i)=>sum+(i%4===3?0:v),0);
+     return {gain:energy(wide)/energy(thin),hue:g.errorRatio([wide],[tinted]),motion:g.errorRatio([moving],[tinted])};
+   });
+ }).toString()+')(nativeGraph)');
+ assert.ok(plasma.gain>1.08&&plasma.hue>1&&plasma.motion>1,JSON.stringify(plasma));
+ const spatial=await evaluate('('+(async function(g){
+   const projects=g.spatialLessons();
+   const frames=[];
+   for(const p of projects)await g.runtime.isolated(p,async r=>{
+     r.setExportSize({width:96,height:64});
+     r.renderExportFrame(0,30);
+     const first=await r.readImage();
+     const studio=r.studio=new g.NativeStudio(p.id,()=>{});
+     studio.model=await g.importModel(new TextEncoder().encode('v -1 -1 0\nv 1 -1 0\nv 0 1 0\nf 1 2 3').buffer);
+     r.applyStudio();
+     r.renderExportFrame(1,30);
+     const second=await r.readImage();
+     frames.push(g.errorRatio([first.pixels],[second.pixels]));
+   });
+   const p=projects[1];
+   g.passOf(p,'image').code='// @shaderlab surface\nfn mainImage(p:vec2f)->vec4f{return vec4f(iHover,iHitUV,length(iHitPosition));}';
+   const r=g.runtime;
+   await g.compile(p);
+   const capture=async action=>{
+     r.touch(action,1,160,90,320,180);
+     r.renderLiveFrame(30);
+     const {pixels,width,height}=await r.readImage();
+     return pixels[(Math.floor(height/2)*width+Math.floor(width/2))*4];
+   };
+   const down=await capture('down'),up=await capture('up');
+   return {frames,down,up};
+ }).toString()+')(nativeGraph)');
+ assert.ok(spatial.frames.every(change=>change>1),JSON.stringify(spatial));
+ assert.equal(spatial.down,255);
+ assert.equal(spatial.up,0);
  const templates=await evaluate('('+(async function(g){
   const results=[];
   for(let i=0;i<g.designs.length;i++){

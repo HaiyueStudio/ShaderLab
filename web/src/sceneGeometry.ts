@@ -56,14 +56,13 @@ export function mergeScene(doc: SceneFile, read: (index: number, size: number) =
   let missing = false,
     visits = 0;
   function emit(p: Primitive, m: Matrix) {
-    if ((p.mode ?? 4) !== 4 || p.extensions?.KHR_draco_mesh_compression || p.attributes.TEXCOORD_0 === undefined)
-      throw Error('Expected uncompressed triangles with TEXCOORD_0');
+    if ((p.mode ?? 4) !== 4 || p.extensions?.KHR_draco_mesh_compression) throw Error('Expected uncompressed triangles');
     const vertices = read(p.attributes.POSITION!, 3),
-      tex = read(p.attributes.TEXCOORD_0, 2);
+      tex = p.attributes.TEXCOORD_0 === undefined ? undefined : read(p.attributes.TEXCOORD_0, 2);
     const n = p.attributes.NORMAL === undefined ? null : read(p.attributes.NORMAL, 3);
     const base = pos.length / 3,
       count = vertices.length / 3;
-    if (base + count > 500000 || tex.length !== count * 2 || (n && n.length !== vertices.length))
+    if (base + count > 500000 || (tex && tex.length !== count * 2) || (n && n.length !== vertices.length))
       throw Error('GLB vertex limit or attribute mismatch');
     const idx = p.indices === undefined ? null : read(p.indices, 1),
       length = idx?.length ?? count;
@@ -84,7 +83,8 @@ export function mergeScene(doc: SceneFile, read: (index: number, size: number) =
         norm.push(...q.map((x) => x / scale));
       } else missing = true;
     }
-    for (const value of tex) uv.push(value);
+    if (tex) for (const value of tex) uv.push(value);
+    else for (let i = 0; i < count; i++) uv.push(NaN, NaN);
     for (let i = 0; i < length; i++) {
       const j = det < 0 && i % 3 !== 0 ? i + (i % 3 === 1 ? 1 : -1) : i;
       const index = idx?.[j] ?? j;

@@ -6,7 +6,7 @@
 
 App 的「设置 → 界面语言」支持中文、English、日本語。首次启动按系统语言匹配，不支持的语言回退为英文；手动选择会保存在本机。界面、练习题目/提示、教程章节标题与学习目标提供三语，87 章教程正文保留中文并标注正文语言。切换显示语言不修改作品名称、Shader 源码、素材或练习记录。iOS 的相机和照片权限说明也提供三种语言，由系统选择对应版本。
 
-- `web/`：从 Editor/shaderEditor 迁移的完整 Gallery、WGSL / GLSL / HLSL / TypeScript / Slang 编辑器、87 章教程、8 个示例、API / IPC。
+- `web/`：从 Editor/shaderEditor 迁移的完整 Gallery、WGSL / GLSL / HLSL / TypeScript / Slang 编辑器、87 章教程、8 个平面示例和 12 个三维示例、API / IPC。
 - `shared/`：工程领域、应用状态、actions/selectors、存储/编译端口，以及由 Web 和移动端共同使用的页面语义；领域与应用仍可无 UI 独立构建。
 - `mobile/`：NativeScript 原生界面，Haiyue + Native WebGPU 在 Metal / Vulkan 上渲染，原生触摸与 OrbitControl。
 - 同一份工程格式、GLSL 翻译器、WGSL 包装、Common、Buffer、键盘纹理和示例；通过 `.hyshader` 跨平台交换作品。
@@ -38,6 +38,18 @@ Web 独立安装只选择 Web 工作区，跳过安装脚本。日常验证可�
 使用 VS Code Live Server 等静态服务访问 `ShaderLab/web/index.html` 时，先在仓库根目录执行 `npm run build`。页面引用的 `web/web/main.js` 是 esbuild 生成的浏览器入口，不是重复拼错的路径；仅安装依赖、类型检查或打包 iOS 都不会生成它。看到该文件 404 时，完成 Web 构建后刷新原地址即可，保留原地址下的本地作品。
 
 代码编辑区支持右键菜单“格式化代码”，主编辑器与练习场均可使用；也可按 Shift + Alt + F。支持 WGSL / GLSL / HLSL / TypeScript / Slang，整理缩进、换行和空格，保留注释、宏与续行，格式化可一次撤销。
+
+## 三维着色与模型导入
+
+在预览区的几何体列表选择「上传模型…」，或把 OBJ、GLB、glTF 2.0 拖入预览。网页端可同时选择或拖入一个 glTF 及其 BIN、PNG、JPEG、WebP 附件，App 端按提示选择附件。文件只在本地处理，不会自动访问外部链接。推荐用单个 GLB 跨端传递。
+
+- 支持静态三角网格，合并后上限 32 MiB、50 万顶点、50 万三角面。导入会合并节点变换、居中并等比缩放，自动补齐缺失的法线和投影 UV。OBJ 多边形按扇形拆分，凹多边形请先三角化。暂不解析 MTL、骨骼动画、Draco 和 Meshopt 压缩。
+- 默认保留现有 Shader 和纹理通道。在材质面板可把 glTF 的第一张内嵌底色贴图绑定到 Image 通道 0。导入的模型用于预览几何体，不会复现原软件的整套材质。
+- 编辑 WGSL 的 Image 时，网页端可用预览区下方的模式菜单，App 端可在创作工作台的场景工具中切换。选择 Image 会移除模式标记，已有三维变量需自行改写。
+- `// @shaderlab surface` 直接处理三角形片元，传给 `mainImage` 的像素坐标为 `iUV * iResolution.xy`。可读取 `iPosition`、`iWorldPosition`、`iNormal`、`iCameraPosition` 和从相机指向表面的 `iViewDirection`。网格已烘焙到统一坐标系，因此局部位置和世界位置一致。
+- `// @shaderlab volume` 使用屏幕坐标，增加 HDR 辉光合成。用 `iVolumeRange.xy` 获取视线的进出距离，按 `iSteps` 控制采样开销。内置立方体使用半边长 0.8 的盒子，其余使用单位球。自定义网格仅用作裁剪轮廓，如需精确体积边界请在 WGSL 中定义求交函数。
+- 两种模式都可读取射线命中的 `iHitPosition`、`iHitNormal`、`iHitUV`。仅在 `iHover > 0.5` 时使用这些值。移动鼠标或触摸「等离子闪电球」可以吸引电弧，点击增强放电，拖动旋转相机。首页「3D 交互教程」提供三个可直接修改的练习。
+- 自定义模型请用完整工程包保存和交换。`.hyshader` 保存源码和内置几何体选择。三维着色可导出图像、帧序列或视频，现有 HYA 实时效果播放器缺少三维输入，不能直接播放这两种模式。
 
 ## 草稿、历史与编辑转换
 

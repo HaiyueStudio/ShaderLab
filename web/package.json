@@ -24,7 +24,7 @@
     "test:tutorial": "node test/tutorial-interactive-browser.mjs && node test/tutorial-plots-browser.mjs",
     "test:studio": "node test/studio-browser.mjs && node test/advanced-browser.mjs && node test/production-flow-browser.mjs && node test/refinement-browser.mjs",
     "test:render-performance": "npm run build:types && node test/render-performance.mjs",
-    "test:scene": "node --test test/scene-resize.test.mjs && node test/scene-pointer-browser.mjs",
+    "test:scene": "node --test test/scene-resize.test.mjs && node test/scene-pointer-browser.mjs && node test/spatial-browser.mjs",
     "test:electron": "npm run build:app && node test/electron-smoke.mjs",
     "electron:start": "npm run build:app && electron .",
     "electron:pack": "npm run build:app && node ../scripts/run-editor-app-kit.mjs electron-pack"
