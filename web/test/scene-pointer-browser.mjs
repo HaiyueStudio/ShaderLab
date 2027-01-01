@@ -145,6 +145,24 @@ const report = await runEditorBrowserScenario({
     await call('shader.preview.set',{mode:'scene',mesh:'sphere'});await nextPaint();await nextPaint();
     const sphereRGB=(await sample('sphere-color',await center())).slice(0,3);
     assert.ok(sphereRGB.every((v,i)=>Math.abs(v-canvasRGB[i])<=1),JSON.stringify({canvasRGB,sphereRGB}));
+    await evaluate("document.querySelector('#product-menu').click()");
+    await waitFor(()=>evaluate("!!document.querySelector('#material-button')"),'creative tools menu');
+    await evaluate("document.querySelector('#material-button').click()");
+    await waitFor(()=>evaluate("!!document.querySelector('#material-panel details canvas')"),'material UV inspector');
+    const edit=await evaluate(`(async()=>{
+      const panel=document.querySelector('#material-panel');
+      const chart=panel.querySelector('details canvas');
+      chart.parentElement.open=true;
+      const x=Array.from(panel.querySelectorAll('details button')).find(b=>b.textContent.startsWith('X '));
+      x.closest('details').open=true;
+      x.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight'}));
+      const next=x.textContent;
+      x.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowLeft'}));
+      await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+      const hasLines=chart.getContext('2d').getImageData(0,0,480,480).data.some((v,i)=>i%4===3&&v>0);
+      return [next,x.textContent,hasLines];
+    })()`);
+    assert.deepEqual(edit,['X 0.01','X 0',true]);
     assertNoBrowserErrors();
     return {status:'passed',results,canvasRGB,sphereRGB};
   }

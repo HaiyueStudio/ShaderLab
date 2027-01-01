@@ -1,11 +1,11 @@
-import {attributes} from './meshInfo.js';
+import { attributes, worldPoint } from './meshInfo.js';
 import { treeFor, treeThreshold, visitRay } from './meshTree.js';
 import type { Camera3D, Geometry3D, SphericalTransform3D } from '@haiyue/engine';
 
 /** Return bottom-left shader UVs for the visible surface of the preview mesh.
  * The preview object has an identity transform and the camera has no parent.
  * Use the actual triangles, including separate UVs at cube edges and seams. */
-export type Hit = { point: number[]; normal: number[]; uv: [number, number] };
+export type Hit = { part?: number; material?: number; point: number[]; normal: number[]; uv: [number, number] };
 type CachedHit = { camera: number[]; params: number[]; result: Hit | undefined };
 const hits = new WeakMap<Geometry3D, CachedHit>();
 export function sceneUV(
@@ -19,6 +19,68 @@ export function sceneUV(
   const uv = sceneHit(geometry, camera, lens, aspect, x, y)?.uv;
   return uv ? ([uv[0], uv[1]] as [number, number]) : undefined;
 }
+// Basic/PBR material previews use the engine's vertex program. Evaluate its
+// palette only for pointer events. Reuse scratch memory without invalidating
+// the original mesh's acceleration structure.
+const animated = new WeakMap<
+  Geometry3D,
+  { positions: Float32Array; normals: Float32Array; version: number; morph: number }
+>();
+function samplePose(g: Geometry3D) {
+  const skin = g.skinning!;
+  let cache = animated.get(g);
+  if (!cache) {
+    cache = {
+      positions: new Float32Array(g.positions.length),
+      normals: new Float32Array(g.positions.length),
+      version: -1,
+      morph: -1,
+    };
+    animated.set(g, cache);
+  }
+  if (cache.version === skin.version && cache.morph === g.morphVersion) return cache;
+  cache.version = skin.version;
+  cache.morph = g.morphVersion;
+  const m = skin.jointMatrices;
+  for (let j = 0; j < g.vertexCount; j++) {
+    const k = j * 3;
+    let x = g.positions[k]!,
+      y = g.positions[k + 1]!,
+      z = g.positions[k + 2]!,
+      a = g.normals?.[k] ?? 0,
+      b = g.normals?.[k + 1] ?? 0,
+      c = g.normals?.[k + 2] ?? 0;
+    for (let t = 0; t < g.morphTargets.length; t++) {
+      const w = g.morphWeights[t]!,
+        d = g.morphTargets[t]!;
+      if (!w) continue;
+      if (d.positions) {
+        x += w * d.positions[k]!;
+        y += w * d.positions[k + 1]!;
+        z += w * d.positions[k + 2]!;
+      }
+      if (d.normals) {
+        a += w * d.normals[k]!;
+        b += w * d.normals[k + 1]!;
+        c += w * d.normals[k + 2]!;
+      }
+    }
+    for (let i = 0; i < 3; i++) {
+      let p = 0,
+        n = 0;
+      for (let l = j * 4; l < j * 4 + 4; l++) {
+        const w = skin.weights[l]!;
+        if (!w) continue;
+        const h = skin.joints[l]! * 16 + i;
+        p += w * (m[h]! * x + m[h + 4]! * y + m[h + 8]! * z + m[h + 12]!);
+        n += w * (m[h]! * a + m[h + 4]! * b + m[h + 8]! * c);
+      }
+      cache.positions[k + i] = p;
+      cache.normals[k + i] = n;
+    }
+  }
+  return cache;
+}
 export function sceneHit(
   geometry: Geometry3D,
   camera: SphericalTransform3D,
@@ -27,22 +89,52 @@ export function sceneHit(
   x: number,
   y: number,
 ): Hit | undefined {
-  const { positions: p, indices, textureCoordinates, textureCoordinateLayout } = geometry;
+  const { indices, textureCoordinates, textureCoordinateLayout } = geometry;
   const uv = textureCoordinates.get(textureCoordinateLayout[0] ?? 0);
   if (!indices || !uv || !(aspect > 0)) return;
   // Perspective ray, with t measured along the camera's forward axis.
+  const info = attributes?.get(geometry),
+    model = info?.matrix;
   const m = camera.localMatrix,
     halfHeight = Math.tan(lens.fov / 2);
-  const side=attributes?.get(geometry)?.face??0;
-  const params = [aspect, x, y, lens.near, lens.far, lens.fov];
+  const side = info?.face ?? 0;
+  const params = [
+    aspect,
+    x,
+    y,
+    lens.near,
+    lens.far,
+    lens.fov,
+    side,
+    geometry.skinning?.version ?? 0,
+    geometry.morphVersion ?? 0,
+    ...(model ?? []),
+  ];
   const cached = hits.get(geometry);
-  if (cached && params.every((v, i) => v === cached.params[i]) && cached.camera.every((v, i) => v === m[i]))
+  if (
+    cached &&
+    cached.params.length === params.length &&
+    params.every((v, i) => v === cached.params[i]) &&
+    cached.camera.every((v, i) => v === m[i])
+  )
     return cached.result;
+  const pose = geometry.skinning ? samplePose(geometry) : geometry;
+  const p = pose.positions;
   const sx = (2 * x - 1) * aspect * halfHeight,
     sy = (2 * y - 1) * halfHeight;
-  const dx = m[0]! * sx + m[4]! * sy - m[8]!;
-  const dy = m[1]! * sx + m[5]! * sy - m[9]!;
-  const dz = m[2]! * sx + m[6]! * sy - m[10]!;
+  const world = [0, 1, 2].map((j) => m[j]! * sx + m[j + 4]! * sy - m[j + 8]!);
+  // Transform the ray instead of rebuilding the triangle tree after a pose edit.
+  const origin = [m[12]!, m[13]!, m[14]!];
+  const inverse = (v: number[], w: number) => {
+    if (!model) return v;
+    const scale2 = model[0]! ** 2 + model[1]! ** 2 + model[2]! ** 2;
+    return [0, 4, 8].map((k) => v.reduce((sum, a, j) => sum + (a - w * model[j + 12]!) * model[k + j]!, 0) / scale2);
+  };
+  const local = inverse(origin, 1),
+    d = inverse(world, 0);
+  const dx = d[0]!,
+    dy = d[1]!,
+    dz = d[2]!;
   let nearest = lens.far,
     result: Hit | undefined;
   // Möller–Trumbore. The engine's RayHit omits the triangle and barycentric
@@ -67,10 +159,10 @@ export function sceneHit(
         py = dz * fx - dx * fz,
         pz = dx * fy - dy * fx;
       const det = ex * px + ey * py + ez * pz;
-      if(side===2?Math.abs(det)<=1e-9:side===1?det>=-1e-9:det<=1e-9)continue;
-      const tx = m[12]! - ax,
-        ty = m[13]! - ay,
-        tz = m[14]! - az;
+      if (side === 2 ? Math.abs(det) <= 1e-9 : side === 1 ? det >= -1e-9 : det <= 1e-9) continue;
+      const tx = local[0]! - ax,
+        ty = local[1]! - ay,
+        tz = local[2]! - az;
       const u = (tx * px + ty * py + tz * pz) / det;
       if (u < -1e-7 || u > 1.0000001) continue;
       const qx = ty * ez - tz * ey,
@@ -83,14 +175,16 @@ export function sceneHit(
       face = i;
       nearest = t;
       const w = 1 - u - v;
-      const n = geometry.normals;
+      const n = pose.normals;
       const normal = n
         ? [0, 1, 2].map((j) => w * n[3 * a + j]! + u * n[3 * b + j]! + v * n[3 * c + j]!)
         : [ey * fz - ez * fy, ez * fx - ex * fz, ex * fy - ey * fx];
-      const len = Math.hypot(...normal) || 1;
+      const nWorld = model ? worldPoint(model, normal, 0, 0) : normal;
+      const len = Math.hypot(...nWorld) || 1;
       result = {
-        point: [m[12]! + dx * t, m[13]! + dy * t, m[14]! + dz * t],
-        normal: normal.map((v) => v / len),
+        ...(info?.extra ? { material: info.extra[12 * a + 10]!, part: info.extra[12 * a + 11]! } : {}),
+        point: origin.map((v, k) => v + world[k]! * t),
+        normal: nWorld.map((v) => v / len),
         uv: [
           w * uv[2 * a]! + u * uv[2 * b]! + v * uv[2 * c]!,
           1 - (w * uv[2 * a + 1]! + u * uv[2 * b + 1]! + v * uv[2 * c + 1]!),
@@ -98,7 +192,15 @@ export function sceneHit(
       };
     }
   };
-  if (indices.length >= treeThreshold) visitRay(treeFor(p, indices), m, [dx, dy, dz], lens.near, lens.far, scan);
+  if (!geometry.skinning && indices.length >= treeThreshold)
+    visitRay(
+      treeFor(p, indices),
+      model ? new Float32Array([...new Array(12).fill(0), ...local, 1]) : m,
+      [dx, dy, dz],
+      lens.near,
+      lens.far,
+      scan,
+    );
   else scan(0, indices.length / 3);
   hits.set(geometry, { camera: Array.from(m), params, result });
   return result;

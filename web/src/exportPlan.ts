@@ -14,6 +14,7 @@ export function exportPlan(
   bufferFormat: 'rgba16float' | 'rgba32float',
   doubleBuffered = false,
   rear = false,
+  effects?: { ssr: number; layers: number },
 ) {
   const feedback = historySources(passes),
     history = feedback.size;
@@ -22,7 +23,7 @@ export function exportPlan(
     .reduce(
       (n, p) =>
         n + targetSpec(p, spec.width, spec.height, bufferFormat).bytes * (doubleBuffered || feedback.has(p.id) ? 2 : 1),
-      spatialTargetBytes(passes, spec.width, spec.height, { rear }),
+      spatialTargetBytes(passes, spec.width, spec.height, { rear, ssr: !!effects?.ssr, layers: effects?.layers ?? 0 }),
     );
   const startFrame = Math.round(requestedStart * spec.fps);
   const replay = history ? startFrame + 1 : 1;

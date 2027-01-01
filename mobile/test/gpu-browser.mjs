@@ -147,6 +147,96 @@ const report=await runEditorBrowserScenario({root,route:'mobile/artifacts/gpu/in
  }
  assert.equal(hits.later[0],0);
  assert.equal(hits.frames,1);
+ const offscreen=await evaluate('('+(async function(g){
+   const p=g.createProject('RTT');
+   p.preview={mode:'scene',mesh:'box',scale:1};
+   g.passOf(p,'image').code='fn mainImage(p:vec2f)->vec4f{return vec4f(.9,.4,.15,1.);}';
+   const results=[];
+   for(const post of [0,1,2,3,4,5]){
+    await g.runtime.isolated(p,async r=>{
+      const s=r.studio=new g.NativeStudio(p.id,()=>{});
+      s.view.options.post=post;
+      s.view.options.lightShadow=1;
+      if(post===2)s.view.output='PBR Base';
+      r.applyStudio();r.setExportSize({width:324,height:192});r.renderExportFrame(0,30);
+      const {width,height,pixels}=await r.readExportFrame(30,true);
+      results.push([width,height,pixels[3],...pixels.slice((96*324+162)*4,(96*324+162)*4+4)]);
+    });
+   }
+   return results;
+ }).toString()+')(nativeGraph)');
+ assert.ok(offscreen.every(([w,h,,r,g,b,a])=>w===324&&h===192&&a>200&&r+g+b>5)&&offscreen[0][2]===0,JSON.stringify(offscreen));
+ const animated=await evaluate('('+(async function(g){
+   const p=g.createProject('Animated mesh');
+   p.preview={mode:'scene',mesh:'box',scale:1};
+   g.passOf(p,'image').code='fn mainImage(p:vec2f)->vec4f{return vec4f(1.);}';
+   // The joint moves horizontally while the morph target moves vertically.
+   const buffer=new Float32Array([-1,-1,0,1,-1,0,0,1,0, 0,1, 0,0,0,.8,0,0,
+     0,0,0, 1,0,0,0,1,0,0,0,1,0,0,0, 0,.8,0,0,.8,0,0,.8,0]);
+   const asset={asset:{version:'2.0'},scene:0,scenes:[{nodes:[0,1]}],nodes:[{mesh:0,skin:0},{}],skins:[{joints:[1]}],
+     meshes:[{primitives:[{attributes:{POSITION:0,JOINTS_0:3,WEIGHTS_0:4},targets:[{POSITION:5}]}]}],
+     animations:[{samplers:[{input:1,output:2},{input:1,output:1}],channels:[
+       {sampler:0,target:{node:1,path:'translation'}},{sampler:1,target:{node:0,path:'weights'}}]}],
+     accessors:['VEC3','SCALAR','VEC3','VEC4','VEC4','VEC3'].map((type,i)=>({type,count:i===1||i===2?2:3,componentType:i===3?5121:5126,bufferView:i})),
+     bufferViews:[[0,36],[36,8],[44,24],[68,12],[80,48],[128,36]].map(([byteOffset,byteLength])=>({buffer:0,byteOffset,byteLength})),
+     buffers:[{byteLength:buffer.byteLength,uri:'data:application/octet-stream;base64,'+btoa(String.fromCharCode(...new Uint8Array(buffer.buffer)))}]};
+   const result=[];
+   for(const type of ['image','surface','volume']){
+   g.passOf(p,'image').code=(type==='image'?'':'// @shaderlab '+type+'\n')+'fn mainImage(p:vec2f)->vec4f{return vec4f(1.);}';
+   await g.runtime.isolated(p,async r=>{
+     const s=r.studio=new g.NativeStudio(p.id,()=>{});
+     s.model=await g.importModel(new TextEncoder().encode(JSON.stringify(asset)).buffer);
+     s.view.options.clip=0;
+     Object.assign(s.camera,{theta:0,phi:Math.PI/2});
+     r.applyStudio();r.setExportSize({width:192,height:192});
+     for(const frame of [0,15,30]){
+       r.renderExportFrame(frame,30);
+       const {pixels}=await r.readExportFrame(30,true);
+       let x=0,y=0,n=0;
+       for(let i=3;i<pixels.length;i+=4)if(pixels[i]>128){x+=(i>>2)%192;y+=Math.floor((i>>2)/192);n++}
+       result.push([x/n,y/n]);
+     }
+   });
+   }
+   return result;
+ }).toString()+')(nativeGraph)');
+ for(const i of [0,3,6])for(const axis of [0,1]){
+   const start=animated[i][axis],middle=animated[i+1][axis],end=animated[i+2][axis];
+   assert.ok(Math.abs(start-middle)>3&&Math.abs(start-end)<1,JSON.stringify(animated));
+ }
+ const effects=await evaluate('('+(async function(g){
+   const samples=[];
+   const check=async (mode,shader,obj,config)=>{
+     const p=g.createProject('Spatial pixel probe');
+     p.preview={mode:'scene',mesh:'sphere',scale:1};
+     g.passOf(p,'image').code='// @shaderlab '+mode+'\n'+shader;
+     await g.runtime.isolated(p,async r=>{
+       const s=r.studio=new g.NativeStudio(p.id,()=>{});
+       if(obj)s.model=await g.importModel(new TextEncoder().encode(obj).buffer);
+       Object.assign(s.camera,{theta:0,phi:Math.PI/2,radius:3.6});
+       r.setExportSize({width:128,height:128});
+       for(const [i,params] of config.entries()){
+         Object.assign(s.view.options,{bloom:0,...params});
+         r.applyStudio();
+         r.spatialRenderer.pointer([.5,.5]);
+         r.renderExportFrame(i,30);
+         const {pixels}=await r.readImage();
+         const at=4*(128*64+64);
+         samples.push(Array.from(pixels.slice(at,at+4)));
+       }
+     })
+   };
+   await check('surface','fn mainVertex(p:vec3f,n:vec3f,uv:vec2f)->vec3f{return p*.43;} fn mainImage(p:vec2f)->vec4f{return vec4f(iHover,length(iHitPosition),iHitNormal.z,1.);}',null,[{}]);
+   const triangle=(z,i)=>'v -1 -1 '+z+'\nv 1 -1 '+z+'\nv 0 1 '+z+'\nf '+(3*i+1)+' '+(3*i+(i%2?3:2))+' '+(3*i+(i%2?2:3))+'\n';
+   const slabs=[.9,.8,.4,.3,-.3,-.4,-.8,-.9].map(triangle).join('');
+   await check('volume','fn mainImage(p:vec2f)->vec4f{return vec4f(f32(iVolumeLayerCount)/4.,f32(iVolumeLayer),iVolumeRange.y-iVolumeRange.x,.5);}',slabs,[{layers:1},{layers:2}]);
+   const mirror='v -1 -1 1\nv .35 -1 -.35\nv 0 1 0\nf 1 2 3\nv .28 -1 .06\nv 1 -1 .06\nv .28 1 .06\nf 4 5 6\n';
+   await check('surface','fn mainImage(p:vec2f)->vec4f{return vec4f(select(0.,1.,iPosition.x>.18),0.,0.,1.);}',mirror,[{ssr:0},{ssr:1}]);
+   return samples;
+ }).toString()+')(nativeGraph)');
+ assert.ok(effects[0][0]===255&&Math.abs(effects[0][1]-110)<5&&effects[0][2]>235,JSON.stringify(effects));
+ assert.ok(Math.abs(effects[1][0]-128)<3&&effects[2][0]>250&&effects[2][3]>effects[1][3],JSON.stringify(effects));
+ assert.ok(effects[4][0]>effects[3][0]+20,JSON.stringify(effects));
  const spatialTools=await evaluate('('+(async function(g){
    const p=g.spatialExamples().find(x=>x.id==='space-chrome').project,r=g.runtime;
    const s=r.studio=new g.NativeStudio(p.id,()=>{});
@@ -164,15 +254,21 @@ const report=await runEditorBrowserScenario({root,route:'mobile/artifacts/gpu/in
        r.applyStudio();
        results.push(await colors());
      }
+     for(const particles of [1,2,3]){
+       Object.assign(s.view.options,{inspect:0,particles,detail:1});
+       s.view.skyPreset='Dusk';s.view.options.reflection=.3;s.view.options.ssr=.65;
+       r.applyStudio();results.push(await colors());
+     }
+     s.view.options.particles=0;s.view.options.detail=0;
      const vol=g.spatialExamples().find(x=>x.id==='space-nebula').project;
      await g.compile(vol);
-     s.view.options.inspect=0;s.view.options.blend=0;s.view.shape='capsule';
+     s.view.options.inspect=0;s.view.options.blend=0;s.view.shape='capsule';s.view.options.layers=1;
      r.applyStudio();
      results.push(await colors());
      return results;
    }finally{r.setMSAA(false);r.studio=undefined}
  }).toString()+')(nativeGraph)');
- assert.ok(spatialTools.length===13&&spatialTools.every(n=>n>1),JSON.stringify(spatialTools));
+ assert.ok(spatialTools.length===16&&spatialTools.every(n=>n>1),JSON.stringify(spatialTools));
  const templates=await evaluate('('+(async function(g){
   const results=[];
   for(let i=0;i<g.designs.length;i++){

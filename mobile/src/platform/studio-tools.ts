@@ -1,5 +1,7 @@
-import {options,settings,sliders,labels,cameras,outputs,type Options} from '../../../web/src/sceneStyle.js';
-import {describeModel} from '../../../web/src/preparedModel.js';
+import {warmDetail} from './model-job';
+import {curves} from '../../../web/src/cameraTrack.js';
+import {availableOption,options,settings,sliders,labels,cameras,outputs,type Options} from '../../../web/src/sceneStyle.js';
+import {describeModel,meshChoices} from '../../../web/src/preparedModel.js';
 import {spatialMode,withSpatialMode} from '../../../web/src/spatialShader.js';
 import {passOf} from '../project';
 import {languageOf} from '../../../web/src/sourceLanguage.js';
@@ -212,7 +214,7 @@ function scene(u: StudioUI) {
   u.button('应用场景', () =>
     change(() => {
       const [x, y, a, b, angle] = fields.map((f) => number(f, -3600, 3600)) as [number, number, number, number, number];
-      s.camera = { radius: number(xyz[0], 1.8, 12), theta: number(xyz[1]), phi: number(xyz[2], 0.01, 3.13) };
+      s.camera = { radius: number(xyz[0], .05, 250), theta: number(xyz[1]), phi: number(xyz[2], 0.01, 3.13) };
       s.uv = { x, y, u: a, v: b, angle, wire: spatial?s.uv.wire:wire.checked };
       s.intensity = number(intensity, 0, 20);
     }),
@@ -231,29 +233,65 @@ function scene(u: StudioUI) {
     u.r.reset();
   });
 }
+const tracks=new WeakMap<object,number[][]>();
+const history=new WeakMap<object,Options[]>();
 function sceneSettings(u:StudioUI){
  const s=u.s,v=s.view,edit={...v.options},fields:(()=>void)[]=[];
- const apply=(next:typeof v,camera=s.camera)=>{
+ let closed=false;
+ u.leave(()=>{closed=true});
+ const prepareDetail=async(level:number)=>{
+   const model=s.model;
+   if(!model||!s.useModel||!level)return;
+   const current=()=>!closed&&s.model===model&&s.view===v;
+   u.note('正在后台简化模型…');
+   await warmDetail(model,level,current);u.assert();
+   if(!current())throw Error('模型已切换');
+ };
+ const source=s.model??s;
+ const undo=history.get(source)??[];
+ const apply=(next:typeof v,camera=s.camera,remember=true)=>{
    const before=s.view,prev=s.camera;
    try{s.view=next;s.camera=camera;u.r.applyStudio()}
    catch(e){s.view=before;s.camera=prev;u.r.applyStudio();throw e}
+   if(remember&&before.options!==next.options){undo.push(before.options);if(undo.length>32)undo.shift();history.set(source,undo)}
    s.changed();u.show(scene)
  };
  u.button('返回场景',()=>u.show(scene));
+ if(undo.length)u.button('撤销模型设置',async()=>{const prev=undo[undo.length-1]!;await prepareDetail(prev.detail);apply({...v,options:prev},s.camera,false);undo.pop()});
+ if(v.gyroCamera)u.button('校准陀螺仪 · 保持静止',()=>{u.r.calibrateCamera();u.note('已记录当前角速度偏差')});
  u.button('模型临时缓存',async()=>{
    const size=await modelCache();
    if(await Dialogs.confirm('未使用的模型副本 '+(size/1048576).toFixed(2)+' MiB，清理缓存？'))u.note('剩余 '+((await modelCache(true))/1048576).toFixed(2)+' MiB')
  });
  const gyroCamera=u.toggle('陀螺仪控制视角',v.gyroCamera);
- u.button('居中并适配',()=>apply({...v,target:[0,0,0],options:{...v.options,x:0,y:0,z:0,scale:1},spin:0,path:undefined},{radius:3.6,theta:.45,phi:1.25}));
+ u.button('居中并适配',()=>{const fit=u.r.fitModel();apply({...v,target:fit.target,spin:0,path:undefined},{...s.camera,radius:fit.radius})});
+ let animated=false;
+ if(s.model&&s.useModel){
+   const lists=meshChoices(s.model);
+   animated=lists.clip.length>1;
+   if(lists.clip.length>1){
+     const clip=u.select('glTF 动画片段',lists.clip,lists.clip[edit.clip+1]??lists.clip[0]!);
+     fields.push(()=>{edit.clip=lists.clip.indexOf(clip())-1});
+   }
+   for(const k of ['part','material'] as const){
+     const list=lists[k],value=u.select(labels[k].split(' · ')[0]!,list,list[edit[k]+1]??list[0]!);
+     u.button(k==='part'?'独显部件':'按材质筛选',()=>apply({...v,options:{...v.options,part:-1,material:-1,[k]:list.indexOf(value())-1}}));
+   }
+   u.label('双击模型可独显部件，再次双击恢复。');
+ }
  for(const [name,theta,phi] of cameras)u.button(name,()=>apply({...v,path:undefined,spin:0},{...s.camera,theta,phi}));
  const current=()=>[s.camera.radius,s.camera.theta,s.camera.phi,v.fov];
- u.button('记录相机起点',()=>{u.r.syncView();apply({...v,path:{start:current(),end:current(),duration:6}})});
- if(v.path){
- u.button('记录终点并播放',()=>{u.r.syncView();apply({...v,path:{...v.path!,end:current()}})});
- u.button('关闭路径动画',()=>apply({...v,path:undefined}));
+ const keys=tracks.get(s)??(v.path?[v.path.start,...v.path.keys??[]]:[]);
+ const ease=u.select('镜头缓动',curves,curves[v.path?.curve??0]??curves[0]);
+ const duration=u.input('往返周期（秒）',v.path?.duration??6);
+ u.button('记录相机起点',()=>{u.r.syncView();tracks.set(s,[current()]);apply({...v,path:undefined,spin:0})});
+ if(keys.length){
+   u.label('镜头轨道 · '+keys.length+' 个视角');
+   u.button('插入当前视角',()=>{if(keys.length>=31)throw Error('最多 30 个中间帧');u.r.syncView();tracks.set(s,[...keys,current()]);apply({...v,path:undefined,spin:0})});
+   u.button('移除上一帧',()=>{tracks.set(s,keys.slice(0,-1));u.show(sceneSettings)});
+   u.button('记录终点并播放',()=>{u.r.syncView();apply({...v,path:{start:keys[0]!,keys:keys.slice(1),end:current(),curve:curves.indexOf(ease()),duration:number(duration,.1,3600)}});tracks.delete(s)});
  }
- const duration=v.path?u.input('往返周期（秒）',v.path.duration):undefined;
+ if(v.path)u.button('关闭路径动画',()=>{tracks.delete(s);apply({...v,path:undefined})});
  const fov=u.input('FOV °',v.fov),spin=u.input('自动旋转 °/s',v.spin),power=u.input('主光强度',v.intensity);
  const color=u.input('主光颜色 #RRGGBB',v.color),dir=v.direction.map((x,i)=>u.input('光方向 '+'XYZ'[i],x));
  const output=u.select('材质模式',outputs,v.output);
@@ -266,17 +304,22 @@ function sceneSettings(u:StudioUI){
  u.label('模型、检查与后期','section');
  if(!u.r.spatialOutput)u.label('切换到 Surface 或 Volume 后可以使用网格检查与空间后期。');
  for(const k of Object.keys(settings) as (keyof typeof settings)[]){
+   if((k==='layers'&&!u.r.volumeOutput)||!availableOption(k,u.r.spatialOutput,animated))continue;
    const list:readonly string[]=settings[k],value=u.select(labels[k],list,list[edit[k]]);fields.push(()=>{edit[k]=list.indexOf(value())})
  }
  for(const k of Object.keys(sliders) as (keyof typeof sliders)[]){
+   if(k==='part'||k==='material'||k==='clip'||!availableOption(k,u.r.spatialOutput,animated))continue;
    const f=u.input(labels[k],edit[k]),[,min,max]=sliders[k];
    fields.push(()=>{edit[k]=number(f,min,max)})
  }
- u.button('应用',()=>{
+ u.button('应用',async()=>{
    fields.forEach(f=>f());
+   if(edit.detail!==v.options.detail&&edit.detail)edit.clip=-1;
+   if(edit.clip>=0)edit.detail=0;
+   await prepareDetail(edit.detail);
    const direction=dir.map(f=>number(f));
    if(!/^#[a-f0-9]{6}$/i.test(color.text)||Math.hypot(...direction)<.0001)throw Error('请检查灯光颜色和方向');
-   apply({...v,gyroCamera:gyroCamera.checked,maps,output:output(),skyPreset:env()==='None'?undefined:env(),options:options(edit),direction,color:color.text,intensity:number(power,0,100),spin:number(spin,-3600,3600),fov:number(fov,15,110),path:v.path&&duration?{...v.path,duration:number(duration,.1,3600)}:undefined})
+   apply({...v,gyroCamera:gyroCamera.checked,maps,output:output(),skyPreset:env()==='None'?undefined:env(),options:options(edit),direction,color:color.text,intensity:number(power,0,100),spin:number(spin,-3600,3600),fov:number(fov,15,110),path:v.path&&duration?{...v.path,curve:curves.indexOf(ease()),duration:number(duration,.1,3600)}:undefined})
  });
  u.button('重置模型与后期',()=>apply({...v,options:options()}));
 }

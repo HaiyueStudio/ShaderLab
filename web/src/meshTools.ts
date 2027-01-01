@@ -1,8 +1,10 @@
-import { attributes } from './meshInfo.js';
+import { attachClip } from './modelClip.js';
+import { attributes, identity, worldBounds } from './meshInfo.js';
 import { generateNormals } from './glb.js';
 import { type Options } from './sceneStyle.js';
 import { preparedMesh } from './preparedModel.js';
-import { Geometry3D, createSphere3D, createPlane3D } from '@haiyue/engine';
+import { type CartesianTransform3D, Geometry3D, createSphere3D, createPlane3D } from '@haiyue/engine';
+import { simplified } from './meshDetail.js';
 import { createCylinder3D } from '@haiyue/engine/geometry';
 import { orientPreviewSphere } from '../../shared/dist/domain/previewGeometry.js';
 
@@ -21,8 +23,7 @@ export function transformed(base: Geometry3D, options: Transform, style?: Option
     extra = info?.extra;
   let positions = base.positions,
     normals = base.normals,
-    src = base.indices!,
-    matrix: number[] | undefined;
+    src = base.indices!;
   if (style) {
     if (extra && (style.part >= 0 || style.material >= 0)) {
       const filtered: number[] = [];
@@ -46,31 +47,6 @@ export function transformed(base: Geometry3D, options: Transform, style?: Option
         src[i] = src[i + 2]!;
         src[i + 2] = a;
       }
-    }
-    if (style.x || style.y || style.z || style.rx || style.ry || style.rz || style.scale !== 1) {
-      const rotate = (x: number, y: number, z: number) => {
-        const a = (style.rx * Math.PI) / 180,
-          b = (style.ry * Math.PI) / 180,
-          c = (style.rz * Math.PI) / 180;
-        [y, z] = [y * Math.cos(a) - z * Math.sin(a), z * Math.cos(a) + y * Math.sin(a)];
-        [x, z] = [x * Math.cos(b) + z * Math.sin(b), z * Math.cos(b) - x * Math.sin(b)];
-        return [x * Math.cos(c) - y * Math.sin(c), y * Math.cos(c) + x * Math.sin(c), z];
-      };
-      const f = style.scale;
-      matrix = [...rotate(f, 0, 0), 0, ...rotate(0, f, 0), 0, ...rotate(0, 0, f), 0, style.x, style.y, style.z, 1];
-      positions = positions.slice();
-      normals = normals?.slice() ?? null;
-      for (let i = 0; i < positions.length; i += 3)
-        for (let j = 0; j < 3; j++) {
-          positions[i + j] =
-            matrix[j]! * base.positions[i]! +
-            matrix[j + 4]! * base.positions[i + 1]! +
-            matrix[j + 8]! * base.positions[i + 2]! +
-            matrix[j + 12]!;
-        }
-      if (normals)
-        for (let i = 0; i < normals.length; i += 3)
-          normals.set(rotate(normals[i]!, normals[i + 1]!, normals[i + 2]!), i);
     }
   }
   const uv = base.textureCoordinates.get(base.textureCoordinateLayout[0] ?? 0)!.slice();
@@ -115,7 +91,7 @@ export function transformed(base: Geometry3D, options: Transform, style?: Option
     topology: lines ? 'line-list' : 'triangle-list',
     textureCoordinates: [{ set: 0, data: uv }],
   });
-  attributes.set(result, { extra, local: base.positions, matrix, face: style?.face });
+  attributes.set(result, { extra, matrix: modelMatrix(style), face: style?.face });
   return result;
 }
 export function uvGrid() {
@@ -124,7 +100,7 @@ export function uvGrid() {
   drawUVGrid(canvas.getContext('2d')!);
   return canvas;
 }
-export function drawUVGrid(ctx:CanvasRenderingContext2D){
+export function drawUVGrid(ctx: CanvasRenderingContext2D) {
   ctx.font = '18px monospace';
   ctx.textAlign = 'center';
   for (let i = 0; i < 8; i++)
@@ -141,7 +117,7 @@ export function drawUVGrid(ctx:CanvasRenderingContext2D){
 export function readMesh(buffer: ArrayBuffer) {
   const mesh = preparedMesh(buffer),
     result = new Geometry3D(mesh);
-  attributes.set(result, { extra: mesh.extra });
+  attributes.set(result, { extra: mesh.extra, bytes: buffer });
   return result;
 }
 
@@ -165,22 +141,97 @@ export function comparison(models: Geometry3D[]) {
   });
 }
 
-export function styledMesh(base: Geometry3D, uv: Transform, style?: Options) {
-  const edit =
-    style &&
-    (style.x ||
-      style.y ||
-      style.z ||
-      style.rx ||
-      style.ry ||
-      style.rz ||
-      style.scale !== 1 ||
-      style.normals ||
-      style.projection ||
-      style.part >= 0 ||
-      style.material >= 0 ||
-      style.face);
-  return !edit && Object.keys(defaults).every((k) => uv[k as keyof Transform] === defaults[k as keyof Transform])
-    ? base
-    : transformed(base, uv, style);
+function modelMatrix(style?: Options) {
+  if (!style || !(style.x || style.y || style.z || style.rx || style.ry || style.rz || style.scale !== 1)) return;
+  // Preserve the original ShaderLab XYZ rotation order on both renderers.
+  const rotate = (x: number, y: number, z: number) => {
+    const a = (style.rx * Math.PI) / 180,
+      b = (style.ry * Math.PI) / 180,
+      c = (style.rz * Math.PI) / 180;
+    [y, z] = [y * Math.cos(a) - z * Math.sin(a), z * Math.cos(a) + y * Math.sin(a)];
+    [x, z] = [x * Math.cos(b) + z * Math.sin(b), z * Math.cos(b) - x * Math.sin(b)];
+    return [x * Math.cos(c) - y * Math.sin(c), y * Math.cos(c) + x * Math.sin(c), z];
+  };
+  const f = style.scale;
+  return [...rotate(f, 0, 0), 0, ...rotate(0, f, 0), 0, ...rotate(0, 0, f), 0, style.x, style.y, style.z, 1];
+}
+export function styledMesh(
+  base: Geometry3D,
+  uv: Transform,
+  style?: Options,
+  previous?: Geometry3D,
+  transform?: CartesianTransform3D,
+) {
+  const bytes = attributes.get(base)?.bytes;
+  const animation = style && style.clip >= 0 && bytes;
+  if (animation && style.detail) throw Error('请先将网格细节设为原始网格，再播放 glTF 动画');
+  base = simplified(base, style?.detail ?? 0);
+  const key = JSON.stringify([
+    uv.x,
+    uv.y,
+    uv.u,
+    uv.v,
+    uv.angle,
+    uv.wire,
+    style?.normals,
+    style?.projection,
+    style?.part,
+    style?.material,
+    style?.face,
+    style?.clip,
+    style?.playback,
+    style?.clipSpeed,
+    style?.clipOffset,
+  ]);
+  const prior = previous && attributes.get(previous);
+  let result: Geometry3D;
+  const matrix = modelMatrix(style);
+  if (prior?.source === base && prior.key === key) {
+    prior.matrix = matrix;
+    result = previous!;
+  } else {
+    const edit =
+      animation ||
+      (style && (style.normals || style.projection || style.part >= 0 || style.material >= 0 || style.face));
+    if (!edit && Object.keys(defaults).every((k) => uv[k as keyof Transform] === defaults[k as keyof Transform])) {
+      result = matrix
+        ? new Geometry3D({
+            positions: base.positions,
+            ...(base.normals ? { normals: base.normals } : {}),
+            indices: base.indices!,
+            textureCoordinates: [{ set: 0, data: base.textureCoordinates.get(base.textureCoordinateLayout[0] ?? 0)! }],
+          })
+        : base;
+    } else result = transformed(base, uv, style);
+    if (result !== base)
+      attributes.set(result, {
+        source: base,
+        key,
+        extra: attributes.get(base)?.extra,
+        face: style?.face,
+        matrix,
+        ...(animation ? { play: attachClip(result, bytes, style) } : {}),
+      });
+  }
+  transform?.setMatrix(new Float32Array(matrix ?? identity));
+  return result;
+}
+export function fitGeometry(g: Geometry3D, fov: number, aspect: number) {
+  const b = new Float32Array([Infinity, Infinity, Infinity, 0, -Infinity, -Infinity, -Infinity, 0]);
+  for (const id of g.indices!)
+    for (let k = 0; k < 3; k++) {
+      const v = g.positions[id * 3 + k]!;
+      b[k] = Math.min(b[k]!, v);
+      b[k + 4] = Math.max(b[k + 4]!, v);
+    }
+  const bounds = worldBounds(b, attributes.get(g)?.matrix);
+  const target = [0, 1, 2].map((k) => (bounds[k]! + bounds[k + 4]!) * 0.5);
+  const radius = Math.hypot(...target.map((x, i) => bounds[i + 4]! - x));
+  return {
+    target,
+    radius: Math.min(
+      250,
+      Math.max(0.05, (1.08 * radius) / Math.sin(Math.atan(Math.tan(fov / 2) * Math.min(1, Math.max(0.01, aspect))))),
+    ),
+  };
 }

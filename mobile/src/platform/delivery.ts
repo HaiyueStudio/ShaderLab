@@ -1,3 +1,4 @@
+import {warmDetail} from './model-job';
 import {warmModel} from './import-model';
 import { ApplicationSettings, Application, Image, path, knownFolders, File } from '@nativescript/core';
 import { NativeCanvasTextures } from '@haiyue/native/engine';
@@ -191,6 +192,9 @@ export function delivery(u: StudioUI) {
 }
 export type Job = {
   id: string;
+  scene?:boolean;
+  transparent?:boolean;
+  orbit?:boolean;
   name: string;
   kind: 'MP4' | 'PNG' | '图集';
   spec: ReturnType<typeof movieSpec>;
@@ -220,12 +224,21 @@ export function queue(u: StudioUI) {
     fps = u.select('FPS', ['15', '24', '25', '30', '60'], '30');
   const audio = u.toggle('MP4 合成 Sound 音轨', !!u.app.state.project.sound.enabled);
   const replay = u.toggle('包含当前交互回放', u.s.replay);
+  const sceneOutput=u.r.mode==='scene'&&!u.r.spatialOutput?u.toggle('队列导出 · 完整 3D 场景',true):undefined;
+  const transparent=sceneOutput?u.toggle('透明背景 · PNG / 图集',false):undefined;
+  const orbit=sceneOutput?u.toggle('导出相机环绕一周（覆盖镜头路径）',false):undefined;
+  if(sceneOutput)u.label('队列按指定尺寸离屏渲染，支持起点和最长 60 秒。关闭完整场景只输出 Image。');
   const spec = () => {
     const [x, y] = shape() === '自定义' ? [number(w), number(h)] : shape().split('×').map(Number);
     return movieSpec(x!, y!, number(seconds, 1, 60), Number(fps()), kind());
   };
   u.label('PNG / 图集最多 300 帧、128 MiB。关闭面板后可继续，退出编辑器或进入后台会中止，返回后可重试。');
-  const plan = () => exportPlan(u.app.state.project.passes, spec(), number(start, 0, 3600), u.r.bufferFormat,true,true);
+  const plan=()=>{
+    const size=spec();
+    const p=exportPlan(u.app.state.project.passes,size,number(start,0,3600),u.r.bufferFormat,true,true,u.s.view.options);
+    const extra=sceneOutput?.checked?Math.ceil(size.width*size.height*(u.s.view.options.post?48:8)/1048576):0;
+    return {...p,targetMiB:p.targetMiB+extra,warn:p.warn||p.targetMiB+extra>=512};
+  };
   u.button('估算资源', () => {
     const p = plan();
     u.note(
@@ -328,6 +341,9 @@ export function queue(u: StudioUI) {
       id,
       sound: kind() === 'MP4' && audio.checked,
       name: doc.name,
+      scene:!!sceneOutput?.checked,
+      transparent:!!transparent?.checked&&kind()!=='MP4',
+      orbit:!!orbit?.checked,
       kind: kind(),
       spec: spec(),
       start: p.timing.startFrame,
@@ -342,6 +358,7 @@ export function queue(u: StudioUI) {
       await tx.set(key, [...jobs, job]);
       await tx.set('snapshot:' + id, { doc, saved: input.saved, recordInput });
       if(input.model&&includeModel)await tx.set('binary:model:'+id,input.model);
+      if(input.sky)await tx.set('binary:sky:'+id,input.sky);
       if (recordInput&&input.track) await tx.set('binary:' + id, input.track);
     });
     u.show(queue);
@@ -364,22 +381,25 @@ export function queue(u: StudioUI) {
       if (cancelled()) throw Error('已中止，可重试');
     };
     try {
-      const { doc, saved, track, model, recordInput } = await db.run(async (tx) => ({
+      const { doc, saved, track, model, sky, recordInput } = await db.run(async (tx) => ({
         ...((await tx.get('snapshot:' + id)) as { doc: ShaderProject; saved?: unknown;recordInput?:boolean }),
         track: await tx.get('binary:' + id),
         model: await tx.get('binary:model:' + id),
+        sky:await tx.get('binary:sky:'+id),
       }));
       if (!doc) throw Error('工程快照缺失');
       check();
       await u.r.isolated(doc, async (r) => {
         const s = (r.studio = new NativeStudio(doc.id, () => {}));
         if (saved) {
-          s.restore({saved,model:await warmModel(model as ArrayBuffer|undefined,()=>!task.cancel)},'scene');
+          s.restore({saved,sky,model:await warmModel(model as ArrayBuffer|undefined,()=>!task.cancel)},'scene');
           s.restore({saved},'material');
           if(recordInput!==false){
             s.restore({saved,track},'input');
             s.replay=true;
           }
+          if(job.scene&&job.orbit){s.view.path=undefined;s.view.spin=0}
+          if(s.model&&s.view?.options.detail)await warmDetail(s.model,s.view.options.detail,()=>!task.cancel);
           r.applyStudio();
         }
         r.setExportSize(spec);
@@ -395,8 +415,9 @@ export function queue(u: StudioUI) {
           }
         const read = async (i: number) => {
           check();
+          if(job.scene&&job.orbit)r.orbitFrame(s.camera,i/spec.frames);
           r.renderExportFrame(job.start + i, spec.fps);
-          const pixels = await r.readImage();
+          const pixels = job.scene?await r.readExportFrame(spec.fps,job.transparent):await r.readImage();
           progress(job.name + ' · ' + (i + 1) + ' / ' + spec.frames);
           await new Promise((ok) => setTimeout(ok, 0));
           check();
@@ -505,6 +526,7 @@ export function queue(u: StudioUI) {
             await tx.remove('snapshot:' + j.id);
             await tx.remove('binary:' + j.id);
             await tx.remove('binary:model:' + j.id);
+            await tx.remove('binary:sky:'+j.id);
           });
           if (j.file && File.exists(j.file)) await File.fromPath(j.file).remove();
           u.show(queue);

@@ -15,13 +15,13 @@ export function quality(raw: string): Quality {
     return fallback;
   }
 }
-export function estimate(p: ShaderProject, w: number, h: number, cap: 'rgba16float' | 'rgba32float',msaa=false) {
+export function estimate(p: ShaderProject, w: number, h: number, cap: 'rgba16float' | 'rgba32float',msaa=false,effects?:{ssr:number;layers:number}) {
   const factor = Math.min(p.preview.scale, 1280 / Math.max(w, h), Math.sqrt(786432 / Math.max(1, w * h)));
   const width = Math.max(1, Math.floor(w * factor)),
     height = Math.max(1, Math.floor(h * factor));
   return p.passes.reduce(
     (a, v) => a + (v.enabled ? 2 * targetSpec(v, width, height, cap).bytes : 0),
-    spatialTargetBytes(p.passes,width,height,{msaa,rear:true}),
+    spatialTargetBytes(p.passes,width,height,{msaa,rear:true,ssr:!!effects?.ssr,layers:effects?.layers??0}),
   );
 }
 // Time-based hysteresis avoids repeatedly reallocating feedback textures on short stalls.

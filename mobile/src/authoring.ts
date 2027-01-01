@@ -79,7 +79,7 @@ export function completions(source: string, at: number, project: ShaderProject) 
     names.set(m[1] ?? m[2]!, '');
   for (const [key, args] of Object.entries(functions)) names.set(key, args);
   for (const f of outline(all)) names.set(f.name, f.args || ' ');
-  for (const v of 'iTime iResolution iMouse iFrame iTimeDelta iDate iPosition iWorldPosition iNormal iUV iCameraPosition iViewDirection iHitPosition mainVertex iModelMatrix iViewMatrix iProjectionMatrix iLocalPosition iWorldNormal iTangent iBitangent iUV1 iVertexColor iMaterialID iSubmeshID iBoundsMin iBoundsMax iSceneDepth iBackDepth iScreenUV iLightDirection iLightColor iHitDistance iPreviousHitPosition iHitVelocity iHover iHitUV iHitNormal iVolumeRange iSteps iGesture iPencil iGyro iAudioBands iAudioLevel iBeat iBeatPhase iAccelerometer iOrientation iGravity iTouches iTouchCount iPencilAzimuth audioFFT audioWave'.split(
+  for (const v of 'iTime iResolution iMouse iFrame iTimeDelta iDate iPosition iWorldPosition iNormal iUV iCameraPosition iViewDirection iHitPosition mainVertex iModelMatrix iViewMatrix iProjectionMatrix iLocalPosition iWorldNormal iTangent iBitangent iUV1 iVertexColor iMaterialID iSubmeshID iBoundsMin iBoundsMax iSceneDepth iBackDepth iScreenUV iLightDirection iLightColor iHitDistance iPreviousHitPosition iHitVelocity iHover iHitUV iHitNormal iVolumeRange iVolumeRanges iVolumeLayer iVolumeLayerCount iSteps iGesture iPencil iGyro iAudioBands iAudioLevel iBeat iBeatPhase iAccelerometer iOrientation iGravity iTouches iTouchCount iPencilAzimuth audioFFT audioWave'.split(
     ' ',
   ))
     names.set(v, '');

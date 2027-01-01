@@ -1,10 +1,11 @@
 import { getFileAccess, Dialogs } from '@nativescript/core';
+import { hasDetail, rememberDetail } from '../../../web/src/meshDetail.js';
 import { rememberModel } from '../../../web/src/preparedModel.js';
 import { transferPath, releaseTransfer } from './temporary';
 
 // NativeScript worker messages are JSON. Exchange large typed arrays through
 // private transfer files so neither thread needs to serialize vertex arrays.
-type Job = { copy: string; target: string } | { source: string; outputs: string[] };
+type Job = { copy: string; target: string } | { source: string; outputs: string[]; level?: number };
 export async function modelJob(
   job: Job,
   current: () => boolean,
@@ -50,6 +51,27 @@ export async function modelJob(
     });
   } finally {
     worker.terminate();
+  }
+}
+export async function warmDetail(model: ArrayBuffer, level: number, current: () => boolean) {
+  if (!current()) throw Error('已取消简化');
+  if (hasDetail(model, level)) return;
+  const source = transferPath('detail-source'),
+    outputs = Array.from({ length: 5 }, (_, i) => transferPath('detail-' + i));
+  try {
+    const files = getFileAccess();
+    await files.writeBufferAsync(source, new Uint8Array(model));
+    if (!current()) throw Error('已取消简化');
+    const n = await modelJob({ source, level, outputs }, current);
+    if (n !== outputs.length) throw Error('简化结果不完整');
+    const data: ArrayBuffer[] = [];
+    for (const name of outputs) {
+      data.push(await files.readBufferAsync(name));
+      if (!current()) throw Error('已取消简化');
+    }
+    rememberDetail(model, level, data);
+  } finally {
+    for (const path of [source, ...outputs]) releaseTransfer(path);
   }
 }
 export async function copyModel(source: string, name = 'model', current = () => true) {

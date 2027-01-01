@@ -1,3 +1,4 @@
+import {warmDetail} from './platform/model-job';
 import {remedy} from './authoring'
 import {withTransfer,releaseTransfer} from './platform/temporary'
 import {bindAppearance} from './platform/appearance'
@@ -636,14 +637,18 @@ class MobileEditor {
                     await this.loaded;
                     if(this.disposed||runtime!==this.runtime||this.session.project.id!==project.id)throw Error('作品已切换');
                     if(this.guarded)throw Error('仅源码模式，请点击运行');
-                    const bytes=estimate(project,runtime.engine.width||1280,runtime.engine.height||720,runtime.bufferFormat,runtime.engine.msaaSamples===4)+(this.studio.model?.byteLength??0)*4+(this.studio.sky?.byteLength??0);
+                    const bytes=estimate(project,runtime.engine.width||1280,runtime.engine.height||720,runtime.bufferFormat,runtime.engine.msaaSamples===4,this.studio.view?.options)+(this.studio.model?.byteLength??0)*4+(this.studio.sky?.byteLength??0);
                     if(bytes>96*1048576&&!await Dialogs.confirm('渲染目标与模型、环境文件合计约 '+Math.ceil(bytes/1048576)+' MiB，实际内存可能更高。继续运行？'))throw Error('已取消高负载预览');
                     if(this.disposed||runtime!==this.runtime)throw Error('预览已关闭');
                     this.guard(project.id);
                     try{
                       if(runtime.studio!==this.studio){
                         runtime.studio=this.studio;
-                        try{runtime.applyStudio()}catch(e){runtime.studio=undefined;throw e}
+                        try{if(this.studio.model&&this.studio.view?.options.detail){
+                          await warmDetail(this.studio.model,this.studio.view.options.detail,()=>!this.disposed&&this.runtime===runtime);
+                          this.guard(project.id);
+                        }
+                        runtime.applyStudio()}catch(e){runtime.studio=undefined;throw e}
                       }
                       return await runtime.prepareOwnedSnapshot(project)
                     }
@@ -753,9 +758,9 @@ class MobileEditor {
             isBackNavigation?: boolean;
         }).isBackNavigation)
             this.dispose(); });
-        const lowMemory=()=>{this.runtime?.trimCaches();eventLog('内存警告');this.message('内存紧张，已清理预览缓存')};
+        const lowMemory=()=>{this.runtime?.trimCaches?.();eventLog('内存警告');this.message('内存紧张，已清理预览缓存')};
         Application.on(Application.lowMemoryEvent,lowMemory);
-        const suspend = () => {this.guard();if(this.studio.recording)this.studio.changed();if(this.session.dirty)void this.session.application.saveDraft().catch(error=>this.message(String(error)));clearTimeout(this.gestureTimer);if(this.runtime)this.runtime.playRate=1;this.foreground = false; this.shared?.suspend(); this.audio?.pause(); this.runtime?.releaseInput(); this.syncCapture(); };
+        const suspend = () => {this.guard();this.runtime?.trimCaches?.();if(this.studio.recording)this.studio.changed();if(this.session.dirty)void this.session.application.saveDraft().catch(error=>this.message(String(error)));clearTimeout(this.gestureTimer);if(this.runtime)this.runtime.playRate=1;this.foreground = false; this.shared?.suspend(); this.audio?.pause(); this.runtime?.releaseInput(); this.syncCapture(); };
         Application.on(Application.suspendEvent, suspend);
         const resume = () => { if(this.runtime?.status().ready)this.guard(this.session.project.id); this.foreground = true; this.shared?.resume(); this.syncCapture(); };
         Application.on(Application.resumeEvent, resume);

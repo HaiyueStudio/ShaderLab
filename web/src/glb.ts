@@ -54,9 +54,23 @@ export function modelBaseColor(buffer: ArrayBuffer, material = -1, slot = 'baseC
   return { mime, bytes: new Uint8Array(buffer, start + offset, size) };
 }
 
-export function parseMesh(buffer: ArrayBuffer) {
+export function meshReader(buffer: ArrayBuffer) {
   const { doc, data, start } = readContainer(buffer);
+  // One decoded accessor can back many material groups.
+  const cache = new Map<string, Float32Array>();
+  let retained = 0;
   function values(id: number, size: number) {
+    const key = id + '/' + size;
+    const hit = cache.get(key);
+    if (hit) return hit;
+    const result = decode(id, size);
+    if (retained + result.byteLength <= 48 * 1024 * 1024) {
+      cache.set(key, result);
+      retained += result.byteLength;
+    }
+    return result;
+  }
+  function decode(id: number, size: number) {
     const a = doc.accessors?.[id],
       b = doc.bufferViews?.[a?.bufferView];
     if (!a || !b) throw Error('GLB 顶点或索引数据缺失');
@@ -64,8 +78,9 @@ export function parseMesh(buffer: ArrayBuffer) {
       !a ||
       a.sparse ||
       (size === 1 && a.normalized) ||
+      (size === 16 && a.componentType !== 5126) ||
       b.buffer !== 0 ||
-      a.type !== ['', 'SCALAR', 'VEC2', 'VEC3', 'VEC4'][size] ||
+      a.type !== (size === 16 ? 'MAT4' : ['', 'SCALAR', 'VEC2', 'VEC3', 'VEC4'][size]) ||
       !Number.isSafeInteger(a.count) ||
       a.count < 1 ||
       a.count > (size === 1 ? 1500000 : 500000)
@@ -77,7 +92,7 @@ export function parseMesh(buffer: ArrayBuffer) {
         ? 1
         : a.componentType === 5123 || (signed && a.componentType === 5122)
           ? 2
-          : a.componentType === (size === 1 ? 5125 : 5126)
+          : a.componentType === (size === 1 && a.componentType !== 5126 ? 5125 : 5126)
             ? 4
             : 0;
     const offset = b.byteOffset ?? 0,
@@ -102,7 +117,7 @@ export function parseMesh(buffer: ArrayBuffer) {
             ? signed
               ? data.getInt16(at, true)
               : data.getUint16(at, true)
-            : size === 1
+            : size === 1 && a.componentType === 5125
               ? data.getUint32(at, true)
               : data.getFloat32(at, true);
       if (!Number.isFinite(v)) throw Error('Non-finite vertex');
@@ -110,7 +125,14 @@ export function parseMesh(buffer: ArrayBuffer) {
       return a.normalized && bytes < 4 ? v / (2 ** (8 * bytes) - 1) : v;
     });
   }
-  const { positions, indices, normals, uv, extra } = mergeScene(doc, values);
+  return { doc, values };
+}
+export function parseMesh(buffer: ArrayBuffer) {
+  const { doc, values } = meshReader(buffer);
+  const { positions, indices, normals, uv, extra } = mergeScene(doc, (id, size) => {
+    if (size === 1 && doc.accessors?.[id]?.componentType === 5126) throw Error('Invalid GLB index type');
+    return values(id, size);
+  });
   normalizeMesh(positions);
   completeAttributes(positions, indices, normals, uv);
   return {
@@ -124,6 +146,7 @@ export function parseMesh(buffer: ArrayBuffer) {
 
 export function normalizeMesh(positions: Float32Array) {
   let span = 0;
+  const center: number[] = [];
   for (let axis = 0; axis < 3; axis++) {
     let min = Infinity,
       max = -Infinity;
@@ -132,10 +155,12 @@ export function normalizeMesh(positions: Float32Array) {
       max = Math.max(max, positions[i]!);
     }
     span = Math.max(span, max - min);
+    center.push((min + max) / 2);
     for (let i = axis; i < positions.length; i += 3) positions[i]! -= (min + max) / 2;
   }
   if (span <= 0) throw Error('Empty GLB geometry');
   for (let i = 0; i < positions.length; i++) positions[i]! *= 2 / span;
+  return { center, scale: 2 / span };
 }
 // NaN marks missing attributes only in the in-memory working arrays.
 // Mesh vertices with authored normals or seams never get overwritten.

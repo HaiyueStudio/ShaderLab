@@ -67,6 +67,19 @@ const report = await runEditorBrowserScenario({
     await select('upload');
     await setFileInputFiles('#model-input', [resolve(out, 'demo.obj')]);
     await waitFor(async () => (await mode()) === 'model', 'model from menu');
+    await evaluate("document.querySelector('#product-menu').click()");
+    await waitFor(() => evaluate("!!document.querySelector('#material-button')"), 'material menu');
+    await evaluate("document.querySelector('#material-button').click()");
+    await waitFor(() => evaluate("!!document.querySelector('#material-panel select')"), 'material panel');
+    const detail =
+      "Array.from(document.querySelectorAll('#material-panel select')).find(el=>el.options[1]?.textContent.includes('75%'))";
+    await evaluate(
+      `(()=>{const el=${detail};el.selectedIndex=1;el.dispatchEvent(new Event('change',{bubbles:true}));})()`,
+    );
+    await waitFor(() => evaluate(`!(${detail}).hasAttribute('aria-busy')`), 'mesh worker');
+    assert.equal(await evaluate(`(${detail}).selectedIndex`), 1);
+    assert.equal(await evaluate("document.querySelector('#material-panel .recovery-error').textContent"), '');
+    await evaluate("document.querySelector('#material-panel').close()");
     await select('box');
     assert.equal(await mode(), 'box');
     assert.equal(await evaluate('shaderEditor.save()'), true);

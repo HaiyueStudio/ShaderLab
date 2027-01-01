@@ -1,5 +1,9 @@
+import {attributes} from './meshInfo.js';
+import {cameraFrame} from './cameraTrack.js';
+import {cameraPath,type CameraPath} from './sceneStyle.js';
+import {engineScene} from './engineScene.js';
 import {options} from './sceneStyle.js';
-import {loadModelFiles} from './modelLoader.js';
+import {loadDetail,loadModelFiles} from './modelLoader.js';
 import { parseScene } from './sceneSnapshot.js';
 import {targetSpec} from './bufferSpec.js';
 import {StudioInput,Spectrum} from './studioInput.js';
@@ -9,7 +13,7 @@ import { renderPlan } from './renderPlan.js';
 import { hasFeedback } from './exportPlan.js';
 import {studioExtra} from './studioExtras.js';
 import {environmentMap} from './environment.js';
-import {styledMesh,comparison,readMesh,extraMesh,transformed,defaults,uvGrid,type Transform} from './meshTools.js';
+import {fitGeometry,styledMesh,comparison,readMesh,extraMesh,transformed,defaults,uvGrid,type Transform} from './meshTools.js';
 import {mipGenerator,sampledCode,channelSamplers} from './sampling.js';
 import {decodeReadback} from '../../shared/dist/domain/inspection.js';
 import {PassProfiler} from './gpuProfiler.js';
@@ -34,7 +38,7 @@ import { SoundPlayer } from './soundPlayer.js';
 import { BufferPreviews, type BufferPreview } from './bufferPreviews.js';
 import { SpatialRenderer, spatialPipeline,compileRenderPipeline } from './spatialRenderer.js';
 import { spatialMode, type SpatialMode } from './spatialShader.js';
-import { sceneUV } from './scenePointer.js';
+import { sceneUV,sceneHit } from './scenePointer.js';
 import { orientPreviewSphere } from '../../shared/dist/domain/previewGeometry.js';
 
 type Texture = { revision?: number; texture: GPUTexture; view: GPUTextureView; width: number; height: number };
@@ -175,7 +179,7 @@ export class ShaderRuntime {
   private gpu: GPUDevice | undefined;
   private orbit: OrbitControl | undefined;
   private camera = new SphericalTransform3D({ radius: 3.6, theta: 0.45, phi: 1.25 });
-  private lens = new Camera3D({ near: 0.05, far: 100, fov: Math.PI / 4 });
+  private lens = new Camera3D({ near: 0.05, far: 400, fov: Math.PI / 4 });
   private material = new BasicMaterial({blending:'none',sampler:{addressModeU:'repeat',addressModeV:'repeat',magFilter:'linear',minFilter:'linear'}});
   readonly keyLight=new DirectionalLight({direction:[-.6,-1,-1],intensity:3});
   readonly environment=new EnvironmentLight({intensity:0});
@@ -186,12 +190,12 @@ export class ShaderRuntime {
   modelData:ArrayBuffer|undefined;
   private sceneRevision=0;
   compareModels(){this.chooseMesh('compare',comparison([this.geometries.box,this.geometries.sphere,this.geometries.torus]));}
-  path:{start:number[];end:number[];duration:number}|undefined;
+  path:CameraPath|undefined;
   viewpoint(){return [this.camera.radius,this.camera.theta,this.camera.phi,this.fov];}
   get fov(){return this.lens.fov*180/Math.PI;}
   setView(radius:number,theta:number,phi:number,fov:number){
     if(![radius,theta,phi,fov].every(Number.isFinite))return;
-    this.camera.set(Math.max(1.8,Math.min(12,radius)),theta,Math.max(.01,Math.min(Math.PI-.01,phi)));
+    this.camera.set(Math.max(.05,Math.min(250,radius)),theta,Math.max(.01,Math.min(Math.PI-.01,phi)));
     this.lens.fov=Math.max(15,Math.min(110,fov))*Math.PI/180;
   }
   applySky(source?:ArrayBuffer|string){
@@ -200,7 +204,7 @@ export class ShaderRuntime {
   }
   setEnvironment(texture?:GPUTexture){
     this.sceneRevision++;
-    const previous=this.panorama;this.panorama=texture;
+    const previous=this.panorama;this.panorama=texture;this.dirty=true;
     this.environment.diffuseTexture=this.environment.specularTexture=texture??null;
     this.environment.intensity=texture?1:0;
     if(previous)this.retire([previous]);
@@ -218,16 +222,17 @@ export class ShaderRuntime {
   private exportTheta=0;
   private animateView(theta:number){
     if(this.path){
-      const {start,end,duration}=this.path,f=.5-.5*Math.cos(this.time*2*Math.PI/duration)
-      const v=start.map((a,i)=>a+(end[i]!-a)*f)
+      const v=cameraFrame(this.path,this.time);
       this.setView(v[0]!,v[1]!,v[2]!,v[3]!)
     }else this.camera.theta=theta+this.time*this.spin*Math.PI/180
   }
+  get volumeOutput(){return this.spatial==='volume'}
   get spatialOutput(){return !!this.spatial;}
   drawScene(out:HTMLCanvasElement,theta:number){
     if(this.spatial)this.present(this.outputTexture());
     else {
       this.animateView(theta);
+      if(this.options.clip>=0)attributes.get(this.mesh.geometry)?.play?.(this.time);
       this.engine.updateActiveScene(this.time*1000,this.delta*1000);
     }
     const g=out.getContext('2d')!
@@ -258,7 +263,7 @@ export class ShaderRuntime {
     this.spin=saved.spin;
     this.checker=saved.checker===true;
     const path=saved.path;
-    this.path=path&&Number.isFinite(path.duration)&&path.duration>0&&[path.start,path.end].every(v=>Array.isArray(v)&&v.length===4&&v.every(Number.isFinite))?structuredClone(path):undefined;
+    this.path=cameraPath(path);
     if(sky)this.environment.intensity=saved.env??1;
     this.modelData=model;
     if(saved.shape==='compare')this.compareModels();
@@ -298,6 +303,8 @@ export class ShaderRuntime {
           const current=()=>!this.dead&&this.active?.project.id===id&&revision===this.sceneRevision;
           const model=await loadModelFiles(scene.model,current);
           if(!model||!current())return;
+          if(scene.saved.options?.detail&&!(await loadDetail(model,scene.saved.options.detail,current)))return;
+          if(!current())return;
           scene.model=model;
         }
         this.applyScene(scene);
@@ -350,7 +357,7 @@ export class ShaderRuntime {
     this.material.texture=null;
   }
   replaceModel(bytes:ArrayBuffer,geometry:Geometry3D){
-    this.options={...this.options,part:-1,material:-1};
+    this.options={...this.options,clip:-1,detail:0,part:-1,material:-1};
     this.chooseMesh('GLB',geometry);
     this.modelData=bytes;
   }
@@ -362,7 +369,15 @@ export class ShaderRuntime {
     if(this.spatial&&options.wire)options={...options,wire:false};
     const base=this.base??this.geometries.sphere;
     this.dirty=true;
-    this.mesh.geometry=styledMesh(base,options,this.spatial?this.options:{...this.options,face:0});
+    if(this.scene?.render3DSystem)engineScene(this.scene,this.keyLight,this.options);
+    this.mesh.geometry=styledMesh(base,options,this.spatial?this.options:{...this.options,face:0},this.mesh.geometry,this.modelTransform);
+  }
+  uvGeometry(){return this.mesh.geometry}
+  private modelTransform?:CartesianTransform3D;
+  fitModel(){
+    const {target,radius}=fitGeometry(this.mesh.geometry,this.lens.fov,this.engine.width/this.engine.height);
+    this.camera.setTarget(target[0]!,target[1]!,target[2]!);
+    this.camera.radius=radius;this.path=undefined;this.spin=0;this.dirty=true;
   }
   private mesh!: Mesh3D;
   private geometries = {
@@ -567,7 +582,7 @@ export class ShaderRuntime {
     const cameraEntity = new Entity('Shader camera').addComponent(this.camera).addComponent(this.lens);
     this.scene = this.engine.createScene({ camera: cameraEntity, render3D: { toneMapping: 'none' }, render2D: false, gui: false, view: { clearColor: this.engine.clearColor } });
     this.mesh = new Mesh3D(this.geometries.sphere, this.material);
-    this.scene.add(new Entity('Shader material preview').addComponent(new CartesianTransform3D()).addComponent(this.mesh));
+    this.scene.add(new Entity('Shader material preview').addComponent(this.modelTransform=new CartesianTransform3D()).addComponent(this.mesh));
     this.scene.add(new Entity('Key').addComponent(this.keyLight));
     this.scene.add(new Entity('Environment').addComponent(this.environment));
     this.scene.add(new Entity('Fill').addComponent(new DirectionalLight({direction:[1,.5,.4],intensity:1.5})));
@@ -590,8 +605,7 @@ export class ShaderRuntime {
         if(this.seeking)return;
         if(this.profiler.enabled&&this.playing)this.profiler.tick(performance.now());
         if(this.mode==='scene'&&this.path){
-          const {start,end,duration}=this.path,f=.5-.5*Math.cos(this.time*2*Math.PI/duration);
-          const [radius,theta,phi,fov]=start.map((a,i)=>a+(end[i]!-a)*f);
+          const [radius,theta,phi,fov]=cameraFrame(this.path,this.time);
           this.setView(radius!,theta!,phi!,fov!);
         }else if(this.mode==='scene'&&this.spin)this.camera.theta+=detail.delta*this.spin*Math.PI/180000;
         if(this.playing&&this.loop&&(this.time>=this.loop.end||this.time<this.loop.start-1/this.timelineFps)){
@@ -599,6 +613,7 @@ export class ShaderRuntime {
           return;
         }
         this.render(detail.delta / 1000*this.speed);
+        if(this.options.clip>=0)attributes.get(this.mesh.geometry)?.play?.(this.time);
       } catch (error) { this.fail(error instanceof Error ? error.message : String(error)); }
     });
     this.engine.run();
@@ -634,7 +649,7 @@ export class ShaderRuntime {
         const samplers=nativeModule?[]:channelSamplers(device,pass);
         const params=this.soloSlot===undefined?snapshot.parameters:snapshot.parameters?.map(p=>p.slot===this.soloSlot?p:{...p,keys:[]});
         const spatial=pass.id==='image'&&!nativeModule&&pass.code.includes('@shaderlab')?spatialMode(pass.code):undefined;
-        if(spatial)this.spatialRenderer??=new SpatialRenderer(device);
+        if(spatial)this.spatialRenderer??=new SpatialRenderer(device,this.engine);
         const wrapped = wrapShader(pass, snapshot.common, params,0,true);
         const code=nativeModule?wrapped.code:sampledCode(wrapped.code,pass);
         const key=JSON.stringify([pass.id,targetFormat,binding.dimensions,pass.sampling,code]);
@@ -765,7 +780,7 @@ export class ShaderRuntime {
     const wasSpatial=!!this.spatial;
     this.spatial=prepared.passes.find(p=>p.spatial)?.spatial;
     if(!this.spatial)this.spatialRenderer?.releaseMesh();
-    if(wasSpatial!==!!this.spatial&&(this.uv.wire||this.options.face))this.transform(this.uv);
+    if(wasSpatial!==!!this.spatial&&(this.uv.wire||this.options.face||this.options.clip>=0))this.transform(this.uv);
     this.staticOutput=!this.spatial&&plan.reusable.size===graph.length&&!prepared.project.sound.enabled;
     this.active = prepared;prepared.videos.forEach(s=>s.video.playbackRate=this.speed);this.parametersData=parameterData(prepared.project.parameters); this.soundExportDuration = prepared.project.sound.duration;
     this.sound.onError = message => this.onSoundError?.(message);
@@ -810,7 +825,7 @@ export class ShaderRuntime {
     this.spatialRenderer?.pointer();
     this.dirty=true;
     this.engine.switchScene(mode === 'scene' && !this.spatial ? this.scene : null);
-    if (mode === 'scene') this.orbit = new OrbitControl(this.canvas, this.camera, { minRadius: 1.8, maxRadius: 12 });
+    if (mode === 'scene') this.orbit = new OrbitControl(this.canvas, this.camera, { minRadius: .05, maxRadius: 250 });
   }
   setMesh(mesh: PreviewMesh) {
     if (this.mesh.geometry !== this.geometries[mesh]) this.cancelPointer();
@@ -937,14 +952,16 @@ export class ShaderRuntime {
       const device = this.engine.device,
         encoder = device.createCommandEncoder({ label: 'ShaderEditor.frame' });
       if(this.spatial&&this.exportSize)this.animateView(this.exportTheta);
+      if(this.spatial&&this.options.clip>=0)attributes.get(this.mesh.geometry)?.play?.(this.time);
       const recording=this.input.recording;
       const hit=this.spatial&&!this.input.frozen&&!(this.input.replay&&this.input.track.length)
         ? this.spatialRenderer!.pick(this.camera,this.lens,this.spatialMesh(),this.width/this.height):undefined;
       const sample = this.input.read(this.time, this.mouse, this.gyro, this.keyboard,hit);
+      let bass=0;
       if(recording&&!this.input.recording)void this.saveInput().catch(e=>this.onError?.(String(e)));
       if (this.active.gyro || this.audio.running || this.signalsDirty || this.input.replay) {
         this.signalsDirty = this.audio.running || this.active.gyro || this.input.replay;
-        const signals = this.audio.update(sample);
+        const signals = this.audio.update(sample);bass=signals[4096]??0;
         if (this.audio.running || this.uploadedAudio) {
           device.queue.writeTexture({ texture: this.signals.texture }, signals, { bytesPerRow: 8192 }, [512, 3]);
         } else {
@@ -1050,10 +1067,10 @@ export class ShaderRuntime {
           this.spatialRenderer!.draw(encoder,target,this.inspectFloat?this.bufferFormat:'rgba8unorm',compiled.spatial,
             geometry,this.camera,this.lens,this.shape==='box',
             this.exportSize?64:Math.max(24,Math.round(64*(this.adaptive?this.quality:1))),
-            sample.hit,compiled.pipeline,this.options,this.engine.msaaSamples===4,{direction:[...this.keyLight.direction],color:this.lightColor,power:this.keyLight.intensity,time:this.time,custom:!['sphere','box'].includes(this.shape),code:compiled.pass.code},(pass,scene,pipeline,count)=>{
+            sample.hit,compiled.pipeline,this.options,this.engine.msaaSamples===4,{direction:[...this.keyLight.direction],color:this.lightColor,audio:bass,sky:this.panorama,env:this.environment.intensity,power:this.keyLight.intensity,time:this.time,custom:!['sphere','box'].includes(this.shape),code:compiled.pass.code},(pass,scene,pipeline,count,instance=0)=>{
               pass.setPipeline(pipeline);
               pass.setBindGroup(0,compiled.group);pass.setBindGroup(1,scene);pass.setBindGroup(2,group);
-              if(!this.muted.has(compiled.pass.id))pass.drawIndexed(count)
+              if(!this.muted.has(compiled.pass.id))pass.drawIndexed(count,1,0,0,instance)
             },this.profiler.pass(compiled.pass.id));
           this.profiler.endPass(compiled.pass.id);
           continue;
@@ -1245,6 +1262,18 @@ export class ShaderRuntime {
     }, options);
     window.addEventListener('keyup', event => { if (!this.input.replay&&this.keyboard.up(keyboardCode(event))) this.dirty = true; }, options);
     this.canvas.addEventListener('blur', releaseKeys, options); window.addEventListener('blur', releaseKeys, options);
+    this.canvas.addEventListener('dblclick',event=>{
+      if(this.mode!=='scene'||this.input.replay||this.uv.wire&&!this.spatial)return;
+      const r=this.canvas.getBoundingClientRect();
+      const x=(event.clientX-r.left)/r.width,y=1-(event.clientY-r.top)/r.height;
+      const picked=this.spatial?this.spatialRenderer?.lastPick(x,y):undefined;
+      const hit=picked===undefined?sceneHit(this.mesh.geometry,this.camera,this.lens,this.width/this.height,x,y):picked;
+      if(this.shape==='GLB'&&hit?.part!==undefined){
+        this.options={...this.options,part:this.options.part===hit.part?-1:hit.part,material:-1};
+        this.transform(this.uv);
+      }
+      this.fitModel();this.sceneEdited();
+    },options);
     let pointer = -1, hold: number | undefined;
     let pending: {x: number; y: number; uv: [number, number]} | undefined;
     const hit = (event: PointerEvent): [number, number] | undefined => {
@@ -1254,6 +1283,7 @@ export class ShaderRuntime {
       if (this.mode === 'scene') {
         if (x < 0 || x > 1 || y < 0 || y > 1) return;
         if(!this.spatial&&this.uv.wire)return;
+        if(this.spatial&&this.spatialRenderer?.dynamicPick)return this.spatialRenderer.lastPick(x,y)?.uv??[x,y];
         const uv=sceneUV(this.mesh.geometry, this.camera, this.lens, this.spatial?this.width/this.height:this.engine.width / this.engine.height, x, y);
         if(uv)for(const i of [0,1] as const)if(uv[i]<0||uv[i]>1)uv[i]-=Math.floor(uv[i]);
         return uv;

@@ -1,3 +1,4 @@
+import {warmDetail} from './model-job';
 import {GridLayout} from '@nativescript/core';
 import {Canvas} from '@nativescript/canvas';
 import {NativeRenderHost,NativeTouchInput,NativeCanvasTextures} from '@haiyue/native/engine';
@@ -10,8 +11,8 @@ import {spatialMode} from '../../../web/src/spatialShader.js';
 import type {MobileProjects} from '../storage';
 
 /** Small previews use real Image-pass pixels and never start a gallery camera. */
-export async function projectThumbnail(runtime:NativeShaderRuntime,scene=false):Promise<string>{
-  const image=await (scene?runtime.capture():runtime.readImage()),scale=Math.min(1,320/Math.max(image.width,image.height));
+export async function projectThumbnail(runtime:NativeShaderRuntime,scene=false,frame?:Awaited<ReturnType<NativeShaderRuntime["readImage"]>>):Promise<string>{
+  const image=frame??await (scene?runtime.capture():runtime.readImage()),scale=Math.min(1,320/Math.max(image.width,image.height));
   const width=Math.max(1,Math.round(image.width*scale)),height=Math.max(1,Math.round(image.height*scale));
   const raster=new NativeCanvasTextures(runtime.engine.device);
   try{const canvas=raster.createCanvas2D(width,height),ctx=canvas.getContext('2d');if(!ctx)throw Error('Preview encoding unavailable');const data=ctx.createImageData(width,height);
@@ -49,23 +50,27 @@ export class NativeGalleryPreviews {
           finish=this.begin(id);if(!finish){job.failed();continue;}
           const url=await Promise.race([(async()=>{
             const code=work.project.passes.find(pass=>pass.id==='image')?.code;
-            if(code&&spatialMode(code)){
+            if((code&&spatialMode(code))||work.project.preview.mode==='scene'){
+              const spatial=!!(code&&spatialMode(code));
               return runtime.isolated(work.project,async r=>{
                 if(!job.project){
-                  const entry=await this.store.archive.sceneEntry(id,undefined,false,undefined,['saved','model']);
+                  const entry=await this.store.archive.sceneEntry(id,undefined,false,undefined,['saved','model','sky']);
                   if(entry.base!==work.base||this.closed)throw Error('Preview changed');
                   const model=entry.files.model as ArrayBuffer|undefined;
-                  if(model&&model.byteLength>4*1024*1024)return work.thumbnail||'';
+                  if((model?.byteLength??0)+((entry.files.sky as ArrayBuffer|undefined)?.byteLength??0)>4*1024*1024)return work.thumbnail||'';
                   if(entry.files.saved){
                     const s=r.studio=new NativeStudio(id,()=>{});
                     s.restore({...entry.files,model:await warmModel(model,()=>!this.closed)},'scene');
-                    s.restore(entry.files,'material');r.applyStudio();
+                    s.restore(entry.files,'material');
+                    if(s.model&&s.view?.options.detail)await warmDetail(s.model,s.view.options.detail,()=>!this.closed);
+                    r.applyStudio();
                   }
                 }
+                if(!r.studio){r.studio=new NativeStudio(id,()=>{});r.applyStudio()}
                 r.setExportSize({width:256,height:160});
                 let url='';
                 for(let i=0;i<(job.animate?30:1)&&!this.closed;i++){
-                  r.renderExportFrame(i,12);url=await projectThumbnail(r);
+                  r.renderExportFrame(i,12);url=await projectThumbnail(r,false,spatial?undefined:await r.readExportFrame(12));
                   if(job.animate&&!this.closed){job.done(url);await new Promise(ok=>setTimeout(ok,72))}
                 }
                 return job.project?'':work.thumbnail||url;

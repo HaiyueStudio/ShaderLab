@@ -67,7 +67,7 @@ export function describeModel(bytes: ArrayBuffer) {
     degenerate(mesh) ? '抽样检测到退化三角面' : '',
     !attrs.has('NORMAL') ? '已生成法线' : '',
     !attrs.has('TEXCOORD_0') ? '已生成投影 UV' : '',
-    doc.animations?.length || doc.skins?.length ? '仅显示静态网格' : '',
+    doc.animations?.length || doc.skins?.length ? '可在 Image 3D 选择 glTF 动画' : '',
     memory > 64 ? '大网格，建议降低预览质量' : '',
   ].filter(Boolean);
   return [
@@ -76,4 +76,43 @@ export function describeModel(bytes: ArrayBuffer) {
     Array.from(attrs).join(' · '),
     ...warnings,
   ].join('\n');
+}
+
+/** Mirror the active glTF scene traversal so labels and shader IDs match. */
+export function meshChoices(bytes?: ArrayBuffer) {
+  const part = ['全部'],
+    material = ['全部'],
+    clip = ['关闭'];
+  if (!bytes) return { part, material, clip };
+  const doc = readContainer(bytes).doc;
+  const name = (s: unknown) => (typeof s === 'string' ? s.slice(0, 64) : '');
+  const emit = (mesh: any, path: string) => {
+    for (const p of mesh.primitives) {
+      const id = p.material ?? 0;
+      const label = name(doc.materials?.[id]?.name) || '材质 ' + id;
+      part.push(part.length - 1 + ' · ' + [path, name(mesh.name), label].filter(Boolean).join(' / '));
+    }
+  };
+  for (let i = 0; i < Math.min(65536, doc.materials?.length || 1); i++)
+    material.push(i + ' · ' + (name(doc.materials?.[i]?.name) || '材质 ' + i));
+  const nodes = doc.nodes ?? [],
+    visited = new Set<number>();
+  function walk(i: number, path: string[]) {
+    if (visited.has(i) || path.length > 100 || visited.size >= 4096) return;
+    visited.add(i);
+    const node = nodes[i];
+    if (!node) return;
+    const next = path.concat(name(node.name) || '节点 ' + i);
+    if (node.mesh !== undefined) emit(doc.meshes[node.mesh], next.join(' / '));
+    for (const child of node.children ?? []) walk(child, next);
+  }
+  if (nodes.length) {
+    const children = new Set(nodes.flatMap((n: any) => n.children ?? []));
+    for (const id of doc.scenes?.[doc.scene ?? 0]?.nodes ??
+      nodes.map((_: any, i: number) => i).filter((i: number) => !children.has(i)))
+      walk(id, []);
+  } else for (const mesh of doc.meshes) emit(mesh, '');
+  for (let i = 0; i < Math.min(doc.animations?.length ?? 0, 65536); i++)
+    clip.push(i + ' · ' + (name(doc.animations[i].name) || '动画 ' + i));
+  return { part, material, clip };
 }

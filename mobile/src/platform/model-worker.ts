@@ -1,3 +1,4 @@
+import { buildDetail } from '../../../web/src/meshDetail.js';
 import { getFileAccess, File, Utils, isAndroid } from '@nativescript/core';
 import { TextDecoder as NativeDecoder } from '@nativescript/canvas';
 import { modelLimit, importModel } from '../../../web/src/modelImport.js';
@@ -51,6 +52,12 @@ globalThis.onmessage = async ({ data }: MessageEvent) => {
   try {
     if (data.attachment) {
       provide?.(data.attachment);
+      return;
+    }
+    if (data.level) {
+      const result = buildDetail(await read(data.source), data.level);
+      result.forEach((buffer, i) => writeBytes(data.outputs[i], new Uint8Array(buffer)));
+      postMessage({ count: result.length });
       return;
     }
     if (data.copy) {

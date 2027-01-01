@@ -3,7 +3,7 @@ import { readContainer, completeAttributes, normalizeMesh } from './glb.js';
 import { utf8Bytes } from '../../shared/dist/domain/engineExport.js';
 export const modelLimit = 32 * 1024 * 1024;
 const align = (n: number) => Math.ceil(n / 4) * 4;
-type Reader = (name: string) => Promise<ArrayBuffer>;
+type Reader = (name: string, relative?: string) => Promise<ArrayBuffer>;
 type BufferView = { buffer: number; byteOffset?: number; byteLength: number };
 type Document = {
   asset: { version: string };
@@ -143,7 +143,7 @@ async function obj(source: string, read: Reader) {
     const line = match[0].split('#', 1)[0]!.trim();
     if (!line) continue;
     const [type, ...values] = line.split(/\s+/);
-    if (type === 'mtllib') libraries.add(values.join(' ').split(/[\\/]/).pop()!);
+    if (type === 'mtllib') libraries.add(values.join(' '));
     if (type === 'usemtl') material = values.join(' ');
     if (type === 'v' || type === 'vt' || type === 'vn') {
       const into = type === 'v' ? pos : type === 'vt' ? uv : normals;
@@ -215,7 +215,7 @@ async function obj(source: string, read: Reader) {
     textures: object[] = [];
   for (const file of libraries) {
     let target: (typeof materials)[number] | undefined;
-    const bytes = await read(file);
+    const bytes = await read(file.split(/[\\/]/).pop()!, file);
     if (!bytes.byteLength) continue;
     checkSize(bytes.byteLength);
     for (const line of new TextDecoder().decode(new Uint8Array(bytes)).split(/\r?\n/)) {
@@ -228,7 +228,8 @@ async function obj(source: string, read: Reader) {
         const name = args.join(' ').split(/[\\/]/).pop()!,
           ext = name.split('.').pop()!.toLowerCase();
         if (!['png', 'jpg', 'jpeg', 'webp'].includes(ext)) throw Error('MTL 底色需要 PNG / JPEG / WebP');
-        const image = new Uint8Array(await read(name));
+        const dir = file.slice(0, Math.max(file.lastIndexOf('/'), file.lastIndexOf('\\')) + 1);
+        const image = new Uint8Array(await read(name, dir + args.join(' ')));
         checkSize(length + image.length);
         const index = textures.length;
         textures.push({ source: index });
@@ -301,7 +302,7 @@ async function combine(doc: Document, read: Reader) {
   async function append(uri: string, declared?: number) {
     const source = uri.startsWith('data:')
       ? decode64(uri)
-      : new Uint8Array(await read(decodeURIComponent(uri).split(/[\\/]/).pop()!));
+      : new Uint8Array(await read(decodeURIComponent(uri).split(/[\\/]/).pop()!, decodeURIComponent(uri)));
     if (declared !== undefined && source.length < declared) throw Error('glTF 附件长度不足');
     const bytes = declared === undefined || declared === source.length ? source : source.slice(0, declared);
     checkSize(bytes.length);

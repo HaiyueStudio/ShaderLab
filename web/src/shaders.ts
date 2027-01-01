@@ -100,6 +100,12 @@ export function wrapShader(pass: RenderPass, common = '', parameters?:readonly S
   iFrameRate = hy_uniforms.timing.z;
   iSampleRate = hy_uniforms.timing.w;
   iMouse = hy_uniforms.mouse;
+  ${space?`if(hy_space.effects.z>0.){
+    if(iHover>0.){
+      let pickedUV=select(fract(iHitUV),iHitUV,(iHitUV>=vec2f(0.))&(iHitUV<=vec2f(1.)));
+      iMouse=vec4f(pickedUV*iResolution.xy,iMouse.zw);
+    }else{iMouse=vec4f(iMouse.xy,-abs(iMouse.zw));}
+  }`:''}
   ${gesture?'iGesture=hy_gesture.xyz; iGravity=hy_gesture.gravity.xyz;iTouchCount=i32(hy_gesture.gravity.w);iTouches=array<vec2f,4>(hy_gesture.touch01.xy,hy_gesture.touch01.zw,hy_gesture.touch23.xy,hy_gesture.touch23.zw);iAccelerometer=hy_gesture.acc.xyz;iOrientation=hy_gesture.ori.xyz;iPencilAzimuth=hy_gesture.ori.w;iAudioBands=hy_gesture.bands.xyz;iAudioLevel=hy_gesture.bands.w;iBeat=hy_gesture.beat.x;iBeatPhase=hy_gesture.beat.y; iPencil=select(vec2f(0.), vec2f(hy_gesture.xyz.z,hy_gesture.w-1.),hy_gesture.w>=1.);':''}${signals?'iAudioBands=textureLoad(iAudio,vec2i(0,2),0).xyz; iAccelerometer=textureLoad(iAudio,vec2i(1,2),0).xyz; iOrientation=textureLoad(iAudio,vec2i(2,2),0).xyz; iGesture=textureLoad(iAudio,vec2i(3,2),0).xyz;':''}
   iGyro = vec3f(hy_uniforms.channelResolution[0].w, hy_uniforms.channelResolution[1].w, hy_uniforms.channelResolution[2].w);
   iDate = hy_uniforms.date;
@@ -109,6 +115,18 @@ export function wrapShader(pass: RenderPass, common = '', parameters?:readonly S
   }
   for (var hy_param = 0u; hy_param < 8u; hy_param++) { iParams[hy_param] = hy_uniforms.params[hy_param]; } ${parameterAnimation(parameters)}
   ${commonInit ? commonInit + '(vec2f(position.x, iResolution.y - position.y));' : ''}
+  ${space==='volume'?`if(hy_space.effects.y>1.){
+    var sum=vec4f(0.);
+    for(var j=0;j<i32(hy_space.effects.y);j++){
+      iVolumeLayer=j;iVolumeRange=iVolumeRanges[j];
+      let part=mainImage(vec2f(position.x,iResolution.y-position.y));
+      if(j<iVolumeLayerCount){
+        let weight=(1.-sum.a)*clamp(part.a,0.,1.);
+        sum+=vec4f(part.rgb*weight,weight);
+      }
+    }
+    return hy_finish(vec4f(sum.rgb/max(sum.a,1e-6),sum.a),true);
+  }`:''}
   return ${space?'hy_finish(':''}mainImage(${space==='surface'?'iUV*iResolution.xy':'vec2f(position.x, iResolution.y - position.y)'})${space?', '+String(space==='volume')+')':''};
 }`;
   const commonPrefix = common ? common + '\n' : '';

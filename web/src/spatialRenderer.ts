@@ -1,5 +1,9 @@
+import { SpatialPick } from './spatialPick.js';
+import { spatialPose } from './spatialPose.js';
+import { SurfaceParticles } from './surfaceParticles.js';
+import type { HaiyueEngine } from '@haiyue/engine';
 import { guidePipeline, guideLines } from './spatialGuides.js';
-import { attributes, identity } from './meshInfo.js';
+import { attributes, identity, worldBounds } from './meshInfo.js';
 import { options, type Options } from './sceneStyle.js';
 import { spatialTargetSpec, type SpatialMode } from './spatialShader.js';
 import type { Geometry3D, Camera3D, SphericalTransform3D } from '@haiyue/engine';
@@ -77,6 +81,27 @@ export async function compileRenderPipeline(device: GPUDevice, descriptor: GPURe
   if (descriptor.depthStencil) variants.set(result, { descriptor, cache: new Map() });
   return result;
 }
+function auxiliary(device: GPUDevice, base: GPURenderPipeline, kind: 'pick' | 'peel', face: number) {
+  const item = variants.get(base);
+  if (!item) throw Error('缺少场景管线');
+  const key = kind + face;
+  const cached = item.cache.get(key);
+  if (cached) return cached;
+  const d = item.descriptor;
+  const pipeline = device.createRenderPipeline({
+    ...d,
+    primitive: { ...d.primitive, cullMode: face === 1 ? 'front' : face === 2 ? 'none' : 'back' },
+    multisample: { count: 1 },
+    depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less' },
+    fragment: {
+      module: d.fragment!.module,
+      entryPoint: 'hy_' + kind,
+      targets: kind === 'pick' ? [{ format: 'rgba32float' }, { format: 'rgba32float' }] : [],
+    },
+  });
+  item.cache.set(key, pipeline);
+  return pipeline;
+}
 function variant(device: GPUDevice, base: GPURenderPipeline, count: number, style: Options, rear = false) {
   if (!rear && count === 1 && !style.face && !style.blend && style.inspect !== 5) return base;
   const item = variants.get(base);
@@ -121,9 +146,26 @@ export class SpatialRenderer {
   private uniform: GPUBuffer;
   private group: GPUBindGroup;
   private dummy: GPUTexture;
+  private emptyCube: GPUTexture;
+  private sky: GPUTexture | undefined;
+  private fallbackColor: GPUTextureView;
+  private bindings(depth: GPUTextureView, layers?: GPUTextureView, screen?: GPUTextureView, front?: GPUTextureView) {
+    return this.device.createBindGroup({
+      layout: this.layout,
+      entries: [
+        { binding: 0, resource: { buffer: this.uniform } },
+        { binding: 1, resource: depth },
+        { binding: 2, resource: (this.sky ?? this.emptyCube).createView({ dimension: 'cube' }) },
+        { binding: 3, resource: this.sampler },
+        { binding: 4, resource: layers ?? this.dummy.createView({ dimension: '2d-array' }) },
+        { binding: 5, resource: screen ?? this.fallbackColor },
+        { binding: 6, resource: front ?? this.dummy.createView() },
+      ],
+    });
+  }
   private edges?: GPUBuffer;
   private bounds = new Float32Array(8);
-  private data = new Float32Array(76);
+  private data = new Float32Array(92);
   private vertices?: GPUBuffer;
   private indices?: GPUBuffer;
   private mesh?: Geometry3D;
@@ -134,27 +176,45 @@ export class SpatialRenderer {
   private targets?: ReturnType<SpatialRenderer['allocate']>;
   private post = new Map<string, GPURenderPipeline>();
   private sampler: GPUSampler;
-  constructor(private device: GPUDevice) {
+  private pose?: ReturnType<typeof spatialPose>;
+  private particles?: SurfaceParticles;
+  private dropParticles() {
+    this.particles?.destroy();
+    delete this.particles;
+  }
+  constructor(
+    private device: GPUDevice,
+    private engine: HaiyueEngine,
+  ) {
     this.layout = device.createBindGroupLayout({
       entries: [
         {
           binding: 0,
           visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
-          buffer: { type: 'uniform', minBindingSize: 304 },
+          buffer: { type: 'uniform', minBindingSize: 368 },
         },
         { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
+        { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { viewDimension: 'cube' } },
+        { binding: 3, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
+        {
+          binding: 4,
+          visibility: GPUShaderStage.FRAGMENT,
+          texture: { sampleType: 'depth', viewDimension: '2d-array' },
+        },
+        { binding: 5, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float' } },
+        { binding: 6, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
       ],
     });
     this.dummy = device.createTexture({ size: [1, 1], format: 'depth32float', usage: GPUTextureUsage.TEXTURE_BINDING });
-    this.uniform = device.createBuffer({ size: 304, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-    this.group = device.createBindGroup({
-      layout: this.layout,
-      entries: [
-        { binding: 0, resource: { buffer: this.uniform } },
-        { binding: 1, resource: this.dummy.createView() },
-      ],
+    this.uniform = device.createBuffer({ size: 368, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    this.emptyCube = device.createTexture({
+      size: [1, 1, 6],
+      format: 'rgba8unorm',
+      usage: GPUTextureUsage.TEXTURE_BINDING,
     });
+    this.fallbackColor = this.emptyCube.createView({ dimension: '2d', baseArrayLayer: 0, arrayLayerCount: 1 });
     this.sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
+    this.group = this.bindings(this.dummy.createView());
   }
   pointer(point?: [number, number]) {
     this.tap = undefined;
@@ -172,8 +232,18 @@ export class SpatialRenderer {
     this.cursor = undefined;
     this.moved = true;
   }
+  private picker?: SpatialPick;
+  private query: [number, number] | undefined;
+  get dynamicPick() {
+    return !!this.pose || !!this.data[75];
+  }
+  lastPick(x: number, y: number) {
+    return this.picker?.at(x, y);
+  }
   pick(camera: SphericalTransform3D, lens: Lens, geometry: Geometry3D, aspect: number) {
     const point = this.tap ?? this.cursor;
+    this.query = point;
+    if (point && (geometry.skinning || this.data[75])) return this.lastPick(...point) ?? null;
     return point ? (sceneHit(geometry, camera, lens, aspect, ...point) ?? null) : null;
   }
   changed(camera: SphericalTransform3D, lens: Lens, geometry: Geometry3D) {
@@ -230,7 +300,7 @@ export class SpatialRenderer {
       for (let a = 0; a < 3; a++) {
         data[at + a] = p[j * 3 + a]!;
         data[at + a + 3] = n[j * 3 + a]!;
-        data[at + a + 20] = (info?.local ?? p)[j * 3 + a]!;
+        data[at + a + 20] = p[j * 3 + a]!;
       }
       data[at + 6] = uv[2 * j]!;
       data[at + 7] = uv[2 * j + 1]!;
@@ -256,8 +326,14 @@ export class SpatialRenderer {
     delete this.edges;
     this.vertices?.destroy();
     this.indices?.destroy();
-    this.vertices = this.buffer(data, GPUBufferUsage.VERTEX);
-    this.indices = this.buffer(new Uint32Array(idx), GPUBufferUsage.INDEX);
+    this.dropParticles();
+    this.vertices = this.buffer(data, GPUBufferUsage.VERTEX | GPUBufferUsage.STORAGE);
+    this.indices = this.buffer(new Uint32Array(idx), GPUBufferUsage.INDEX | GPUBufferUsage.STORAGE);
+    this.picker?.destroy();
+    delete this.picker;
+    this.pose?.destroy();
+    delete this.pose;
+    if (g.skinning) this.pose = spatialPose(this.engine, g, this.vertices);
     this.mesh = g;
   }
   private filter(format: GPUTextureFormat, extract: boolean) {
@@ -283,6 +359,8 @@ export class SpatialRenderer {
     format: GPUTextureFormat,
     count: number,
     rear: boolean,
+    layerCount: number,
+    ssr: boolean,
   ) {
     const textures: GPUTexture[] = [];
     const { smallWidth, smallHeight } = spatialTargetSpec(width, height, bloom ? 'volume' : 'surface');
@@ -291,7 +369,7 @@ export class SpatialRenderer {
         size: [w, h],
         sampleCount,
         format,
-        usage: GPUTextureUsage.RENDER_ATTACHMENT | (format === 'depth24plus' ? 0 : GPUTextureUsage.TEXTURE_BINDING),
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
       });
       textures.push(t);
       return t.createView();
@@ -299,17 +377,42 @@ export class SpatialRenderer {
     const destroy = () => textures.forEach((t) => t.destroy());
     const depth = view('depth24plus', width, height, count);
     const msaa = count > 1 ? view(bloom ? 'rgba16float' : format, width, height, count) : undefined;
-    const back = rear ? view('depth32float') : undefined;
-    const group = back
-      ? this.device.createBindGroup({
-          layout: this.layout,
-          entries: [
-            { binding: 0, resource: { buffer: this.uniform } },
-            { binding: 1, resource: back },
-          ],
-        })
-      : this.group;
-    const shared = { width, height, depth, bloom, format, destroy, count, msaa, back, group };
+    const slices: GPUTextureView[] = [];
+    let layers: GPUTextureView | undefined;
+    if (layerCount) {
+      const array = this.device.createTexture({
+        size: [width, height, layerCount * 2],
+        format: 'depth32float',
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+      });
+      textures.push(array);
+      layers = array.createView({ dimension: '2d-array' });
+      for (let i = 0; i < layerCount * 2; i++)
+        slices.push(array.createView({ dimension: '2d', baseArrayLayer: i, arrayLayerCount: 1 }));
+    }
+    const back = slices[1] ?? (rear ? view('depth32float') : undefined);
+    const screen = ssr ? view(bloom ? 'rgba16float' : format) : undefined;
+    const front = ssr ? view('depth24plus') : undefined;
+    const pre = this.bindings(back ?? this.dummy.createView(), layers);
+    const group = ssr ? this.bindings(back ?? this.dummy.createView(), layers, screen, front) : pre;
+    const peel = slices.map((depth, i) => ({ depth, group: i ? this.bindings(slices[i - 1]!) : this.group }));
+    const shared = {
+      width,
+      height,
+      depth,
+      bloom,
+      format,
+      destroy,
+      count,
+      msaa,
+      back,
+      group,
+      pre,
+      screen,
+      front,
+      peel,
+      layerCount,
+    };
     if (!bloom) return { ...shared, image: undefined, finish: undefined };
     const image = view('rgba16float'),
       quarter = view('rgba16float', smallWidth, smallHeight);
@@ -358,6 +461,9 @@ export class SpatialRenderer {
     settings: Options | undefined,
     msaa: boolean,
     frame: {
+      sky: GPUTexture | undefined;
+      env: number;
+      audio: number;
       direction: readonly number[] | Float32Array;
       color: string;
       power: number;
@@ -365,7 +471,13 @@ export class SpatialRenderer {
       custom: boolean;
       code: string;
     },
-    render: (pass: GPURenderPassEncoder, group: GPUBindGroup, active: GPURenderPipeline, indexCount: number) => void,
+    render: (
+      pass: GPURenderPassEncoder,
+      group: GPUBindGroup,
+      active: GPURenderPipeline,
+      indexCount: number,
+      firstInstance?: number,
+    ) => void,
     profile: Partial<GPURenderPassDescriptor> = {},
   ) {
     const { width, height } = target,
@@ -375,6 +487,7 @@ export class SpatialRenderer {
     const count = msaa && (bloom || format !== 'rgba32float') ? 4 : 1;
     this.moved = false;
     if (geometry !== this.mesh) this.upload(geometry);
+    this.pose?.update(encoder);
     const u = this.data,
       scale = 1 / Math.tan(lens.fov / 2);
     u.set(camera.localMatrix);
@@ -391,13 +504,19 @@ export class SpatialRenderer {
     }
     const displaced = /\bfn\s+mainVertex\s*\(/.test(frame.code);
     const matrix = attributes.get(geometry)?.matrix;
-    const custom = !!matrix || frame.custom || displaced;
+    const custom = !!this.pose || !!matrix || frame.custom || displaced;
+    const layerCount = bloom && !style.inspect && style.layers ? 2 ** style.layers : 0;
+    const ssr = style.ssr > 0 && !style.inspect && width > 1;
     const rear =
-      (bloom && custom) || style.shadow > 0 || frame.code.includes('iSceneDepth') || frame.code.includes('iBackDepth');
+      !!layerCount ||
+      (bloom && custom) ||
+      style.shadow > 0 ||
+      frame.code.includes('iSceneDepth') ||
+      frame.code.includes('iBackDepth');
     u[30] = [steps, 20, 40, 72][style.quality] ?? steps;
     u[31] = custom ? 2 : box ? 1 : 0;
     u.set(matrix ?? identity, 32);
-    u.set(this.bounds, 48);
+    u.set(worldBounds(this.bounds, matrix), 48);
     u[51] = style.inspect;
     u[55] = style.tone;
     if (hit) {
@@ -426,6 +545,21 @@ export class SpatialRenderer {
       72,
     );
     u[75] = displaced ? 1 : 0;
+    const query = displaced || this.pose ? this.query : undefined;
+    this.query = undefined;
+    if (query) {
+      u.set([2 * query[0] - 1, 2 * query[1] - 1, width, height], 76);
+      u[82] = 1;
+    }
+    u[80] = ssr ? style.ssr : 0;
+    u[81] = layerCount;
+    u[27] = frame.sky ? frame.env : -1;
+    if (this.sky !== frame.sky) {
+      this.sky = frame.sky;
+      this.group = this.bindings(this.dummy.createView());
+      this.targets?.destroy();
+      delete this.targets;
+    }
     this.device.queue.writeBuffer(this.uniform, 0, u);
     if (
       this.targets?.width !== width ||
@@ -433,14 +567,44 @@ export class SpatialRenderer {
       this.targets?.bloom !== bloom ||
       !!this.targets?.back !== rear ||
       this.targets?.count !== count ||
+      this.targets?.layerCount !== layerCount ||
+      !!this.targets?.screen !== ssr ||
       this.targets?.format !== format
     ) {
       this.targets?.destroy();
-      this.targets = this.allocate(width, height, bloom, format, count, rear);
+      this.targets = this.allocate(width, height, bloom, format, count, rear, layerCount, ssr);
     }
     const t = this.targets;
     const idx = geometry.indices!;
-    if (t.back) {
+    if (query) {
+      this.picker ??= new SpatialPick(this.device);
+      this.picker.draw(encoder, this.uniform, query, (pass) => {
+        pass.setVertexBuffer(0, this.vertices!);
+        pass.setIndexBuffer(this.indices!, 'uint32');
+        render(pass, this.group, auxiliary(this.device, pipeline, 'pick', style.face), idx.length, 1);
+      });
+    }
+    if (style.particles && !style.inspect) {
+      this.particles ??= new SurfaceParticles(this.engine, this.uniform, this.vertices!, this.indices!);
+      this.particles.update(encoder, frame.time, style.particles, frame.audio, style.particleSize);
+    } else if (!style.particles) this.dropParticles();
+    if (t.peel.length) {
+      for (const [i, slice] of t.peel.entries()) {
+        const pass = encoder.beginRenderPass({
+          colorAttachments: [],
+          depthStencilAttachment: {
+            view: slice.depth,
+            depthClearValue: 1,
+            depthLoadOp: 'clear',
+            depthStoreOp: 'store',
+          },
+        });
+        pass.setVertexBuffer(0, this.vertices!);
+        pass.setIndexBuffer(this.indices!, 'uint32');
+        render(pass, slice.group, auxiliary(this.device, pipeline, 'peel', i % 2), idx.length);
+        pass.end();
+      }
+    } else if (t.back) {
       const pass = encoder.beginRenderPass({
         colorAttachments: [],
         depthStencilAttachment: { view: t.back, depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'store' },
@@ -449,6 +613,16 @@ export class SpatialRenderer {
       pass.setIndexBuffer(this.indices!, 'uint32');
       render(pass, this.group, variant(this.device, pipeline, 1, style, true), idx.length);
       pass.end();
+    }
+    if (t.screen && t.front) {
+      const pre = encoder.beginRenderPass({
+        colorAttachments: [attachment(t.screen)],
+        depthStencilAttachment: { view: t.front, depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' },
+      });
+      pre.setVertexBuffer(0, this.vertices!);
+      pre.setIndexBuffer(this.indices!, 'uint32');
+      render(pre, t.pre, variant(this.device, pipeline, 1, style), idx.length);
+      pre.end();
     }
     const lines = style.inspect === 5;
     if (lines && !this.edges) {
@@ -468,7 +642,9 @@ export class SpatialRenderer {
     });
     pass.setVertexBuffer(0, this.vertices!);
     pass.setIndexBuffer(lines ? this.edges! : this.indices!, 'uint32');
-    render(pass, t.group, variant(this.device, pipeline, count, style), idx.length * (lines ? 2 : 1));
+    if (style.inspect || style.particles !== 3)
+      render(pass, t.group, variant(this.device, pipeline, count, style), idx.length * (lines ? 2 : 1));
+    if (!style.inspect) this.particles?.render(pass, bloom ? 'rgba16float' : format, count);
     this.overlay(pass, style.inspect, bloom ? 'rgba16float' : format, count);
     pass.end();
     t.finish?.(encoder, target.view);
@@ -479,6 +655,12 @@ export class SpatialRenderer {
   }
   private lastTime = -1;
   releaseMesh() {
+    this.picker?.destroy();
+    delete this.picker;
+    this.query = undefined;
+    this.pose?.destroy();
+    delete this.pose;
+    this.dropParticles();
     this.guides?.buffer.destroy();
     delete this.guides;
     this.edges?.destroy();
@@ -492,6 +674,7 @@ export class SpatialRenderer {
     delete this.targets;
   }
   dispose() {
+    this.emptyCube.destroy();
     this.dummy.destroy();
     this.uniform.destroy();
     this.releaseMesh();

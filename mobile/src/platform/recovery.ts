@@ -1,3 +1,4 @@
+import {warmDetail} from './model-job';
 import {restorePart} from '../../../shared/dist/domain/restore.js';
 import {Image,TextField,Switch} from '@nativescript/core';
 import type {NativeStudio} from '../studio';
@@ -91,7 +92,9 @@ export async function showNativeHistory(page:Page,projects:MobileProjects,app:Sh
             }
           if(owner.session!==app.state.session||revision!==app.state.revision||app.disposed||renderer!==live())throw Error('作品已修改，请重新选择历史版本');
           try{
-            studio.restore(files,scope);renderer?.applyStudio();
+            studio.restore(files,scope);
+            if(studio.model&&studio.view?.options.detail)await warmDetail(studio.model,studio.view.options.detail,()=>owner.session===app.state.session&&revision===app.state.revision);
+            renderer?.applyStudio();
           }
           catch(e){studio.restore(previous!);renderer?.applyStudio();throw e}
         }

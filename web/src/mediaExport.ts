@@ -293,7 +293,7 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
       px = spec.width * spec.height;
     if (!(px > 0 && px <= 8388608 && spec.frames <= 7200)) return (estimate.textContent = '请检查尺寸与时长');
     try {
-      const { targetMiB, replay } = exportPlan(source.passes, spec, +start.field.value, bufferFormat,false,true);
+      const { targetMiB, replay } = exportPlan(source.passes, spec, +start.field.value, bufferFormat,false,true,initialScene?.saved.options);
       const video = kind === 'video',
         alphaCost = video && alpha.field.checked ? 2 : 1;
       const bytes = video
@@ -382,7 +382,7 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
       spec.width * spec.height > 8388608
     )
       throw Error('1–4096 px · ≤ 8 MP');
-    const { timing, targetMiB, replay, warn } = exportPlan(snapshot.passes, spec, begin, bufferFormat,false,true);
+    const { timing, targetMiB, replay, warn } = exportPlan(snapshot.passes, spec, begin, bufferFormat,false,true,initialScene?.saved.options);
     estimate.textContent = L(
       `${spec.frames} 帧 · 实际起点 ${timing.start.toFixed(4)} 秒（第 ${timing.startFrame} 帧） · 渲染目标约 ${targetMiB} MiB · 首帧需渲染 ${replay} 帧`,
       `${spec.frames} frames · Start ${timing.start.toFixed(4)} s (frame ${timing.startFrame}) · Targets ≈ ${targetMiB} MiB · ${replay} frames to first image`,

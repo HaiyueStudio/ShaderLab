@@ -10,8 +10,9 @@ export function archive(data: ArrayBuffer) {
     filter({ name, originalSize }) {
       if (++count > 256 || !Number.isSafeInteger(originalSize) || (total += originalSize) > max)
         throw Error('ZIP 解压总量不能超过 32 MiB 或 256 个文件');
-      if (/(^|[\\/])\.\.?([\\/]|$)|^[/\\]|:|\0/.test(name) || seen.has(name)) throw Error('ZIP 路径无效或重复');
-      seen.add(name);
+      if (/(^|[\\/])\.\.?([\\/]|$)|^[/\\]|:|\0/.test(name) || seen.has(name.replaceAll('\\', '/')))
+        throw Error('ZIP 路径无效或重复');
+      seen.add(name.replaceAll('\\', '/'));
       return !/(__MACOSX|\/\._|^\._)/.test(name) && /\.(obj|gltf|glb|stl|ply|mtl|bin|png|webp|jpe?g)$/i.test(name);
     },
   });
@@ -20,7 +21,18 @@ export function archive(data: ArrayBuffer) {
   if (models.length !== 1) throw Error('ZIP 内应有一个模型及对应附件');
   return {
     data: parts[models[0]!]!.slice().buffer,
-    read: async (name: string) => {
+    read: async (name: string, relative = name) => {
+      if (/^[/\\]|:|\0/.test(relative)) throw Error('ZIP 附件路径无效');
+      const path = models[0]!.split(/[\\/]/).slice(0, -1);
+      for (const segment of relative.split(/[\\/]/)) {
+        if (!segment || segment === '.') continue;
+        if (segment === '..') {
+          if (!path.length) throw Error('ZIP 附件路径超出根目录');
+          path.pop();
+        } else path.push(segment);
+      }
+      const exact = names.find((k) => k.replaceAll('\\', '/') === path.join('/'));
+      if (exact) return parts[exact]!.slice().buffer;
       const matches = names.filter((k) => k.split(/[\\/]/).pop() === name);
       if (!matches.length && /\.mtl$/i.test(name)) return new ArrayBuffer(0);
       if (matches.length !== 1) throw Error('ZIP 附件缺失或重名 ' + name);

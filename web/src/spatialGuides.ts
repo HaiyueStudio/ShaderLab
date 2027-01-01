@@ -59,12 +59,12 @@ export function guideLines(mode: number, mesh: Geometry3D, b: Float32Array) {
 }
 
 const shader = `
-struct Frame {camera:mat4x4f, projection:vec4f}
+struct Frame {camera:mat4x4f, projection:vec4f,hit:vec4f,normal:vec4f,pointer:vec4f,model:mat4x4f}
 @group(0) @binding(0) var<uniform> frame:Frame;
 struct V { @builtin(position) position:vec4f, @location(0) color:vec3f }
 @vertex fn vs(@location(0) p:vec3f,@location(1) c:vec3f)->V{
  let m=frame.camera;
- let v=p-m[3].xyz;
+ let v=(frame.model*vec4f(p,1.)).xyz-m[3].xyz;
  let d=-dot(m[2].xyz,v);
  let f=frame.projection;
  return V(vec4f(dot(m[0].xyz,v)*f.x,dot(m[1].xyz,v)*f.y,(d-f.z)*f.w,d),c);

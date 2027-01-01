@@ -90,7 +90,7 @@ export class NativeStudio {
   replaceModel(bytes:ArrayBuffer){
     this.model=bytes;
     this.useModel=true;
-    this.view={...this.view,options:{...this.view.options,part:-1,material:-1}};
+    this.view={...this.view,options:{...this.view.options,clip:-1,detail:0,part:-1,material:-1}};
   }
   sky?: ArrayBuffer;
   intensity = 1;

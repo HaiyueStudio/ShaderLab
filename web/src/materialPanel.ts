@@ -1,14 +1,26 @@
-import {options,settings as choices,sliders,labels,cameras,type Options} from './sceneStyle.js';
-import {describeModel} from './preparedModel.js';
-import {modelBaseColor} from './glb.js';
-import {uploadImage} from './textureUpload.js';
-import {passOf} from './model.js';
-import {loadModelFiles} from './modelLoader.js';
+import { curves } from './cameraTrack.js';
+import { uvChart, axisHandles } from './meshEditor.js';
+import {
+  availableOption,
+  spatialEffects,
+  options,
+  settings as choices,
+  sliders,
+  labels,
+  cameras,
+  type Options,
+} from './sceneStyle.js';
+import { describeModel, meshChoices } from './preparedModel.js';
+import { modelBaseColor } from './glb.js';
+import { uploadImage } from './textureUpload.js';
+import { passOf } from './model.js';
+import { loadDetail, loadModelFiles } from './modelLoader.js';
 import { dock } from './controlWidgets.js';
 import { action, input, productDialog, select, type ProductPorts } from './toolDialog.js';
 import { localizeText as L } from '../../shared/dist/views/i18n.js';
 import { extraMesh, readMesh, defaults, type Transform } from './meshTools.js';
 
+const draftTracks = new WeakMap<object, { id: string; start: number[]; keys: number[][] }>();
 export function materialPanel(p: ProductPorts) {
   const r = p.runtime();
   if (!r) throw Error(L('请先运行作品', 'Run first'));
@@ -46,54 +58,73 @@ export function materialPanel(p: ProductPorts) {
     r.spin = rotate.field.valueAsNumber || 0;
   };
   const upload = input('OBJ / GLB / glTF / STL / PLY / ZIP', '', 'file');
-  upload.field.accept = '.glb,.gltf,.obj,.mtl,.stl,.ply,.zip,.bin,.png,.jpg,.jpeg,.webp';upload.field.multiple=true;
+  upload.field.accept = '.glb,.gltf,.obj,.mtl,.stl,.ply,.zip,.bin,.png,.jpg,.jpeg,.webp';
+  upload.field.multiple = true;
   upload.row.hidden = shape.field.value !== 'GLB';
-  const summary=document.createElement('p');summary.style.whiteSpace='pre-line';
-  const info=()=>{summary.textContent=r.modelData?describeModel(r.modelData):''};info();
-  const slot=select('glTF · 贴图',['baseColorTexture','normalTexture','metallicRoughnessTexture','emissiveTexture','occlusionTexture'],'baseColorTexture');
-  const baseColor=action(L('使用贴图 → Image 通道 0','Use texture → Image channel 0'),async()=>{
-    const data=r.modelData,texture=data&&modelBaseColor(data,r.options.material,slot.field.value);
-    if(!texture)throw Error(L('当前材质没有所选贴图','Selected texture is missing from this material'));
-    const asset=await uploadImage(slot.field.value,texture.mime,texture.bytes);
-    if(!view.root.open||owner!==p.app.state.session||r.modelData!==data||p.runtime()!==r)return;
+  const summary = document.createElement('p');
+  summary.style.whiteSpace = 'pre-line';
+  const info = () => {
+    summary.textContent = r.modelData ? describeModel(r.modelData) : '';
+  };
+  info();
+  const slot = select(
+    'glTF · 贴图',
+    ['baseColorTexture', 'normalTexture', 'metallicRoughnessTexture', 'emissiveTexture', 'occlusionTexture'],
+    'baseColorTexture',
+  );
+  const baseColor = action(L('使用贴图 → Image 通道 0', 'Use texture → Image channel 0'), async () => {
+    const data = r.modelData,
+      texture = data && modelBaseColor(data, r.options.material, slot.field.value);
+    if (!texture) throw Error(L('当前材质没有所选贴图', 'Selected texture is missing from this material'));
+    const asset = await uploadImage(slot.field.value, texture.mime, texture.bytes);
+    if (!view.root.open || owner !== p.app.state.session || r.modelData !== data || p.runtime() !== r) return;
     p.flush();
-    p.app.change(d=>{
+    p.app.change((d) => {
       d.assets.push(asset);
-      passOf(d,'image').channels[0]={kind:'image',assetId:asset.id};
+      passOf(d, 'image').channels[0] = { kind: 'image', assetId: asset.id };
     });
     await p.compile();
   });
-  const removeModel=action(L('移除自定义模型','Remove custom model'),()=>{
-    if(owner!==p.app.state.session||p.runtime()!==r||!r.modelData)return;
+  const removeModel = action(L('移除自定义模型', 'Remove custom model'), () => {
+    if (owner !== p.app.state.session || p.runtime() !== r || !r.modelData) return;
     ++request;
-    if(r.shape==='GLB'){
-      const mesh=p.app.state.project.preview.mesh;
+    if (r.shape === 'GLB') {
+      const mesh = p.app.state.project.preview.mesh;
       r.setMesh(mesh);
-      shape.field.value=mesh;
+      shape.field.value = mesh;
     }
-    r.modelData=undefined;info();
-    removeModel.hidden=true;
-    baseColor.hidden=upload.row.hidden=shape.field.value!=='GLB';
+    r.modelData = undefined;
+    info();
+    undo.length = 0;
+    refreshParts();
+    removeModel.hidden = true;
+    baseColor.hidden = upload.row.hidden = shape.field.value !== 'GLB';
     changed();
   });
-  removeModel.hidden=!r.modelData;
-  baseColor.hidden=upload.row.hidden;
-  let request=0;
+  removeModel.hidden = !r.modelData;
+  baseColor.hidden = upload.row.hidden;
+  let request = 0;
   upload.field.onchange = async () => {
-    const files=Array.from(upload.field.files??[]);
-    if(!files.length)return;
-    upload.field.value='';
+    const files = Array.from(upload.field.files ?? []);
+    if (!files.length) return;
+    upload.field.value = '';
     try {
-      const seq=++request;
-      const current=()=>seq===request&&view.root.open&&owner===p.app.state.session&&shape.field.value==='GLB'&&p.runtime()===r;
-      const bytes=await loadModelFiles(files,current);
-      if(!bytes||!current())return;
-      const mesh=readMesh(bytes);
+      const seq = ++request;
+      const current = () =>
+        seq === request &&
+        view.root.open &&
+        owner === p.app.state.session &&
+        shape.field.value === 'GLB' &&
+        p.runtime() === r;
+      const bytes = await loadModelFiles(files, current);
+      if (!bytes || !current()) return;
+      const mesh = readMesh(bytes);
       show();
-      r.replaceModel(bytes,mesh);
-      for(const key of ['part','material'] as const)controls.get(key)!.value='-1';
+      r.replaceModel(bytes, mesh);
+      undo.length = 0;
+      refreshParts();
       info();
-      removeModel.hidden=false;
+      removeModel.hidden = false;
       changed();
     } catch (e) {
       view.error.textContent = String(e);
@@ -102,14 +133,26 @@ export function materialPanel(p: ProductPorts) {
   shape.field.onchange = () => {
     ++request;
     const name = shape.field.value;
-    baseColor.hidden=upload.row.hidden = name !== 'GLB';
-    if (name === 'GLB') return;
+    baseColor.hidden = upload.row.hidden = name !== 'GLB';
+    if (name === 'GLB') {
+      if (r.modelData) {
+        show();
+        r.chooseMesh(name, readMesh(r.modelData));
+        refreshParts();
+      }
+      return;
+    }
     show();
-    if (name === 'compare') return r.compareModels();
+    if (name === 'compare') {
+      r.compareModels();
+      refreshParts();
+      return;
+    }
     if (name === 'sphere' || name === 'box' || name === 'torus') {
       p.app.dispatch({ type: 'preview.mode', mode: 'scene', mesh: name });
       r.setMesh(name);
     } else r.chooseMesh(name, extraMesh(name));
+    refreshParts();
   };
   kind.field.onchange = () => {
     show();
@@ -118,7 +161,11 @@ export function materialPanel(p: ProductPorts) {
   view.body.append(
     checker.row,
     shape.row,
-    upload.row,summary,slot.row,baseColor,removeModel,
+    upload.row,
+    summary,
+    slot.row,
+    baseColor,
+    removeModel,
     kind.row,
     rotate.row,
     action(L('重置相机', 'Reset camera'), () => {
@@ -206,6 +253,25 @@ export function materialPanel(p: ProductPorts) {
     view.body.append(field.row);
   }
   const settings: Transform = { ...r.uv };
+  const offsets = new Map<string, HTMLInputElement>();
+  const chart = uvChart(
+    () => r.uvGeometry(),
+    settings,
+    (u, v) => {
+      if (owner !== p.app.state.session || p.runtime() !== r) return;
+      show();
+      try {
+        r.transform({ ...settings, u, v });
+        Object.assign(settings, { u, v });
+        offsets.get('u')!.value = String(u);
+        offsets.get('v')!.value = String(v);
+        changed();
+      } catch (e) {
+        view.error.textContent = String(e);
+      }
+    },
+  );
+  view.body.append(chart.box);
   for (const [key, name] of Object.entries({
     x: 'UV × X',
     y: 'UV × Y',
@@ -215,16 +281,19 @@ export function materialPanel(p: ProductPorts) {
     wire: L('线框', 'Wireframe'),
   })) {
     const field = input(name, String(settings[key as keyof Transform]), key === 'wire' ? 'checkbox' : 'number');
+    offsets.set(key, field.field);
     field.field.step = key === 'angle' ? '1' : '0.1';
     if (key === 'wire') {
-      field.field.disabled=r.spatialOutput;
-      field.field.checked=!r.spatialOutput&&settings.wire;
-      if(r.spatialOutput)field.row.append(L('空间着色请在网格检查中选择 Wire','For spatial shaders, choose Wire under Inspect'));
+      field.field.disabled = r.spatialOutput;
+      field.field.checked = !r.spatialOutput && settings.wire;
+      if (r.spatialOutput)
+        field.row.append(L('空间着色请在网格检查中选择 Wire', 'For spatial shaders, choose Wire under Inspect'));
     }
     field.field.onchange = () => {
       show();
       Object.assign(settings, { [key]: key === 'wire' ? field.field.checked : field.field.valueAsNumber || 0 });
       r.transform(settings);
+      chart.draw();
     };
     view.body.append(field.row);
   }
@@ -276,11 +345,35 @@ export function materialPanel(p: ProductPorts) {
     return field;
   });
   const duration = input(L('相机往返周期（秒）', 'Camera loop (s)'), String(r.path?.duration ?? 6), 'number');
-  let start = r.path?.start ?? r.viewpoint();
+  const draft = draftTracks.get(r);
+  const pending = draft?.id === r.projectId ? draft : undefined;
+  let start = pending?.start ?? r.path?.start ?? r.viewpoint(),
+    keys = pending?.keys ?? r.path?.keys?.slice() ?? [];
+  const remember = () => draftTracks.set(r, { id: r.projectId!, start, keys });
+  const easing = select('镜头缓动', curves, curves[r.path?.curve ?? 0] ?? curves[0]);
+  const track = document.createElement('output');
+  const describe = () => (track.textContent = ['起点', ...keys.map((_, i) => String(i + 1)), '终点'].join(' ─ '));
+  describe();
   view.body.append(
     duration.row,
+    easing.row,
+    track,
+    action('插入当前视角', () => {
+      if (keys.length >= 30) throw Error('最多 30 个中间帧');
+      keys.push(r.viewpoint());
+      remember();
+      describe();
+    }),
+    action('移除上一帧', () => {
+      keys.pop();
+      remember();
+      describe();
+    }),
     action(L('记录相机起点', 'Mark camera start'), () => {
       start = r.viewpoint();
+      keys = [];
+      remember();
+      describe();
       r.path = undefined;
       changed();
     }),
@@ -288,44 +381,209 @@ export function materialPanel(p: ProductPorts) {
       const period = duration.field.valueAsNumber;
       if (!Number.isFinite(period) || period < 0.1 || period > 3600) throw Error('0.1–3600 s');
       show();
-      r.path = { start, end: r.viewpoint(), duration: period };
+      draftTracks.delete(r);
+      r.path = { start, keys: [...keys], curve: easing.field.selectedIndex, end: r.viewpoint(), duration: period };
       changed();
       p.app.dispatch({ type: 'preview.play', value: true });
     }),
     action(L('停止相机动画', 'Stop camera animation'), () => {
+      draftTracks.delete(r);
       r.path = undefined;
       changed();
     }),
   );
-  function section(name:string){
-    const d=document.createElement('details'),head=document.createElement('summary');
-    head.textContent=name;d.append(head);d.style.padding='10px 0';head.style.cursor='pointer';view.body.append(d);return d
+  function section(name: string) {
+    const d = document.createElement('details'),
+      head = document.createElement('summary');
+    head.textContent = name;
+    d.append(head);
+    d.style.padding = '10px 0';
+    head.style.cursor = 'pointer';
+    view.body.append(d);
+    return d;
   }
-  const geo=section(L('模型变换与检查','Transform and inspect')),effects=section(L('空间着色与后期','Spatial effects'));
-  if(!r.spatialOutput)geo.append(L('请切换到 Surface 或 Volume 使用网格检查与空间后期。','Switch to Surface or Volume for inspection and spatial effects.'));
-  const controls=new Map<keyof Options,HTMLInputElement|HTMLSelectElement>();
-  const assign=(next:Options)=>{
-    const old=r.options;
-    try{r.options=next;r.transform(r.uv)}catch(e){r.options=old;throw e}
-    show();changed();
-    for(const [key,field] of controls)field.value=(choices[key as keyof typeof choices] as readonly string[]|undefined)?.[next[key]]??String(next[key]);
-  };
-  for(const key of Object.keys({...choices,...sliders}) as (keyof Options)[]){
-    const list:readonly string[]|undefined=choices[key as keyof typeof choices];
-    const field=list?select(labels[key],list,list[r.options[key]]!):input(labels[key],String(r.options[key]),'number');
-    const el=field.field;controls.set(key,el);
-    if(el instanceof HTMLInputElement){
-      const [,min,max]=sliders[key as keyof typeof sliders];el.min=String(min);el.max=String(max);el.step=key==='material'||key==='part'?'1':'any';
+  const geo = section(L('模型变换与检查', 'Transform and inspect')),
+    effects = section(
+      r.spatialOutput ? L('空间着色与后期', 'Spatial effects') : L('三维后期与阴影', 'Post-processing and shadows'),
+    );
+  if (!r.spatialOutput)
+    geo.append(
+      L(
+        '请切换到 Surface 或 Volume 使用网格检查与空间后期。',
+        'Switch to Surface or Volume for inspection and spatial effects.',
+      ),
+    );
+  const controls = new Map<keyof Options, HTMLInputElement | HTMLSelectElement>();
+  const undo: Options[] = [];
+  const handles = axisHandles(
+    () => r.options,
+    (next, prev) => assign(next, !!prev, prev),
+  );
+  geo.append(handles.row);
+  const assign = (next: Options, record = true, previous?: Options) => {
+    const old = r.options;
+    if (!record && !previous && r.status().mode !== 'scene') show();
+    try {
+      r.options = next;
+      r.transform(r.uv);
+    } catch (e) {
+      r.options = old;
+      throw e;
     }
-    el.onchange=()=>{
-      try{if(el.checkValidity())assign({...r.options,[key]:list?list.indexOf(el.value):Number(el.value)});else el.reportValidity()}
-      catch(e){view.error.textContent=String(e)}
+    if (record) {
+      undo.push(previous ?? old);
+      if (undo.length > 32) undo.shift();
+    }
+    handles.sync();
+    for (const [key, field] of controls)
+      field.value =
+        (choices[key as keyof typeof choices] as readonly string[] | undefined)?.[next[key]] ?? String(next[key]);
+    if (!previous && !record) return;
+    chart.draw();
+    show();
+    changed();
+  };
+  const selectors = document.createElement('div');
+  geo.append(selectors);
+  const animationRows: HTMLElement[] = [];
+  let animated = false;
+  const refreshParts = () => {
+    animated = false;
+    for (const row of animationRows) row.hidden = true;
+    chart.draw();
+    handles.sync();
+    selectors.replaceChildren();
+    if (!r.modelData || r.shape !== 'GLB') return;
+    const lists = meshChoices(r.modelData);
+    animated = lists.clip.length > 1;
+    for (const row of animationRows) row.hidden = !animated;
+    for (const key of ['part', 'material', 'clip'] as const) {
+      if (key === 'clip' && lists.clip.length < 2) continue;
+      const list = lists[key],
+        sel = select(labels[key].split(' · ')[0]!, list, list[r.options[key] + 1] ?? list[0]!);
+      const field = sel.field;
+      Array.from(field.options).forEach((o, i) => (o.value = String(i - 1)));
+      field.value = String(r.options[key]);
+      controls.set(key, field);
+      field.onchange = () => {
+        try {
+          assign({
+            ...r.options,
+            ...(key === 'clip' ? { detail: 0 } : { part: -1, material: -1 }),
+            [key]: Number(field.value),
+          });
+        } catch (e) {
+          field.value = String(r.options[key]);
+          view.error.textContent = String(e);
+        }
+      };
+      selectors.append(sel.row);
+    }
+    selectors.append(L('双击模型独显部件，再次双击恢复。', 'Double-click a part to isolate it or restore all.'));
+  };
+  refreshParts();
+  for (const key of Object.keys({ ...choices, ...sliders }) as (keyof Options)[]) {
+    const animation = key === 'playback' || key.startsWith('clip');
+    if (
+      key === 'material' ||
+      key === 'part' ||
+      key === 'clip' ||
+      key.startsWith('gyro') ||
+      (key === 'layers' && !r.volumeOutput) ||
+      !availableOption(key, r.spatialOutput, true)
+    )
+      continue;
+    const list: readonly string[] | undefined = choices[key as keyof typeof choices];
+    const field = list
+      ? select(labels[key], list, list[r.options[key]]!)
+      : input(labels[key], String(r.options[key]), 'number');
+    const el = field.field;
+    controls.set(key, el);
+    if (el instanceof HTMLInputElement) {
+      const [, min, max] = sliders[key as keyof typeof sliders];
+      el.min = String(min);
+      el.max = String(max);
+      el.step = 'any';
+    }
+    el.onchange = async () => {
+      try {
+        const value = list ? list.indexOf(el.value) : Number(el.value);
+        if (key === 'detail' && r.shape === 'GLB' && r.modelData) {
+          const model = r.modelData,
+            seq = ++request;
+          const current = () =>
+            seq === request &&
+            view.root.open &&
+            owner === p.app.state.session &&
+            p.runtime() === r &&
+            model === r.modelData &&
+            r.shape === 'GLB';
+          el.setAttribute('aria-busy', 'true');
+          let done;
+          try {
+            done = await loadDetail(model, value, current);
+          } catch (e) {
+            el.value = list![r.options.detail]!;
+            throw e;
+          } finally {
+            if (seq === request) el.removeAttribute('aria-busy');
+          }
+          if (!current()) return;
+          if (!done) {
+            el.value = list![r.options.detail]!;
+            return;
+          }
+        }
+        if (el.checkValidity())
+          assign({ ...r.options, ...(key === 'detail' && value ? { clip: -1 } : {}), [key]: value });
+        else el.reportValidity();
+      } catch (e) {
+        view.error.textContent = String(e);
+      }
     };
-    (['blend','tone','quality','bloom','threshold','spread','exposure','reflection','refraction','fresnel','shadow'].includes(key)?effects:geo).append(field.row)
+    if (animation) {
+      field.row.hidden = !animated;
+      animationRows.push(field.row);
+    }
+    (spatialEffects.includes(key) || key === 'post' || key === 'lightShadow' ? effects : geo).append(field.row);
   }
-  geo.append(action(L('居中并适配','Fit model'),()=>{assign({...r.options,x:0,y:0,z:0,scale:1});r.resetCamera();changed()}),
-  action(L('重置变换及后期','Reset model and effects'),()=>assign(options())));
-  for(const [name,theta,phi] of cameras)geo.append(action(name,()=>{r.setView(r.viewpoint()[0]!,theta,phi,r.fov);changed()}));
+  geo.append(
+    action(L('居中并适配', 'Fit model'), () => {
+      show();
+      r.fitModel();
+      changed();
+    }),
+    action(L('撤销模型设置', 'Undo model edit'), async () => {
+      const prev = undo[undo.length - 1];
+      if (prev) {
+        const model = r.modelData;
+        if (model && prev.detail && r.shape === 'GLB') {
+          const seq = ++request;
+          const current = () =>
+            seq === request &&
+            view.root.open &&
+            owner === p.app.state.session &&
+            p.runtime() === r &&
+            model === r.modelData &&
+            undo[undo.length - 1] === prev;
+          if (!(await loadDetail(model, prev.detail, current)) || !current()) return;
+        }
+        undo.pop();
+        assign(prev, false);
+        chart.draw();
+        show();
+        changed();
+      }
+    }),
+    action(L('重置变换及后期', 'Reset model and effects'), () => assign(options())),
+  );
+  for (const [name, theta, phi] of cameras)
+    geo.append(
+      action(name, () => {
+        r.setView(r.viewpoint()[0]!, theta, phi, r.fov);
+        changed();
+      }),
+    );
   const shot = action(L('场景截图', 'Scene PNG'), async () => {
     show();
     await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));

@@ -245,7 +245,10 @@ test('model transforms retain the source mesh, UV1, authored tangents, vertex co
   const original = readMesh(await importModel(bytes(JSON.stringify(data)), async () => all.buffer));
   const next = styledMesh(original, defaults, options({ material: 1, projection: 1, x: 2, scale: 0.5, normals: 1 }));
   assert.deepEqual([...original.positions.slice(0, 3)], [-1, -1, 0]);
-  assert.deepEqual([...next.positions.slice(0, 3)], [1.5, -0.5, 0]);
+  assert.equal(next.positions, original.positions);
+  const { worldPoint } = await import('../dist/meshInfo.js');
+  assert.deepEqual(worldPoint(attributes.get(next).matrix, next.positions), [1.5, -0.5, 0]);
+  assert.equal(styledMesh(original, defaults, options({ material: 1, projection: 1, x: 3, normals: 1 }), next), next);
   assert.deepEqual([...next.indices], [5, 4, 3]);
   assert.equal(next.textureCoordinates.get(0)[1], 0.25);
   assert.deepEqual([...attributes.get(next).extra.slice(0, 8)], [1, 0, 0, 1, 1, 0, 0, 1]);
@@ -275,4 +278,162 @@ test('signed normalized glTF normals and guide geometry survive import', async (
   assert.equal(guideLines(9, mesh, bounds).length, 3 * 12);
   assert.equal(guideLines(11, mesh, bounds).length, 3 * 12);
   assert.ok(guideLines(8, mesh, bounds).every(Number.isFinite));
+});
+
+test('multi-material OBJ only counts referenced vertices, shared material names stay selectable', async () => {
+  const { meshChoices } = await import('../dist/preparedModel.js');
+  let obj = '',
+    faces = '';
+  for (let k = 0; k < 16; k++) {
+    const i = k * 3 + 1;
+    obj += 'v ' + k + ' 0 0\nv ' + k + ' 1 0\nv ' + (k + 0.2) + ' 1 0\n';
+    faces += 'usemtl layer' + k + '\nf ' + i + ' ' + (i + 1) + ' ' + (i + 2) + '\n';
+  }
+  const data = await importModel(bytes(obj + faces));
+  const mesh = parseMesh(data);
+  assert.equal(mesh.positions.length / 3, 48);
+  assert.equal(mesh.indices.length, 48);
+  assert.match(meshChoices(data).part[16], /layer15/);
+  assert.equal(mesh.extra[47 * 12 + 10], 15);
+});
+test('ZIP uses model and MTL relative paths before fallback to a unique basename', async () => {
+  const { FrameArchive } = await import('../../shared/dist/domain/sharing.js');
+  const z = new FrameArchive();
+  z.add('models/main.obj', new Uint8Array(bytes(vertices + 'mtllib materials/a.mtl\nusemtl stone\nf 1 2 3')));
+  z.add('models/materials/a.mtl', new Uint8Array(bytes('newmtl stone\nmap_Kd ../rock/white.png')));
+  z.add('models/rock/white.png', Uint8Array.of(1, 2, 3, 4));
+  z.add('models/other/white.png', Uint8Array.of(9, 8, 7, 6));
+  const packed = await importModel(z.finish().slice().buffer);
+  assert.deepEqual([...modelBaseColor(packed).bytes], [1, 2, 3, 4]);
+});
+test('model matrix, inverse picking, triangle identity, and fit share the same local geometry', async () => {
+  const { readMesh, styledMesh, defaults, fitGeometry } = await import('../dist/meshTools.js');
+  const { options } = await import('../dist/sceneStyle.js');
+  const { CartesianTransform3D } = await import('@haiyue/engine');
+  const base = readMesh(await importModel(bytes(vertices + 'f 1 2 3 4'))),
+    pose = new CartesianTransform3D();
+  let g = styledMesh(base, defaults, options({ x: 0.5, scale: 0.25, rz: 45 }), undefined, pose);
+  const camera = { localMatrix: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 3, 1] },
+    lens = { near: 0.01, far: 100, fov: Math.PI / 2 };
+  assert.equal(pose.localMatrix[12], 0.5);
+  assert.equal(g.positions, base.positions);
+  assert.equal(g.indices, base.indices);
+  assert.equal(sceneHit(g, camera, lens, 1, 0.5, 0.5), undefined);
+  const hit = sceneHit(g, camera, lens, 1, 0.5 + 0.5 / 6, 0.5);
+  assert.equal(hit.part, 0);
+  assert.ok(Math.abs(hit.uv[0] - 0.5) < 1e-5);
+  assert.ok(Math.abs(hit.point[0] - 0.5) < 1e-5);
+  assert.ok(Math.abs(fitGeometry(g, lens.fov, 1).target[0] - 0.5) < 1e-5);
+  const moved = styledMesh(base, defaults, options({ scale: 0.5 }), g, pose);
+  assert.equal(moved, g);
+  assert.ok(sceneHit(moved, camera, lens, 1, 0.5, 0.5));
+});
+test('Haiyue QEM retains secondary attributes and caches simplified geometry', async () => {
+  const { extraMesh, styledMesh, defaults } = await import('../dist/meshTools.js');
+  const { options } = await import('../dist/sceneStyle.js');
+  const { attributes } = await import('../dist/meshInfo.js');
+  const cylinder = extraMesh('capsule');
+  const extra = new Float32Array(cylinder.vertexCount * 12);
+  for (let i = 0; i < cylinder.vertexCount; i++) extra[i * 12 + 10] = 3;
+  attributes.set(cylinder, { extra });
+  const g = styledMesh(cylinder, defaults, options({ detail: 2 }));
+  assert.ok(g.indices.length < cylinder.indices.length);
+  assert.equal(attributes.get(g).extra.length, g.vertexCount * 12);
+  assert.equal(attributes.get(g).extra[10], 3);
+  assert.equal(styledMesh(cylinder, defaults, options({ detail: 2 })), g);
+});
+test('camera keyframes preserve endpoints and return exactly on the loop', async () => {
+  const { cameraFrame } = await import('../dist/cameraTrack.js');
+  const { sceneView } = await import('../dist/sceneStyle.js');
+  const path = { start: [3, 0, 1, 45], end: [7, 2, 1, 90], keys: [[5, 1, 1, 60]], duration: 8, curve: 1 };
+  assert.deepEqual(sceneView({ path }).path, path);
+  assert.deepEqual(cameraFrame(path, 2), path.keys[0]);
+  assert.deepEqual(cameraFrame(path, 4), path.end);
+  assert.deepEqual(cameraFrame(path, 6), path.keys[0]);
+  assert.deepEqual(cameraFrame(path, 8), path.start);
+});
+test('glTF skin matrices and morph weights are evaluated by absolute shader time', async () => {
+  const { readMesh, styledMesh, defaults } = await import('../dist/meshTools.js');
+  const { options } = await import('../dist/sceneStyle.js');
+  const { attributes } = await import('../dist/meshInfo.js');
+  const { glb } = await import('../dist/modelImport.js');
+  const data = structuredClone(doc);
+  const parts = [new Uint8Array(binary.buffer)];
+  let length = 36;
+  function add(values, n) {
+    const arr = new Float32Array(values);
+    data.accessors.push({
+      bufferView: parts.length,
+      componentType: 5126,
+      type: ['', 'SCALAR', 'VEC2', 'VEC3', 'VEC4'][n],
+      count: values.length / n,
+    });
+    data.bufferViews.push({ buffer: 0, byteOffset: length, byteLength: arr.byteLength });
+    length += arr.byteLength;
+    parts.push(new Uint8Array(arr.buffer));
+    return parts.length - 1;
+  }
+  data.nodes = [{ mesh: 0, skin: 0 }, { name: 'bone' }];
+  data.skins = [{ joints: [1] }];
+  const p = data.meshes[0].primitives[0];
+  p.attributes.JOINTS_0 = add(Array(12).fill(0), 4);
+  p.attributes.WEIGHTS_0 = add(Array(3).fill([1, 0, 0, 0]).flat(), 4);
+  p.targets = [{ POSITION: add([0, 0, 0, 0, 0, 0, 0.1, 0.1, 0], 3) }];
+  const times = add([0, 1], 1);
+  data.animations = [
+    {
+      samplers: [
+        { input: times, output: add([0, 0, 0, 1, 0, 0], 3) },
+        { input: times, output: add([0, 1], 1) },
+      ],
+      channels: [
+        { sampler: 0, target: { node: 1, path: 'translation' } },
+        { sampler: 1, target: { node: 0, path: 'weights' } },
+      ],
+    },
+  ];
+  data.buffers = [{ byteLength: length }];
+  const base = readMesh(glb(data, parts)),
+    g = styledMesh(base, defaults, options({ clip: 0 }));
+  const tick = attributes.get(g).play;
+  const camera = { localMatrix: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 3, 1] },
+    lens = { near: 0.01, far: 100, fov: Math.PI / 2 };
+  const probe = () => sceneHit(g, camera, lens, 1, 0.4, 0.4);
+  assert.ok(probe());
+  tick(0.5);
+  assert.equal(probe(), undefined);
+  assert.ok(sceneHit(g, camera, lens, 1, 0.4 + 1 / 6, 0.4));
+  assert.equal(g.skinning.jointMatrices[12], 1);
+  assert.equal(g.morphWeights[0], 0.5);
+  tick(1.25);
+  assert.equal(g.skinning.jointMatrices[12], 0.5);
+  assert.equal(base.skinning, null);
+});
+
+test('worker detail buffers transfer without detaching source or dropping attributes', async () => {
+  const { buildDetail, rememberDetail, hasDetail } = await import('../dist/meshDetail.js');
+  const { readMesh, styledMesh, defaults } = await import('../dist/meshTools.js');
+  const { options } = await import('../dist/sceneStyle.js');
+  const { attributes } = await import('../dist/meshInfo.js');
+  const model = await importModel(bytes(vertices + 'f 1 2 3 4'));
+  const original = readMesh(model);
+  const data = buildDetail(model, 2);
+  const result = structuredClone(data, { transfer: data });
+  assert.ok(model.byteLength > 0 && original.positions.length > 0);
+  assert.throws(() => rememberDetail(model, 2, result.slice(0, 4)));
+  rememberDetail(model, 2, result);
+  assert.ok(hasDetail(model, 2));
+  assert.equal(hasDetail(model, 1), false);
+  const mesh = styledMesh(original, defaults, options({ detail: 2 }));
+  assert.equal(mesh.positions.buffer, result[0]);
+  assert.equal(attributes.get(mesh).extra.buffer, result[4]);
+});
+test('target estimates include the SSR pass and front/back slices only when enabled', () => {
+  const plain = spatialTargetSpec(320, 200, 'volume').bytes;
+  assert.equal(
+    spatialTargetSpec(320, 200, 'volume', { layers: 1, ssr: true, rear: true }).bytes - plain,
+    320 * 200 * 28,
+  );
+  assert.equal(spatialTargetSpec(320, 200, 'volume', { layers: 2 }).bytes - plain, 320 * 200 * 32);
+  assert.equal(spatialTargetSpec(320, 200, 'surface', { layers: 2, ssr: true }).bytes, 320 * 200 * 12);
 });

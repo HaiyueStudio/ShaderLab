@@ -6,7 +6,7 @@ export function spatialMode(code: string): SpatialMode | undefined {
 }
 // Budget depth24plus conservatively at four bytes. Volume also keeps a
 // full HDR image and an HDR bloom texture at quarter resolution.
-export type SpatialBudget = { rear?: boolean; msaa?: boolean };
+export type SpatialBudget = { rear?: boolean; msaa?: boolean; ssr?: boolean; layers?: number };
 export function spatialTargetSpec(width: number, height: number, mode: SpatialMode, flags: SpatialBudget = {}) {
   const smallWidth = Math.ceil(width / 4),
     smallHeight = Math.ceil(height / 4);
@@ -14,7 +14,12 @@ export function spatialTargetSpec(width: number, height: number, mode: SpatialMo
     smallWidth,
     smallHeight,
     bytes:
-      width * height * (4 + (flags.rear ? 4 : 0) + (flags.msaa ? (mode === 'volume' ? 44 : 28) : 0)) +
+      width *
+        height *
+        (4 +
+          (mode === 'volume' && flags.layers ? 8 * (flags.layers === 1 ? 2 : 4) : flags.rear ? 4 : 0) +
+          (flags.ssr ? (mode === 'volume' ? 12 : 8) : 0) +
+          (flags.msaa ? (mode === 'volume' ? 44 : 28) : 0)) +
       (mode === 'volume' ? 8 * (width * height + smallWidth * smallHeight) : 0),
   };
 }
@@ -44,9 +49,18 @@ export const spatialHeader = `
 struct HySpace {
  camera:mat4x4f, projection:vec4f, hit:vec4f, normal:vec4f, pointer:vec4f,
  model:mat4x4f,lo:vec4f,hi:vec4f,previous:vec4f,light:vec4f,glow:vec4f,optics:vec4f,tint:vec4f,
+ cursor:vec4f,effects:vec4f,picked:vec4f,pickedNormal:vec4f,
 }
 @group(1) @binding(0) var<uniform> hy_space:HySpace;
 @group(1) @binding(1) var iSceneDepth:texture_depth_2d;
+@group(1) @binding(2) var iEnvironment:texture_cube<f32>;
+@group(1) @binding(3) var iEnvironmentSampler:sampler;
+@group(1) @binding(4) var hy_layers:texture_depth_2d_array;
+@group(1) @binding(5) var hy_screen:texture_2d<f32>;
+@group(1) @binding(6) var hy_front:texture_depth_2d;
+var<private> iVolumeLayerCount:i32;
+var<private> iVolumeLayer:i32;
+var<private> iVolumeRanges:array<vec2f,4>;
 var<private> iModelMatrix:mat4x4f;
 var<private> iViewMatrix:mat4x4f;
 var<private> iProjectionMatrix:mat4x4f;
@@ -83,9 +97,11 @@ struct HySurface {
  @builtin(position) clip:vec4f, @location(0) point:vec3f, @location(1) normal:vec3f, @location(2) uv:vec2f,
  @location(3) local:vec3f,@location(4) color:vec4f,@location(5) tangent:vec4f,@location(6) extra:vec4f,
 }
-@vertex fn hy_vertex(@location(0) p:vec3f,@location(1) n:vec3f,@location(2) uv:vec2f,
+@vertex fn hy_vertex(@builtin(instance_index) instance:u32,@location(0) src:vec3f,@location(1) sourceNormal:vec3f,@location(2) uv:vec2f,
  @location(3) color:vec4f,@location(4) tangent:vec4f,@location(5) extra:vec4f,@location(6) local:vec3f)->HySurface{
  hy_basis();
+ let p=(iModelMatrix*vec4f(src,1.)).xyz;
+ let n=normalize((iModelMatrix*vec4f(sourceNormal,0.)).xyz);
  iTime=hy_uniforms.resolutionTime.w;iTimeDelta=hy_uniforms.timing.x;iFrame=i32(hy_uniforms.timing.y);
  iMouse=hy_uniforms.mouse;iResolution=hy_uniforms.resolutionTime.xyz;
  for(var k=0u;k<8u;k++){iParams[k]=hy_uniforms.params[k];}
@@ -94,8 +110,23 @@ struct HySurface {
  iTangent=normalize((iModelMatrix*vec4f(tangent.xyz,0.)).xyz);iBitangent=cross(n,iTangent)*tangent.w;
  iViewDirection=normalize(p-iCameraPosition);
  let displaced=p;
- let clip=iProjectionMatrix*iViewMatrix*vec4f(displaced,1.);
+ var clip=iProjectionMatrix*iViewMatrix*vec4f(displaced,1.);
+ if(instance==1u){
+   clip=vec4f((clip.xy-hy_space.cursor.xy*clip.w)*hy_space.cursor.zw,clip.zw);
+ }
  return HySurface(clip,displaced,n,iUV,local,color,vec4f(iTangent,tangent.w),extra);
+}
+struct HyPick { @location(0) p:vec4f,@location(1) n:vec4f }
+@fragment fn hy_pick(s:HySurface)->HyPick{
+ let geo=cross(dpdy(s.point),dpdx(s.point));
+ var n=normalize(s.normal);
+ if(hy_space.tint.w>0.&&length(geo)>1e-10){n=normalize(geo)*select(-1.,1.,dot(geo,n)>0.);}
+ let signPart=select(-1.,1.,n.z>=0.)*(round(s.extra.w)+1.);
+ return HyPick(vec4f(s.point,s.uv.x),vec4f(n.xy,signPart,s.uv.y));
+}
+@fragment fn hy_peel(s:HySurface){
+ let prev=textureLoad(iSceneDepth,vec2i(s.clip.xy),0);
+ if(s.clip.z<=prev+0.00000012){discard;}
 }
 var<private> iPosition:vec3f;
 var<private> iWorldPosition:vec3f;
@@ -143,6 +174,15 @@ export const spatialInit = `
  iHitNormal=hy_space.normal.xyz;
  iHover=hy_space.hit.w;
  iHitUV=hy_space.pointer.xy;
+ if(hy_space.effects.z>0.){
+  let q=hy_space.pickedNormal;
+  iHover=select(0.,1.,q.z!=0.);
+  iHitPosition=hy_space.picked.xyz;
+  iHitUV=vec2f(hy_space.picked.w,q.w);
+  iHitNormal=vec3f(q.xy,sign(q.z)*sqrt(max(0.,1.-dot(q.xy,q.xy))));
+  iHitDistance=distance(iCameraPosition,iHitPosition)*iHover;
+  iHitVelocity=(iHitPosition-iPreviousHitPosition)*hy_space.previous.w*iHover;
+ }
  iSteps=i32(hy_space.pointer.z);
  iVolumeRange=select(sphereRange(iCameraPosition,iViewDirection,1.),boxRange(iCameraPosition,iViewDirection,vec3f(.8)),hy_space.pointer.w==1.);
  if(hy_space.pointer.w==2.){
@@ -150,6 +190,21 @@ export const spatialInit = `
   let farZ=hy_space.projection.z/max(1e-6,1.-iBackDepth/hy_space.projection.w);
   let farT=farZ/max(1e-6,-dot(iViewDirection,hy_space.camera[2].xyz));
   iVolumeRange=vec2f(nearT,max(nearT,farT));
+ }
+ iVolumeRanges[0]=iVolumeRange;iVolumeLayerCount=1;
+ if(hy_space.effects.y>1.){
+  iVolumeLayerCount=0;
+  let angle=max(1e-6,-dot(iViewDirection,hy_space.camera[2].xyz));
+  for(var j=0;j<i32(hy_space.effects.y);j++){
+   let entry=textureLoad(hy_layers,vec2i(position.xy),2*j,0);
+   let exit=textureLoad(hy_layers,vec2i(position.xy),2*j+1,0);
+   if(entry<exit&&exit<1.){
+    let range=hy_space.projection.z/(vec2f(1.)-vec2f(entry,exit)/hy_space.projection.w)/angle;
+    iVolumeRanges[iVolumeLayerCount]=range;
+    iVolumeLayerCount++;
+   }
+  }
+  iVolumeRange=iVolumeRanges[0];
  }
 
 `;
@@ -162,8 +217,35 @@ fn hy_curve(c:vec3f)->vec3f{
  return x;
 }
 fn hy_sky(d:vec3f)->vec3f{
+ if(hy_space.normal.w>=0.){return textureSampleLevel(iEnvironment,iEnvironmentSampler,d,0.).rgb*hy_space.normal.w;}
  let horizon=mix(vec3f(.04,.065,.12),vec3f(.62,.82,1.),smoothstep(-.3,.8,d.y));
  return horizon+pow(max(0.,dot(d,-iLightDirection)),72.)*iLightColor;
+}
+// Screen-space reflections, tracing in view space against the front depth.
+fn hy_reflection(base:vec3f)->vec3f{
+ let view=iViewMatrix*vec4f(iPosition,1.);
+ let dir=(iViewMatrix*vec4f(reflect(iViewDirection,iNormal),0.)).xyz;
+ let dims=vec2f(textureDimensions(hy_screen));
+ let scale=max(.01,-view.z);
+ var gap=-1.;
+ for(var j=1;j<=32;j++){
+   let t=f32(j)/32.;
+   let q=view.xyz+dir*scale*(.005+1.5*t*t);
+   if(q.z>=-hy_space.projection.z){break;}
+   let uv=vec2f(.5)+vec2f(.5,-.5)*q.xy*hy_space.projection.xy/(-q.z);
+   if(any(uv<vec2f(0.))||any(uv>=vec2f(1.))){break;}
+   let xy=vec2i(uv*dims);
+   let z=textureLoad(hy_front,xy,0);
+   let distanceZ=hy_space.projection.z/max(1e-6,1.-z/hy_space.projection.w);
+   let diff=-q.z-distanceZ;
+   if(j>1&&gap<0.&&diff>=0.&&diff<scale*(.012+.1*t)&&z<1.){
+     let edge=min(uv,1.-uv);
+     let confidence=smoothstep(0.,.08,min(edge.x,edge.y))*(1.-t*t);
+     return mix(base,textureLoad(hy_screen,xy,0).rgb,confidence*hy_space.effects.x);
+   }
+   gap=diff;
+ }
+ return base;
 }
 fn hy_finish(value:vec4f,volume:bool)->vec4f{
  let mode=i32(hy_space.lo.w);
@@ -188,6 +270,7 @@ fn hy_finish(value:vec4f,volume:bool)->vec4f{
  }
  c*=1.-op.w*shade/7.;
  }
+ if(mode==0&&hy_space.effects.x>0.&&textureDimensions(hy_screen).x>1u){c=hy_reflection(c);}
  if(mode==0){return vec4f(select(hy_curve(c),c,volume),value.a);}
  if(mode==1){return vec4f(fract(iUV),.2+.7*abs((floor(iUV.x*16.)+floor(iUV.y*16.))%2.),1.);}
  if(mode==2){c=iNormal*.5+.5;}
