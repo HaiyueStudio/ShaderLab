@@ -5,6 +5,7 @@ import { action, input, select, productDialog, productElement, type ProductPorts
 import { localizeText as L, t } from '../../shared/dist/views/i18n.js';
 import { encodeShare, FrameArchive, type ExportShape } from '../../shared/dist/domain/sharing.js';
 import { ShaderRuntime } from './runtime.js';
+import { sceneModelBytes } from './preparedModel.js';
 import { exportPlan } from './exportPlan.js';
 
 // Uncaptured WebGPU errors can arrive after a readback. Check scoped errors
@@ -99,7 +100,8 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
   const { session, revision } = p.app.state;
   const { snapshot: source } = p.app.renderingSnapshot();
   const initialScene = p.runtime()?.sceneSnapshot();
-  const track = p.runtime()?.input.track.slice() ?? [];
+  const capture = p.runtime()?.input;
+  const track = capture?.track.slice() ?? [];
   const bufferFormat = p.runtime()?.status().bufferFormat ?? 'rgba32float';
   const recorded = input(L('使用录制的交互输入', 'Use input recording'), '', 'checkbox');
   if (track.length) view.body.append(recorded.row);
@@ -114,6 +116,8 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
   if (target !== 'png') view.body.append(sound.row, file.row);
   const scene = select('输出内容', ['Image', '3D'], 'Image'),
     audioTools = audioEdit(file.field);
+  const modelBytes = (current: typeof initialScene, passes: typeof source.passes) =>
+    sceneModelBytes(current?.saved.shape==='GLB'?current.model:undefined,current?.saved.options,passes,scene.field.value==='3D');
   view.body.append(scene.row);
   if (target !== 'png') view.body.append(audioTools.root);
   const controls = [
@@ -179,6 +183,7 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
   let ready = false;
   const loaded = (async () => {
     try {
+      if (track.length) await capture?.flushHits();
       const saved = await loadQueue<Job, Bundle | Map<string, Bundle>>(source.id, queueKey);
       const stored = saved.jobs;
       queueVersion = saved.version;
@@ -293,7 +298,7 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
       px = spec.width * spec.height;
     if (!(px > 0 && px <= 8388608 && spec.frames <= 7200)) return (estimate.textContent = '请检查尺寸与时长');
     try {
-      const { targetMiB, replay } = exportPlan(source.passes, spec, +start.field.value, bufferFormat,false,true,initialScene?.saved.options);
+      const { targetMiB, replay } = exportPlan(source.passes, spec, +start.field.value, bufferFormat,false,true,initialScene?.saved.options,modelBytes(initialScene,source.passes));
       const video = kind === 'video',
         alphaCost = video && alpha.field.checked ? 2 : 1;
       const bytes = video
@@ -382,10 +387,10 @@ export function sharing(p: ProductPorts, target: 'frames' | 'video' | 'png' | 's
       spec.width * spec.height > 8388608
     )
       throw Error('1–4096 px · ≤ 8 MP');
-    const { timing, targetMiB, replay, warn } = exportPlan(snapshot.passes, spec, begin, bufferFormat,false,true,initialScene?.saved.options);
+    const { timing, targetMiB, replay, warn } = exportPlan(snapshot.passes, spec, begin, bufferFormat,false,true,bundle.initialScene?.saved.options,modelBytes(bundle.initialScene,snapshot.passes));
     estimate.textContent = L(
-      `${spec.frames} 帧 · 实际起点 ${timing.start.toFixed(4)} 秒（第 ${timing.startFrame} 帧） · 渲染目标约 ${targetMiB} MiB · 首帧需渲染 ${replay} 帧`,
-      `${spec.frames} frames · Start ${timing.start.toFixed(4)} s (frame ${timing.startFrame}) · Targets ≈ ${targetMiB} MiB · ${replay} frames to first image`,
+      `${spec.frames} 帧 · 实际起点 ${timing.start.toFixed(4)} 秒（第 ${timing.startFrame} 帧） · 渲染目标与模型约 ${targetMiB} MiB · 首帧需渲染 ${replay} 帧`,
+      `${spec.frames} frames · Start ${timing.start.toFixed(4)} s (frame ${timing.startFrame}) · Targets and model ≈ ${targetMiB} MiB · ${replay} frames to first image`,
     );
     view.error.textContent = progress.textContent = '';
     if (warn && !confirm(estimate.textContent + '\n' + L('资源消耗较高，继续导出？', 'Expensive export. Continue?'))) {

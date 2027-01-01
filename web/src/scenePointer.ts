@@ -1,3 +1,4 @@
+import { visitPose } from './poseTree.js';
 import { attributes, worldPoint } from './meshInfo.js';
 import { treeFor, treeThreshold, visitRay } from './meshTree.js';
 import type { Camera3D, Geometry3D, SphericalTransform3D } from '@haiyue/engine';
@@ -24,13 +25,24 @@ export function sceneUV(
 // the original mesh's acceleration structure.
 const animated = new WeakMap<
   Geometry3D,
-  { positions: Float32Array; normals: Float32Array; version: number; morph: number }
+  {
+    positions: Float32Array;
+    normals: Float32Array;
+    version: number;
+    morph: number;
+    ready: Uint32Array;
+    stamp: number;
+    matrix: Float64Array;
+  }
 >();
 function samplePose(g: Geometry3D) {
   const skin = g.skinning!;
   let cache = animated.get(g);
   if (!cache) {
     cache = {
+      matrix: new Float64Array(16),
+      stamp: 0,
+      ready: new Uint32Array(g.vertexCount),
       positions: new Float32Array(g.positions.length),
       normals: new Float32Array(g.positions.length),
       version: -1,
@@ -38,48 +50,79 @@ function samplePose(g: Geometry3D) {
     };
     animated.set(g, cache);
   }
-  if (cache.version === skin.version && cache.morph === g.morphVersion) return cache;
-  cache.version = skin.version;
-  cache.morph = g.morphVersion;
-  const m = skin.jointMatrices;
-  for (let j = 0; j < g.vertexCount; j++) {
-    const k = j * 3;
-    let x = g.positions[k]!,
-      y = g.positions[k + 1]!,
-      z = g.positions[k + 2]!,
-      a = g.normals?.[k] ?? 0,
-      b = g.normals?.[k + 1] ?? 0,
-      c = g.normals?.[k + 2] ?? 0;
-    for (let t = 0; t < g.morphTargets.length; t++) {
-      const w = g.morphWeights[t]!,
-        d = g.morphTargets[t]!;
-      if (!w) continue;
-      if (d.positions) {
-        x += w * d.positions[k]!;
-        y += w * d.positions[k + 1]!;
-        z += w * d.positions[k + 2]!;
-      }
-      if (d.normals) {
-        a += w * d.normals[k]!;
-        b += w * d.normals[k + 1]!;
-        c += w * d.normals[k + 2]!;
-      }
-    }
-    for (let i = 0; i < 3; i++) {
-      let p = 0,
-        n = 0;
-      for (let l = j * 4; l < j * 4 + 4; l++) {
-        const w = skin.weights[l]!;
-        if (!w) continue;
-        const h = skin.joints[l]! * 16 + i;
-        p += w * (m[h]! * x + m[h + 4]! * y + m[h + 8]! * z + m[h + 12]!);
-        n += w * (m[h]! * a + m[h + 4]! * b + m[h + 8]! * c);
-      }
-      cache.positions[k + i] = p;
-      cache.normals[k + i] = n;
+  if (cache.version !== skin.version || cache.morph !== g.morphVersion) {
+    cache.version = skin.version;
+    cache.morph = g.morphVersion;
+    if (++cache.stamp >= 0xffffffff) {
+      cache.ready.fill(0);
+      cache.stamp = 1;
     }
   }
   return cache;
+}
+function vertex(g: Geometry3D, cache: ReturnType<typeof samplePose>, j: number) {
+  if (cache.ready[j] === cache.stamp) return;
+  cache.ready[j] = cache.stamp;
+  const skin = g.skinning!,
+    m = skin.jointMatrices;
+  const k = j * 3;
+  let x = g.positions[k]!,
+    y = g.positions[k + 1]!,
+    z = g.positions[k + 2]!,
+    a = g.normals?.[k] ?? 0,
+    b = g.normals?.[k + 1] ?? 0,
+    c = g.normals?.[k + 2] ?? 0;
+  for (let t = 0; t < g.morphTargets.length; t++) {
+    const w = g.morphWeights[t]!,
+      d = g.morphTargets[t]!;
+    if (!w) continue;
+    if (d.positions) {
+      x += w * d.positions[k]!;
+      y += w * d.positions[k + 1]!;
+      z += w * d.positions[k + 2]!;
+    }
+    if (d.normals) {
+      a += w * d.normals[k]!;
+      b += w * d.normals[k + 1]!;
+      c += w * d.normals[k + 2]!;
+    }
+  }
+  const blend = cache.matrix;
+  blend.fill(0);
+  for (let l = j * 4; l < j * 4 + 4; l++) {
+    const w = skin.weights[l]!;
+    if (!w) continue;
+    const base = skin.joints[l]! * 16;
+    for (let i = 0; i < 15; i++) blend[i]! += w * m[base + i]!;
+  }
+  for (let i = 0; i < 3; i++)
+    cache.positions[k + i] = blend[i]! * x + blend[4 + i]! * y + blend[8 + i]! * z + blend[12 + i]!;
+  // Cofactor columns, divided by determinant sign before normalizing.
+  const xx = blend[0]!,
+    xy = blend[1]!,
+    xz = blend[2]!,
+    yx = blend[4]!,
+    yy = blend[5]!,
+    yz = blend[6]!,
+    zx = blend[8]!,
+    zy = blend[9]!,
+    zz = blend[10]!;
+  const ux = yy * zz - yz * zy,
+    uy = yz * zx - yx * zz,
+    uz = yx * zy - yy * zx;
+  const det = xx * ux + xy * uy + xz * uz;
+  let nx = ux * a + (zy * xz - zz * xy) * b + (xy * yz - xz * yy) * c;
+  let ny = uy * a + (zz * xx - zx * xz) * b + (xz * yx - xx * yz) * c;
+  let nz = uz * a + (zx * xy - zy * xx) * b + (xx * yy - xy * yx) * c;
+  if (Math.hypot(nx, ny, nz) < 1e-12) {
+    nx = a;
+    ny = b;
+    nz = c;
+  }
+  const inv = (det < 0 ? -1 : 1) / (Math.hypot(nx, ny, nz) || 1);
+  cache.normals[k] = nx * inv;
+  cache.normals[k + 1] = ny * inv;
+  cache.normals[k + 2] = nz * inv;
 }
 export function sceneHit(
   geometry: Geometry3D,
@@ -118,7 +161,8 @@ export function sceneHit(
     cached.camera.every((v, i) => v === m[i])
   )
     return cached.result;
-  const pose = geometry.skinning ? samplePose(geometry) : geometry;
+  const animatedPose = geometry.skinning ? samplePose(geometry) : undefined;
+  const pose = animatedPose ?? geometry;
   const p = pose.positions;
   const sx = (2 * x - 1) * aspect * halfHeight,
     sy = (2 * y - 1) * halfHeight;
@@ -146,6 +190,11 @@ export function sceneHit(
       const a = indices[i]!,
         b = indices[i + 1]!,
         c = indices[i + 2]!;
+      if (animatedPose) {
+        vertex(geometry, animatedPose, a);
+        vertex(geometry, animatedPose, b);
+        vertex(geometry, animatedPose, c);
+      }
       const ax = p[3 * a]!,
         ay = p[3 * a + 1]!,
         az = p[3 * a + 2]!;
@@ -192,7 +241,8 @@ export function sceneHit(
       };
     }
   };
-  if (!geometry.skinning && indices.length >= treeThreshold)
+  if (animatedPose && indices.length >= treeThreshold) visitPose(geometry, local, d, lens.near, lens.far, scan);
+  else if (indices.length >= treeThreshold)
     visitRay(
       treeFor(p, indices),
       model ? new Float32Array([...new Array(12).fill(0), ...local, 1]) : m,

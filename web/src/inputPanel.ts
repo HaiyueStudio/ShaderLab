@@ -128,6 +128,8 @@ export function inputPanel(p: ProductPorts) {
   cube.style.setProperty('border-radius', '12px');
   const play = async (replay: boolean, recording: boolean) => {
     if (replay && !s.track.length) throw Error('请先录制输入');
+    if(s.recording)s.recording=false;
+    if(replay||recording)await s.flushHits();
     if (recording && s.track.length) await takes.save();
     if (!v.root.open || owner !== p.app.state.session) return;
     if (recording) s.track = [];
@@ -149,6 +151,7 @@ export function inputPanel(p: ProductPorts) {
       if (s.track.length && !confirm('确认清除录制？')) return;
       s.recording = s.replay = false;
       s.track = [];
+      delete s.hitError;
       refresh();
       takes.refresh();
       await r.saveInput();

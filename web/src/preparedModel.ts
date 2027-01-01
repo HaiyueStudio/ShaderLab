@@ -1,3 +1,4 @@
+import { spatialMode } from './spatialShader.js';
 import { parseMesh, readContainer } from './glb.js';
 import { buildTree, cacheTree, treeThreshold, type MeshTree } from './meshTree.js';
 type Mesh = ReturnType<typeof parseMesh>;
@@ -49,6 +50,53 @@ function degenerate({ positions: p, indices: t }: Mesh) {
   }
   return false;
 }
+type ModelStyle = { clip: number; particles: number; inspect: number; detail: number };
+// Count live typed arrays separately from upload staging. Animation assembly
+// and GPU upload are successive peaks, so their temporary copies do not add.
+export function modelMemory(bytes: ArrayBuffer, style?: ModelStyle, spatial = true, displaced = false) {
+  const mesh = preparedMesh(bytes),
+    v = mesh.positions.length / 3,
+    t = mesh.indices.length / 3;
+  const clip = style?.clip ?? -1,
+    a = mesh.animation;
+  const motion = a && a.tracks[clip] !== undefined ? a : undefined;
+  const morph = motion ? 24 * v * motion.targets : 0;
+  const palette = motion ? 64 * motion.joints + 4 * motion.targets : 0;
+  const decoded =
+    mesh.positions.byteLength +
+    mesh.normals.byteLength +
+    mesh.textureCoordinates[0]!.data.byteLength +
+    mesh.extra.byteLength +
+    mesh.indices.byteLength;
+  const tree = t * 3 >= treeThreshold ? 4 * t + 64 * Math.ceil(t / 8) : 0;
+  const binding = motion ? 32 * v + palette + morph + motion.tracks[clip]! : 0;
+  const retained = bytes.byteLength + decoded + tree + binding + (motion || style?.detail ? decoded + tree : 0);
+  const upload = (spatial ? 92 : 32) * v + 12 * t;
+  const pose = motion ? (spatial ? 72 : 32) * v + morph : 0;
+  const pick = motion ? 28 * v + Math.ceil(t / 256) * 48 * (motion.targets + 2) : 0;
+  const cpuPeak = retained + Math.max(motion ? decoded : 0, upload + pose, pick);
+  const particles =
+    spatial && style?.particles && !style.inspect
+      ? 16384 * 32 + 16 + (displaced ? Math.ceil(v / 1024) * 1024 * 16 : 0)
+      : 0;
+  const edges = spatial && style?.inspect === 5 ? 24 * t : 0;
+  const gpuResident = upload + pose + palette + particles + edges;
+  return { cpuPeak, gpuResident, total: cpuPeak + gpuResident };
+}
+
+export function sceneModelBytes(
+  bytes: ArrayBuffer | undefined,
+  style: ModelStyle | undefined,
+  passes: readonly { id: string; enabled: boolean; code: string }[],
+  scene: boolean,
+) {
+  if (!bytes) return 0;
+  const code = passes.find((p) => p.enabled && p.id === 'image')?.code ?? '';
+  const spatial = !!spatialMode(code);
+  if (!spatial && !scene) return 0;
+  return modelMemory(bytes, style, spatial, /\bfn\s+mainVertex\s*\(/.test(code)).total;
+}
+
 export function describeModel(bytes: ArrayBuffer) {
   const mesh = preparedMesh(bytes),
     doc = readContainer(bytes).doc;
@@ -62,7 +110,7 @@ export function describeModel(bytes: ArrayBuffer) {
   const size = bytes.byteLength,
     triangles = mesh.indices.length / 3,
     vertices = mesh.positions.length / 3;
-  const memory = Math.ceil((size + vertices * 184 + triangles * 44) / 1048576);
+  const memory = Math.ceil(modelMemory(bytes).total / 1048576);
   const warnings = [
     degenerate(mesh) ? '抽样检测到退化三角面' : '',
     !attrs.has('NORMAL') ? '已生成法线' : '',

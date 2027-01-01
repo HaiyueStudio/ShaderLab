@@ -1,3 +1,4 @@
+import { singularity } from './stellar.js';
 import { plasmaVolume } from './plasma.js';
 import type { PreviewMesh } from './model.js';
 import type { SpatialMode } from './spatialShader.js';
@@ -53,8 +54,7 @@ fn mainImage(fragCoord:vec2f)->vec4f{
   transmittance*=1.-a;
   if(transmittance<.01){break;}
  }
- let rim=pow(1.-abs(dot(iNormal,iViewDirection)),3.);
- return vec4f((glow+vec3f(.18,.45,.92)*rim)*iParams[1].x,1.);
+ return vec4f(glow*iParams[1].x,1.);
 }`;
 export const trailBuffer = `// Buffer A 保存 UV 空间笔迹，红通道为热度，绿通道为笔迹年龄。
 fn mainImage(p:vec2f)->vec4f{
@@ -89,27 +89,8 @@ fn mainImage(p:vec2f)->vec4f{
     '黑洞引力透镜',
     'sphere',
     'volume',
-    '在吸积盘附近弯曲视线并观察光子环。',
-    `// @shaderlab volume
-fn mainImage(pixel:vec2f)->vec4f{
- var ray=iViewDirection;
- var q=iCameraPosition+ray*iVolumeRange.x;
- let t=iTime*iParams[0].x;
- var color=vec3f(0.);
- var rmin=1.;
- for(var k=0;k<iSteps;k++){
-  let r=length(q);rmin=min(rmin,r);if(r<.16||r>1.02){break;}
-  let h=.045;
-  ray=normalize(ray-.085*h*q/pow(max(.15,r),3.));
-  q+=ray*h;
-  let a=atan2(q.z,q.x)-t/max(.1,r);
-  let disk=exp(-65.*abs(q.y+.11*q.z))*smoothstep(.18,.36,r)*(1.-smoothstep(.62,1.,r));
-  color+=disk*vec3f(1.5,.45,.12)*(.7+.3*sin(48.*r+3.*sin(a*6.)))*(.72+.56*q.x);
- }
- let stars=pow(fract(sin(dot(floor(ray*340.),vec3f(27.11,57.2,13.94)))*14231.),90.);
- color+=vec3f(1.,.65,.3)*exp(-140.*abs(rmin-.205))+select(vec3f(stars*.62),vec3f(0.),rmin<.16);
- return vec4f(color*iParams[1].x,1.);
-}`,
+    '拖动视角观察吸积盘的多重像、引力弯曲的星光和明暗不对称的光子环。',
+    singularity,
   ],
   [
     'prism',

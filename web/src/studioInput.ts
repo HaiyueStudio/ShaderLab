@@ -20,6 +20,9 @@ export class StudioInput {
   gesture: GyroVector=[1,0,0];
   keys = new Set<number>();
   track: (Sample & { keyboard: Uint8Array })[] = [];
+  readonly pendingHits=new Set<Promise<void>>();
+  hitError?:string;
+  async flushHits(){await Promise.all(this.pendingHits);if(this.hitError)throw Error(this.hitError)}
   recording = false;
   replay = false;
   private cursor = 0;

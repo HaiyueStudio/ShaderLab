@@ -8,7 +8,7 @@ const base = resolve(import.meta.dirname, '..');
 const ids = new Set(showcase.map(([name]) => 'space-' + name));
 for (const { project, id, category } of spatialExamples()) {
   if (!ids.has(id)) continue;
-  const updatedAt = '2026-12-31';
+  const updatedAt = ['space-singularity', 'space-magma', 'space-nebula'].includes(id) ? '2027-01-01' : '2026-12-31';
   project.updatedAt = updatedAt + 'T00:00:00.000Z';
   const { filename, text } = createExampleContribution(project, { author: 'HaiyueStudio', category, updatedAt });
   const path = resolve(base, 'web/examples/contributions', filename);

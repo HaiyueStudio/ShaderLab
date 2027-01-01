@@ -151,6 +151,15 @@ export function attachClip(geometry: Geometry3D, bytes: ArrayBuffer, style: Opti
       undo = inverse(transform);
     const skin = node.skin === undefined ? undefined : (doc.skins?.[node.skin] as Skin);
     const start = bones.length;
+    const normalSource = p.attributes.NORMAL === undefined ? undefined : values(p.attributes.NORMAL, 3);
+    const normalTransform = inverse(seg.matrix);
+    const transformNormal = (v: Float32Array, offset: number) =>
+      [0, 4, 8].map(
+        (j) =>
+          normalTransform[j]! * v[offset]! +
+          normalTransform[j + 1]! * v[offset + 1]! +
+          normalTransform[j + 2]! * v[offset + 2]!,
+      );
     if (skin) {
       if (!skin.joints.length || start + skin.joints.length > 4096) throw Error('骨骼数量超限');
       const ibm = skin.inverseBindMatrices === undefined ? undefined : values(skin.inverseBindMatrices, 16);
@@ -199,7 +208,11 @@ export function attachClip(geometry: Geometry3D, bytes: ArrayBuffer, style: Opti
         for (let j = 0; j < seg.count; j++) {
           const at = (seg.source?.[j] ?? j) * 3;
           if (at + 3 > delta.length) throw Error('变形顶点数量无效');
-          const xyz = worldPoint(kind === 'POSITION' ? transform : seg.matrix, delta, at, 0);
+          const xyz = kind === 'POSITION' ? worldPoint(transform, delta, at, 0) : transformNormal(delta, at);
+          if (kind === 'NORMAL') {
+            const divisor = normalSource ? Math.hypot(...transformNormal(normalSource, at)) || 1 : 1;
+            for (let k = 0; k < 3; k++) xyz[k]! *= (style.normals === 1 ? -1 : 1) / divisor;
+          }
           (kind === 'POSITION' ? out.positions : out.normals).set(xyz, (seg.start + j) * 3);
         }
       }
@@ -207,8 +220,10 @@ export function attachClip(geometry: Geometry3D, bytes: ArrayBuffer, style: Opti
   }
   const matrices = new Float32Array(bones.length * 16);
   const morph = new Float32Array(targets.length);
-  let previous = -1;
+  let previous = -1,
+    lastTime = 0;
   function update(time: number) {
+    lastTime = time;
     const t = time * style.clipSpeed + style.clipOffset;
     const phase =
       duration <= 0
@@ -245,5 +260,10 @@ export function attachClip(geometry: Geometry3D, bytes: ArrayBuffer, style: Opti
   if (targets.length) geometry.setMorphTargets(targets, morph);
   update(0);
   geometry.setSkinning({ joints, weights, jointMatrices: matrices });
-  return update;
+  return Object.assign(update, {
+    configure(next: Options) {
+      style = next;
+      update(lastTime);
+    },
+  });
 }

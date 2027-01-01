@@ -393,7 +393,14 @@ test('glTF skin matrices and morph weights are evaluated by absolute shader time
     },
   ];
   data.buffers = [{ byteLength: length }];
-  const base = readMesh(glb(data, parts)),
+  const file = glb(data, parts);
+  const { modelMemory, preparedMesh } = await import('../dist/preparedModel.js');
+  const still = modelMemory(file);
+  const motion = modelMemory(file, options({ clip: 0 }));
+  assert.deepEqual(preparedMesh(file).animation, { joints: 1, targets: 1, tracks: [48] });
+  assert.equal(motion.gpuResident - still.gpuResident, 3 * (72 + 24) + 64 + 4);
+  assert.ok(motion.cpuPeak > still.cpuPeak + 48 + 3 * 24);
+  const base = readMesh(file),
     g = styledMesh(base, defaults, options({ clip: 0 }));
   const tick = attributes.get(g).play;
   const camera = { localMatrix: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 3, 1] },
@@ -407,7 +414,36 @@ test('glTF skin matrices and morph weights are evaluated by absolute shader time
   assert.equal(g.morphWeights[0], 0.5);
   tick(1.25);
   assert.equal(g.skinning.jointMatrices[12], 0.5);
+  const binding = g.skinning,
+    targets = g.morphTargets;
+  for (const [settings, phase] of [
+    [{ clipSpeed: 0, clipOffset: 0.75 }, 0.75],
+    [{ playback: 1 }, 1],
+    [{ playback: 2 }, 0.75],
+    [{ clipSpeed: 2 }, 0.5],
+  ]) {
+    assert.equal(styledMesh(base, defaults, options({ clip: 0, ...settings }), g), g);
+    assert.equal(attributes.get(g).play, tick);
+    assert.equal(g.skinning, binding);
+    assert.equal(g.morphTargets, targets);
+    assert.equal(g.morphWeights[0], phase);
+    assert.equal(g.skinning.jointMatrices[12], 2 * phase);
+  }
+  assert.notEqual(styledMesh(base, defaults, options({ clip: -1 }), g), g);
   assert.equal(base.skinning, null);
+
+  // The node's nonuniform scale is baked before the clip is bound.
+  data.nodes[0].scale = [2, 1, 1];
+  p.attributes.NORMAL = add([0, 0, 1, 0, 0, 1, 0, 0, 1], 3);
+  p.targets[0].NORMAL = add([1, 0, -1, 1, 0, -1, 1, 0, -1], 3);
+  data.buffers[0].byteLength = length;
+  const scaled = readMesh(glb(data, parts));
+  for (const sign of [1, -1]) {
+    const mesh = styledMesh(scaled, defaults, options({ clip: 0, normals: sign < 0 ? 1 : 0 }));
+    const delta = mesh.morphTargets[0].normals;
+    assert.equal(delta[0], 0.5 * sign);
+    assert.equal(delta[2], -sign);
+  }
 });
 
 test('worker detail buffers transfer without detaching source or dropping attributes', async () => {
@@ -435,5 +471,159 @@ test('target estimates include the SSR pass and front/back slices only when enab
     320 * 200 * 28,
   );
   assert.equal(spatialTargetSpec(320, 200, 'volume', { layers: 2 }).bytes - plain, 320 * 200 * 32);
-  assert.equal(spatialTargetSpec(320, 200, 'surface', { layers: 2, ssr: true }).bytes, 320 * 200 * 12);
+  assert.equal(spatialTargetSpec(320, 200, 'surface', { layers: 2, ssr: true }).bytes, 320 * 200 * 16);
+});
+
+function animatedGrid(side = 2) {
+  const size = side + 1,
+    n = size * size;
+  const positions = new Float32Array(3 * n),
+    normals = new Float32Array(n * 3),
+    weights = new Float32Array(n * 4);
+  const indices = new Uint32Array(side * side * 6),
+    uv = new Float32Array(n * 2);
+  for (let i = 0; i < n; i++) {
+    positions[i * 3] = (uv[i * 2] = (i % size) / side) * 2 - 1;
+    positions[i * 3 + 1] = (uv[i * 2 + 1] = Math.floor(i / size) / side) * 2 - 1;
+    normals[3 * i + 2] = weights[4 * i] = 1;
+  }
+  for (let y = 0; y < side; y++)
+    for (let x = 0; x < side; x++) {
+      const i = y * size + x;
+      indices.set([i, i + 1, i + size, i + 1, i + size + 1, i + size], 6 * (y * side + x));
+    }
+  return {
+    positions,
+    normals,
+    indices,
+    vertexCount: n,
+    morphTargets: [],
+    morphWeights: [],
+    morphVersion: 0,
+    textureCoordinates: new Map([[0, uv]]),
+    textureCoordinateLayout: [0],
+    skinning: {
+      joints: new Float32Array(n * 4),
+      weights,
+      jointMatrices: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
+      version: 0,
+    },
+  };
+}
+const poseHit = (mesh, x = 0.5, y = 0.5) =>
+  sceneHit(
+    mesh,
+    { localMatrix: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 3, 1] },
+    { near: 0.05, far: 100, fov: Math.PI / 2 },
+    1,
+    x,
+    y,
+  );
+
+test('F101 animated broad phase follows joints, negative morph weights and changing rays', async () => {
+  const mesh = animatedGrid(96);
+  const offset = new Float32Array(mesh.positions.length);
+  for (let i = 0; i < offset.length; i += 3) offset[i] = 2;
+  mesh.morphTargets = [{ positions: offset }];
+  mesh.morphWeights = [0];
+  assert.ok(poseHit(mesh));
+  mesh.skinning.jointMatrices[12] = 2;
+  mesh.skinning.version++;
+  assert.equal(poseHit(mesh), undefined);
+  assert.ok(poseHit(mesh, 0.5 + 2 / 6));
+  mesh.morphWeights[0] = -1;
+  mesh.morphVersion++;
+  assert.ok(poseHit(mesh));
+  assert.equal(poseHit(mesh, 0.5 + 2 / 6), undefined);
+  const { visitPose } = await import('../dist/poseTree.js');
+  let scanned = 0;
+  visitPose(mesh, [0, 0, 3], [0, 0, -1], 0.05, 100, (a, b) => (scanned += b - a));
+  assert.ok(scanned > 0 && scanned < mesh.indices.length / 6, 'only candidate blocks are visited');
+});
+
+test('F102 inverse transpose for nonuniform and mirrored poses with singular fallback', async () => {
+  const g = animatedGrid();
+  for (let i = 0; i < g.normals.length; i += 3) g.normals.set([Math.SQRT1_2, 0, Math.SQRT1_2], i);
+  for (const scale of [2, -2]) {
+    g.skinning.jointMatrices[0] = scale;
+    g.skinning.version++;
+    const { attributes } = await import('../dist/meshInfo.js');
+    attributes.set(g, { face: 2 });
+    const n = poseHit(g).normal;
+    assert.ok(Math.abs(n[0] - Math.sign(scale) / Math.sqrt(5)) < 1e-6 && Math.abs(n[2] - 2 / Math.sqrt(5)) < 1e-6);
+  }
+  g.skinning.jointMatrices[0] = 1;
+  g.skinning.jointMatrices[10] = 0;
+  g.skinning.version++;
+  assert.ok(poseHit(g).normal.every(Number.isFinite));
+});
+
+test('resource estimates use expanded instances, displacement and active geometry in export warnings', async () => {
+  const { modelMemory, sceneModelBytes } = await import('../dist/preparedModel.js');
+  const multi = structuredClone(doc);
+  multi.nodes = Array.from({ length: 1024 }, () => ({ mesh: 0 }));
+  const file = await importModel(bytes(JSON.stringify(multi)), async () => binary.buffer);
+  const budget = modelMemory(file);
+  assert.equal(budget.gpuResident, 1024 * (3 * 92 + 12));
+  assert.ok(budget.total > file.byteLength * 4);
+  const style = { clip: -1, particles: 3, inspect: 0 };
+  const image = passOf(spatialLessons()[0], 'image');
+  const flat = [{ ...image, code: 'fn mainImage(){}' }];
+  assert.equal(sceneModelBytes(file, style, flat, false), 0);
+  assert.equal(sceneModelBytes(undefined, style, flat, true), 0);
+  const emit = [{ ...image, code: '// @shaderlab surface\nfn mainVertex(){}' }];
+  const cost = sceneModelBytes(file, style, emit, false);
+  assert.equal(cost, budget.total + 16384 * 32 + 16 + 3072 * 16);
+  const plan = (n) =>
+    exportPlan(emit, { width: 256, height: 256, fps: 30 }, 0, 'rgba16float', false, false, undefined, n);
+  assert.ok(plan(cost).targetMiB > plan(0).targetMiB);
+  assert.equal(plan(511 * 1048576).warn, false);
+  assert.equal(plan(511 * 1048576 + cost).warn, true);
+});
+
+test('GPU picks complete out of order, distinguish pending and failed reads, and survive replacement', async (t) => {
+  const { SpatialPick } = await import('../dist/spatialPick.js');
+  const { StudioInput } = await import('../dist/studioInput.js');
+  for (const key of ['GPUMapMode', 'GPUTextureUsage', 'GPUBufferUsage']) {
+    const old = globalThis[key];
+    globalThis[key] = {};
+    t.after(() => {
+      if (old === undefined) delete globalThis[key];
+      else globalThis[key] = old;
+    });
+  }
+  const maps = [];
+  const owner = new StudioInput();
+  const picker = new SpatialPick({
+    createTexture: () => ({ createView() {}, destroy() {} }),
+    createBuffer: () => {
+      const gate = Promise.withResolvers();
+      maps.push(gate);
+      return { mapAsync: () => gate.promise, getMappedRange: () => gate.value.buffer, destroy() {}, unmap() {} };
+    },
+  });
+  const encoder = { beginRenderPass: () => ({ end() {} }), copyTextureToBuffer() {} };
+  const frames = [{ hit: null }, { hit: null }, { hit: null }];
+  for (const frame of frames) picker.draw(encoder, {}, [0.5, 0.5], () => {}, { frame, owner });
+  assert.equal(owner.pendingHits.size, 3);
+  assert.ok(frames.every((f) => f.hit === undefined));
+  const saved = owner.flushHits();
+  picker.destroy();
+  for (const i of [2, 1, 0]) {
+    maps[i].value = new Float32Array([i, 0, 0, 0.8, 0, 0, i === 1 ? 0 : 1, 0.25]);
+    maps[i].resolve();
+    await Promise.resolve();
+  }
+  await saved;
+  assert.equal(owner.pendingHits.size, 0);
+  assert.deepEqual(
+    frames.map((f) => f.hit?.point[0] ?? null),
+    [0, null, 2],
+  );
+  const failed = new SpatialPick(picker.device);
+  failed.draw(encoder, {}, [0.5, 0.5], () => {}, { frame: {}, owner });
+  await Promise.resolve();
+  maps.at(-1).reject(Error('device lost'));
+  await assert.rejects(owner.flushHits(), /device lost/);
+  failed.destroy();
 });

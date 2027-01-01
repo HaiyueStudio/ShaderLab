@@ -52,6 +52,8 @@ export async function fullBackup(project: ShaderProject, runtime?: ShaderRuntime
   const id = project.id;
   if (runtime?.projectId === id) await runtime.sceneReady;
   const live = runtime?.projectId === id ? runtime : undefined;
+  if(live?.input.pendingHits?.size||live?.input.hitError)await live.input.flushHits();
+  if(live&&live.projectId!==id)throw Error('已切换作品');
   const scene = live?.sceneSnapshot() ?? (await studioExtra<SceneData>('scene:' + id));
   const track = live?.input.track.length ? live.input.track : await studioExtra('input:' + id);
   zip.studio('studio/1/', id, scene, track);

@@ -179,15 +179,13 @@ export function styledMesh(
     style?.material,
     style?.face,
     style?.clip,
-    style?.playback,
-    style?.clipSpeed,
-    style?.clipOffset,
   ]);
   const prior = previous && attributes.get(previous);
   let result: Geometry3D;
   const matrix = modelMatrix(style);
   if (prior?.source === base && prior.key === key) {
     prior.matrix = matrix;
+    if (style) prior.play?.configure(style);
     result = previous!;
   } else {
     const edit =

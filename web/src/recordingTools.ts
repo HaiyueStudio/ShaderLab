@@ -86,6 +86,7 @@ export function recordingTools(p: ProductPorts, root: HTMLDialogElement, host: H
     await loaded;
     check();
     if (!s.track.length) return;
+    await s.flushHits();check();
     const take = {
       id: crypto.randomUUID(),
       name: title.field.value.trim().slice(0, 64) || new Date().toLocaleString(),

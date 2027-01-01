@@ -465,7 +465,10 @@ export class ShaderRuntime {
   }
   input=new StudioInput();
   async saveInput(){
-    if(this.active&&this.canvas.id==='shader-canvas')await studioExtra('input:'+this.active.project.id,this.input.track.length?this.input.track:null);
+    const id=this.active?.project.id,input=this.input,track=input.track;
+    if(!id||this.canvas.id!=='shader-canvas')return;
+    await input.flushHits();
+    if(input.track===track)await studioExtra('input:'+id,track.length?track:null);
   }
   readonly audio=new Spectrum();
   private signals!:Texture;
@@ -604,16 +607,12 @@ export class ShaderRuntime {
       try {
         if(this.seeking)return;
         if(this.profiler.enabled&&this.playing)this.profiler.tick(performance.now());
-        if(this.mode==='scene'&&this.path){
-          const [radius,theta,phi,fov]=cameraFrame(this.path,this.time);
-          this.setView(radius!,theta!,phi!,fov!);
-        }else if(this.mode==='scene'&&this.spin)this.camera.theta+=detail.delta*this.spin*Math.PI/180000;
+        if(this.mode==='scene'&&!this.path&&this.spin)this.camera.theta+=detail.delta*this.spin*Math.PI/180000;
         if(this.playing&&this.loop&&(this.time>=this.loop.end||this.time<this.loop.start-1/this.timelineFps)){
           void this.seek(this.loop.start, this.timelineFps, undefined, undefined, true).catch(e => this.fail(String(e)));
           return;
         }
         this.render(detail.delta / 1000*this.speed);
-        if(this.options.clip>=0)attributes.get(this.mesh.geometry)?.play?.(this.time);
       } catch (error) { this.fail(error instanceof Error ? error.message : String(error)); }
     });
     this.engine.run();
@@ -925,9 +924,15 @@ export class ShaderRuntime {
     });
     return (compiled.bindings[slot] = { inputs, group });
   }
+  private sampleSceneTime(){
+    if(this.spatial&&this.exportSize)this.animateView(this.exportTheta);
+    else if(this.mode==='scene'&&this.path)this.animateView(0);
+    if(this.options?.clip>=0&&this.mesh)attributes.get(this.mesh.geometry)?.play?.(this.time);
+  }
   private spatialMesh(){return this.mesh.geometry}
   private render(seconds: number, step = false) {
     if (!this.active || this.dead || this.failed) return;
+    if(this.input.recording&&this.input.pendingHits.size>=8)return;
     this.resize();
     if(this.spatial&&this.spatialRenderer!.changed(this.camera,this.lens,this.spatialMesh()))this.dirty=true;
     const advance = this.playing || step;
@@ -943,6 +948,7 @@ export class ShaderRuntime {
     ) {
       this.delta = Math.min(Math.max(seconds, 0), 0.1);
       this.time += this.delta;
+      this.sampleSceneTime();
       this.frame++;
       if (!step) this.frameRate.tick(performance.now());
     } else if (advance || this.dirty) {
@@ -951,9 +957,8 @@ export class ShaderRuntime {
       if (this.frame > 0) this.time = this.sound.position ?? this.time + this.delta;
       const device = this.engine.device,
         encoder = device.createCommandEncoder({ label: 'ShaderEditor.frame' });
-      if(this.spatial&&this.exportSize)this.animateView(this.exportTheta);
-      if(this.spatial&&this.options.clip>=0)attributes.get(this.mesh.geometry)?.play?.(this.time);
-      const recording=this.input.recording;
+      this.sampleSceneTime();
+      const recording=this.input.recording,priorFrames=this.input.track.length;
       const hit=this.spatial&&!this.input.frozen&&!(this.input.replay&&this.input.track.length)
         ? this.spatialRenderer!.pick(this.camera,this.lens,this.spatialMesh(),this.width/this.height):undefined;
       const sample = this.input.read(this.time, this.mouse, this.gyro, this.keyboard,hit);
@@ -1067,10 +1072,12 @@ export class ShaderRuntime {
           this.spatialRenderer!.draw(encoder,target,this.inspectFloat?this.bufferFormat:'rgba8unorm',compiled.spatial,
             geometry,this.camera,this.lens,this.shape==='box',
             this.exportSize?64:Math.max(24,Math.round(64*(this.adaptive?this.quality:1))),
-            sample.hit,compiled.pipeline,this.options,this.engine.msaaSamples===4,{direction:[...this.keyLight.direction],color:this.lightColor,audio:bass,sky:this.panorama,env:this.environment.intensity,power:this.keyLight.intensity,time:this.time,custom:!['sphere','box'].includes(this.shape),code:compiled.pass.code},(pass,scene,pipeline,count,instance=0)=>{
+            sample.hit,compiled.pipeline,this.options,this.engine.msaaSamples===4,{capture:recording&&this.input.track.length>priorFrames?{frame:this.input.track[priorFrames]!,owner:this.input}:undefined,direction:[...this.keyLight.direction],color:this.lightColor,audio:bass,sky:this.panorama,env:this.environment.intensity,power:this.keyLight.intensity,time:this.time,custom:!['sphere','box'].includes(this.shape),code:compiled.pass.code},(pass,scene,pipeline,count,instance=0)=>{
               pass.setPipeline(pipeline);
               pass.setBindGroup(0,compiled.group);pass.setBindGroup(1,scene);pass.setBindGroup(2,group);
-              if(!this.muted.has(compiled.pass.id))pass.drawIndexed(count,1,0,0,instance)
+              if(this.muted.has(compiled.pass.id))return;
+              if(instance===2)pass.draw(count,1,0,instance);
+              else pass.drawIndexed(count,1,0,0,instance)
             },this.profiler.pass(compiled.pass.id));
           this.profiler.endPass(compiled.pass.id);
           continue;

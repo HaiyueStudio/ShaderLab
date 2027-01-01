@@ -4,7 +4,7 @@ export const attributes = new WeakMap<
   {
     extra?: Float32Array | undefined;
     bytes?: ArrayBuffer;
-    play?: ((time: number) => void) | undefined;
+    play?: ReturnType<typeof import('./modelClip.js').attachClip> | undefined;
     source?: Geometry3D;
     key?: string;
     matrix?: number[] | undefined;

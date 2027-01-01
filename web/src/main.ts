@@ -171,8 +171,9 @@ app.subscribe(()=>{
   baseOwner=app.state.session;
   saveBase=null;
 });
-store.snapshotFiles=id=>{
+store.snapshotFiles=async id=>{
  const r=workspace.runtime;
+ if(r?.projectId===id)await r.input.flushHits();
  if(r?.projectId===id)return {...r.sceneSnapshot(),track:structuredClone(r.input.track)};
 };
 const recovery=createRecoveryUI({store,app,runtime:()=>workspace.runtime,comparison:()=>import('./historyComparison.js'),flush:()=>{if(opened)sharedUI?.controller.flushEdits();},open:async(project,pass,base)=>{await open(project,false,base,true);app.markModified();selectPass(pass);},openSaved:(project,base)=>open(project,false,base),refresh:refreshSavedWorks,changed:()=>{controlSignature='';sync();queueDraft();}});
@@ -601,6 +602,7 @@ app.connect({ projects: {
       try {
         const runtime=workspace.runtime;
         if(runtime?.projectId===work.id&&!edit)await runtime.sceneReady;
+        if(runtime?.projectId===work.id)await runtime.input.flushHits();
         if(context.signal.aborted)return 'cancelled';
         const files=runtime?.projectId===work.id&&app.state.session===context.session?
           {...(edit?.scene??runtime.sceneSnapshot()),track:structuredClone(runtime.input.track)}:undefined;
@@ -1175,6 +1177,8 @@ async function start() {
       const {toMobile}=await import('./portableBridge.js');
       const doc=app.snapshot(),r=workspace.runtime;
       if(r?.projectId!==doc.id)throw Error('请先运行当前作品');
+      await r.input.flushHits();
+      if(r.projectId!==doc.id)throw Error('已切换作品');
       download(toMobile(doc,r.sceneSnapshot(),r.input.track),basename()+'.hybackup','application/octet-stream')
     }),
     full:()=>void run(async()=>{

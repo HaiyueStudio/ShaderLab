@@ -1,3 +1,4 @@
+import { solarStorm } from './stellar.js';
 import {showcase,trailBuffer} from './showcase.js';
 import { plasmaPaths, plasmaVolume } from './plasma.js';
 import { createProject, passOf, type PreviewMesh } from './model.js';
@@ -13,7 +14,7 @@ fn mainImage(fragCoord:vec2f)->vec4f{
  var light=vec3f(0.);
  ${body}
  let cursor=iHover*exp(-15.*distance(iHitPosition,p));
- return vec4f(light*iParams[1].x+vec3f(.44,.85,1.)*cursor,1.);
+ return vec4f(light*iParams[1].x+(.24+.4*light)*cursor,1.);
 }`;
 }
 function volume(body: string) {
@@ -22,14 +23,12 @@ function volume(body: string) {
 fn mainImage(fragCoord:vec2f)->vec4f{
  let t=iTime*iParams[0].x;
  let ds=(iVolumeRange.y-iVolumeRange.x)/f32(iSteps);
- var light=vec3f(.014,.018,.054);
+ var light=vec3f(0.);
  for(var i=0;i<iSteps;i++){
   let q=iCameraPosition+iViewDirection*(iVolumeRange.x+(f32(i)+.5)*ds);
   ${body}
  }
- let rim=pow(1.-clamp(dot(iNormal,-iViewDirection),0.,1.),2.4);
- let glint=pow(max(0.,dot(reflect(iViewDirection,iNormal),normalize(vec3f(.5,.8,.3)))),45.);
- light+=vec3f(.36,.61,1.)*(rim+glint+.75*iHover*exp(-12.*distance(iHitPosition,iPosition)));
+ light*=1.+.72*iHover*exp(-12.*distance(iHitPosition,iPosition));
  return vec4f(light*iParams[1].x,1.);
 }`;
 }
@@ -90,11 +89,8 @@ const templates: [string, string, PreviewMesh, SpatialMode, string, string][] = 
     '太阳风暴',
     'sphere',
     'volume',
-    '在球壳上累积多层翻滚的热流。',
-    `let f=sin(q*13.+cos(q.yzx*14.+t)+.7*sin(q.zxy*24.-t*2.));
- let flare=.5+.5*dot(f,vec3f(.33));
- let shell=exp(-29.*abs(length(q)-.8-.15*flare));
- light+=ds*(shell*mix(vec3f(2.,.13,.01),vec3f(9.,4.,.25),pow(flare,3.))+vec3f(.7,.14,.01));`,
+    '观察光球翻滚的米粒组织、太阳黑子和弧形日珥。可调整噪声对比度与黑子强度。',
+    solarStorm,
   ],
   [
     'ice',
@@ -187,6 +183,14 @@ export function spatialExamples(): Example[] {
       { slot: 0, kind: 'float', name: '速度', value: 1, initial: 1, min: 0, max: 3, step: 0.05 },
       { slot: 1, kind: 'float', name: '亮度', value: 1, initial: 1, min: 0.1, max: 2.5, step: 0.05 },
     ];
+    if(id==='storm'||id==='singularity'){
+      const sun=id==='storm';
+      const control=(slot:number,name:string,value:number,min:number,max:number)=>({slot,kind:'float' as const,name,value,initial:value,min,max,step:.01});
+      project.parameters.push(
+        sun?control(2,'噪声对比度',1.16,.1,2):control(2,'光子环半径',.249,.15,.36),
+        sun?control(3,'黑子强度',1,0,1.25):control(3,'吸积盘倾斜',.21,-.32,.55),
+      );
+    }
     if(id==='resonance')project.parameters.push({slot:2,kind:'float',name:'振幅',value:.3,initial:.3,min:0,max:1,step:.01});
     if(id==='lightpaint'){
       const paths=passOf(project,'buffer-a');paths.enabled=true;paths.code=trailBuffer;

@@ -81,24 +81,45 @@ export async function compileRenderPipeline(device: GPUDevice, descriptor: GPURe
   if (descriptor.depthStencil) variants.set(result, { descriptor, cache: new Map() });
   return result;
 }
-function auxiliary(device: GPUDevice, base: GPURenderPipeline, kind: 'pick' | 'peel', face: number) {
+function auxiliary(
+  device: GPUDevice,
+  base: GPURenderPipeline,
+  kind: 'pick' | 'peel' | 'linear' | 'emit',
+  face: number,
+) {
   const item = variants.get(base);
   if (!item) throw Error('缺少场景管线');
   const key = kind + face;
   const cached = item.cache.get(key);
   if (cached) return cached;
   const d = item.descriptor;
-  const pipeline = device.createRenderPipeline({
+  const desc: GPURenderPipelineDescriptor = {
     ...d,
     primitive: { ...d.primitive, cullMode: face === 1 ? 'front' : face === 2 ? 'none' : 'back' },
     multisample: { count: 1 },
-    depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less' },
+    depthStencil: {
+      format: kind === 'linear' ? 'depth24plus' : 'depth32float',
+      depthWriteEnabled: true,
+      depthCompare: 'less',
+    },
     fragment: {
       module: d.fragment!.module,
       entryPoint: 'hy_' + kind,
-      targets: kind === 'pick' ? [{ format: 'rgba32float' }, { format: 'rgba32float' }] : [],
+      targets:
+        kind === 'emit'
+          ? [{ format: 'rgba32float' }]
+          : kind === 'linear'
+            ? [{ format: 'rgba16float' }]
+            : kind === 'pick'
+              ? [{ format: 'rgba32float' }, { format: 'rgba32float' }]
+              : [],
     },
-  });
+  };
+  if (kind === 'emit') {
+    desc.primitive = { topology: 'point-list' };
+    delete desc.depthStencil;
+  }
+  const pipeline = device.createRenderPipeline(desc);
   item.cache.set(key, pipeline);
   return pipeline;
 }
@@ -333,7 +354,7 @@ export class SpatialRenderer {
     delete this.picker;
     this.pose?.destroy();
     delete this.pose;
-    if (g.skinning) this.pose = spatialPose(this.engine, g, this.vertices);
+    if (g.skinning) this.pose = spatialPose(this.engine, g, this.vertices, data);
     this.mesh = g;
   }
   private filter(format: GPUTextureFormat, extract: boolean) {
@@ -391,7 +412,7 @@ export class SpatialRenderer {
         slices.push(array.createView({ dimension: '2d', baseArrayLayer: i, arrayLayerCount: 1 }));
     }
     const back = slices[1] ?? (rear ? view('depth32float') : undefined);
-    const screen = ssr ? view(bloom ? 'rgba16float' : format) : undefined;
+    const screen = ssr ? view('rgba16float') : undefined;
     const front = ssr ? view('depth24plus') : undefined;
     const pre = this.bindings(back ?? this.dummy.createView(), layers);
     const group = ssr ? this.bindings(back ?? this.dummy.createView(), layers, screen, front) : pre;
@@ -461,6 +482,7 @@ export class SpatialRenderer {
     settings: Options | undefined,
     msaa: boolean,
     frame: {
+      capture?: import('./spatialPick.js').RecordedPick | undefined;
       sky: GPUTexture | undefined;
       env: number;
       audio: number;
@@ -550,9 +572,14 @@ export class SpatialRenderer {
     if (query) {
       u.set([2 * query[0] - 1, 2 * query[1] - 1, width, height], 76);
       u[82] = 1;
+    } else if ((displaced || this.pose) && hit !== undefined) {
+      // A replay has a recorded hit in the CPU fields, without a GPU query.
+      u[82] = 2;
     }
     u[80] = ssr ? style.ssr : 0;
     u[81] = layerCount;
+    const vertexCount = geometry.positions.length / 3;
+    u[83] = Math.ceil(vertexCount / 1024);
     u[27] = frame.sky ? frame.env : -1;
     if (this.sky !== frame.sky) {
       this.sky = frame.sky;
@@ -578,16 +605,37 @@ export class SpatialRenderer {
     const idx = geometry.indices!;
     if (query) {
       this.picker ??= new SpatialPick(this.device);
-      this.picker.draw(encoder, this.uniform, query, (pass) => {
-        pass.setVertexBuffer(0, this.vertices!);
-        pass.setIndexBuffer(this.indices!, 'uint32');
-        render(pass, this.group, auxiliary(this.device, pipeline, 'pick', style.face), idx.length, 1);
-      });
+      this.picker.draw(
+        encoder,
+        this.uniform,
+        query,
+        (pass) => {
+          pass.setVertexBuffer(0, this.vertices!);
+          pass.setIndexBuffer(this.indices!, 'uint32');
+          render(pass, this.group, auxiliary(this.device, pipeline, 'pick', style.face), idx.length, 1);
+        },
+        frame.capture,
+      );
     }
     if (style.particles && !style.inspect) {
-      this.particles ??= new SurfaceParticles(this.engine, this.uniform, this.vertices!, this.indices!);
+      if (this.particles && !!this.particles.positions !== displaced) this.dropParticles();
+      this.particles ??= new SurfaceParticles(
+        this.engine,
+        this.uniform,
+        this.vertices!,
+        this.indices!,
+        displaced ? u[83]! : 0,
+      );
+      if (this.particles.positions) {
+        const pass = encoder.beginRenderPass({
+          colorAttachments: [{ view: this.particles.positions, loadOp: 'clear', storeOp: 'store' }],
+        });
+        pass.setVertexBuffer(0, this.vertices!);
+        render(pass, this.group, auxiliary(this.device, pipeline, 'emit', 0), vertexCount, 2);
+        pass.end();
+      }
       this.particles.update(encoder, frame.time, style.particles, frame.audio, style.particleSize);
-    } else if (!style.particles) this.dropParticles();
+    } else this.dropParticles();
     if (t.peel.length) {
       for (const [i, slice] of t.peel.entries()) {
         const pass = encoder.beginRenderPass({
@@ -621,7 +669,7 @@ export class SpatialRenderer {
       });
       pre.setVertexBuffer(0, this.vertices!);
       pre.setIndexBuffer(this.indices!, 'uint32');
-      render(pre, t.pre, variant(this.device, pipeline, 1, style), idx.length);
+      render(pre, t.pre, auxiliary(this.device, pipeline, 'linear', style.face), idx.length);
       pre.end();
     }
     const lines = style.inspect === 5;

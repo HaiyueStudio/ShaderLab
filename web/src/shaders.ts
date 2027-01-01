@@ -91,7 +91,12 @@ export function wrapShader(pass: RenderPass, common = '', parameters?:readonly S
   ${commonInit ? commonInit + '(vec2f(0.0));' : ''}
   return vec4f(mainSound(i32(index), iTime), 0.0, 1.0);
 }` : `
-@fragment fn hy_fragment(${space?'hy_surface:HySurface':'@builtin(position) position: vec4f'}) -> @location(0) vec4f {
+${space?`@fragment fn hy_linear(s:HySurface)->@location(0) vec4f {
+  hy_linearPass=true;
+  return hy_shade(s);
+}
+@fragment fn hy_fragment(s:HySurface)->@location(0) vec4f {return hy_shade(s);}
+fn hy_shade(hy_surface:HySurface)->vec4f {`:'@fragment fn hy_fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {'}
   ${space?'let position=hy_surface.clip;'+spatialInit:''}
   iResolution = hy_uniforms.resolutionTime.xyz;
   iTime = hy_uniforms.resolutionTime.w${startTime?' + '+startTime+'f':''};
@@ -118,7 +123,9 @@ export function wrapShader(pass: RenderPass, common = '', parameters?:readonly S
   ${space==='volume'?`if(hy_space.effects.y>1.){
     var sum=vec4f(0.);
     for(var j=0;j<i32(hy_space.effects.y);j++){
-      iVolumeLayer=j;iVolumeRange=iVolumeRanges[j];
+      // Keep derivative calls uniform across a quad. Inactive lanes repeat
+      // the last valid interval, never an empty interval that can discard.
+      iVolumeLayer=min(j,max(0,iVolumeLayerCount-1));iVolumeRange=iVolumeRanges[iVolumeLayer];
       let part=mainImage(vec2f(position.x,iResolution.y-position.y));
       if(j<iVolumeLayerCount){
         let weight=(1.-sum.a)*clamp(part.a,0.,1.);

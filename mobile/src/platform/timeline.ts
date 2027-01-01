@@ -263,8 +263,9 @@ export function recordings(u: StudioUI) {
       await u.close();
     });
   if (s.recording || s.replay) {
-    u.button('停止 · ' + s.track.length + ' 帧', () => {
+    u.button('停止 · ' + s.track.length + ' 帧', async () => {
       s.stop();
+      await s.flushHits();u.assert();
       u.r.releaseInput();
       u.r.setPlaying(u.r.playing);
       refresh();
@@ -292,6 +293,7 @@ export function recordings(u: StudioUI) {
   if (!take.frames.length) return;
   u.button('回放', async () => {
     s.stop();
+    await s.flushHits();u.assert();
     s.replay = true;
     play();
     await u.close();

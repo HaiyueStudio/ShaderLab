@@ -96,7 +96,11 @@ export class NativeStudio {
   intensity = 1;
   takes: Take[] = [];
   index = 0;
+  readonly pendingHits=new Set<Promise<void>>();
+  hitError?:string;
+  async flushHits(){await Promise.all(this.pendingHits);if(this.hitError)throw Error(this.hitError)}
   recording = false;
+  hitRecorded(){this.packed=undefined;this.revision++}
   replay = false;
   frozen?: NativeFrame;
   simulator?: GyroVector;
@@ -185,6 +189,7 @@ export class NativeStudio {
   capture(name: string) {
     if (this.takes.length >= 12) throw Error('请先删除不再需要的录制');
     this.stop();
+    delete this.hitError;
     this.index = this.takes.length;
     this.takes.push({ name, frames: [] });
     this.recording = true;

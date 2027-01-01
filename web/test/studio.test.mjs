@@ -486,3 +486,26 @@ test('video feedback submits only decoded frames, and cancellation drops the pen
   assert.equal(await runtime.seek(0.3, 10), false);
   assert.equal(submitted.length, 4);
 });
+
+test('camera and animated mesh use the same final frame time on both render paths', async () => {
+  const { attributes } = await import('../dist/meshInfo.js');
+  const r = mockRuntime({ createCommandEncoder: () => ({}) });
+  delete r.render;
+  let view, pose;
+  Object.assign(r, {
+    mode: 'scene', time: 0.5, frame: 15, staticOutput: true, profiler: { enabled: false },
+    input: { track: [], read() { throw Error('sampled input'); } }, audio: {}, sound: {},
+    path: { start: [3, 0, 1, 45], end: [3, Math.PI, 1, 45], duration: 2, curve: 1 },
+    options: { clip: 0 }, mesh: { geometry: {} }, setView(radius, theta) { view = theta; },
+    outputTexture: () => ({}), output: 'UV Grid',
+  });
+  attributes.set(r.mesh.geometry, { play(t) { pose = t; } });
+  r.render(1 / 30, true);
+  assert.equal(pose, r.time);
+  assert.ok(Math.abs(view * 180 / Math.PI - 96) < 1e-6);
+  r.dirty = true;
+  r.sound.position = 0.75;
+  assert.throws(() => r.render(1 / 30, true), /sampled input/);
+  assert.equal(pose, 0.75);
+  assert.equal(view, Math.PI * pose);
+});

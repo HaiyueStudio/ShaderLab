@@ -169,7 +169,7 @@ export class NativeShaderRuntime {
       this.camera.set(radius,theta,phi);
       this.shape=shape;this.modelSource=s.model;
       const base=this.baseMesh(this.selectedMesh);
-      this.exportGeometry=styledMesh(base,this.spatial?{...s.uv,wire:false}:s.uv,view?.options);
+      this.exportGeometry=styledMesh(base,this.spatial?{...s.uv,wire:false}:s.uv,view?.options,this.exportGeometry);
       this.dirty=true;
       return;
     }
@@ -675,6 +675,7 @@ export class NativeShaderRuntime {
     private render(delta: number, exportIndex?: number) {
         if (!this.active || this.dead)
             return;
+        if(this.studio?.recording&&this.studio.pendingHits?.size>=8)return;
         const resized=this.resize();
         if(this.spatial&&this.spatialRenderer!.changed(this.camera,this.lens??this.fallbackLens,this.spatialMesh()))this.dirty=true;
         const step=this.playing&&this.policy&&!this.offscreenRendering
@@ -714,6 +715,8 @@ export class NativeShaderRuntime {
             const extra=this.studio&&this.gestureBuffer&&(this.active.extended||this.studio.recording||this.audioInput||this.motion||this.simulation||!this.clearedSpectrum)?this.sampleInputs(this.time):undefined;
             const hit=this.spatial&&!this.studio?.frozen&&!(this.studio?.replay&&this.studio.track.length)
               ?this.spatialRenderer!.pick(this.camera,this.lens??this.fallbackLens,this.spatialMesh(),this.width/this.height):undefined;
+            const recorder=this.studio?.recording?this.studio:undefined;
+            const priorFrames=recorder?.track?.length??0;
             const sample=this.studio?.sample(this.time,this.mouse.slice(),sensor,this.keyboard,this.offscreenRendering,extra,hit);
             if(this.active.extended&&this.gestureBuffer)this.device.queue.writeBuffer(this.gestureBuffer,16,sample?.signals??this.signals.fill(0));
             this.uploadKeyboard();
@@ -751,10 +754,11 @@ export class NativeShaderRuntime {
                     const geometry=this.spatialMesh();
                     this.spatialRenderer!.draw(encoder,out,this.watchPass==='image'?this.bufferFormat:'rgba8unorm',compiled.spatial,
                       geometry,this.camera,this.lens??this.fallbackLens,this.baseMesh(this.selectedMesh)===this.geometry.box,
-                      this.detached?64:Math.max(12,Math.round(40*Math.min(1,this.liveScale,this.policy?.scale??1)*(this.interacting.size&&!this.offscreenRendering ? .55:1))), sample?sample.hit:hit,compiled.pipeline,this.studio?.view?.options,!this.detached&&this.engine?.msaaSamples===4,{direction:motion?.direction??[-.6,-1,-1],color:motion?.color??'#ffffff',audio:sample?.signals?.[20]??0,sky:this.sky,env:this.studio?.intensity??1,power:motion?.intensity??3,time:this.time,custom:![this.geometry.box,this.geometry.sphere].includes(this.baseMesh(this.selectedMesh)),code:compiled.pass.code},(pass,scene,pipeline,count,instance=0)=>{
+                      this.detached?64:Math.max(12,Math.round(40*Math.min(1,this.liveScale,this.policy?.scale??1)*(this.interacting.size&&!this.offscreenRendering ? .55:1))), sample?sample.hit:hit,compiled.pipeline,this.studio?.view?.options,!this.detached&&this.engine?.msaaSamples===4,{capture:recorder&&recorder.track?.length>priorFrames?{frame:recorder.track[priorFrames]!,owner:recorder,changed:()=>recorder.hitRecorded()}:undefined,direction:motion?.direction??[-.6,-1,-1],color:motion?.color??'#ffffff',audio:sample?.signals?.[20]??0,sky:this.sky,env:this.studio?.intensity??1,power:motion?.intensity??3,time:this.time,custom:![this.geometry.box,this.geometry.sphere].includes(this.baseMesh(this.selectedMesh)),code:compiled.pass.code},(pass,scene,pipeline,count,instance=0)=>{
                         pass.setPipeline(pipeline);
                         pass.setBindGroup(0,compiled.group);pass.setBindGroup(1,scene);pass.setBindGroup(2,group);
-                        pass.drawIndexed(count,1,0,0,instance)
+                        if(instance===2)pass.draw(count,1,0,instance);
+                        else pass.drawIndexed(count,1,0,0,instance)
                       },this.profiler.pass(compiled.pass.id));
                     this.profiler.endPass(compiled.pass.id);
                     continue;

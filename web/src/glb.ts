@@ -1,4 +1,4 @@
-import { mergeScene } from './sceneGeometry.js';
+import { mergeScene, type Segment } from './sceneGeometry.js';
 // Static GLB preview. Deliberately never follows external URI references.
 export function readContainer(buffer: ArrayBuffer) {
   const data = new DataView(buffer);
@@ -129,19 +129,51 @@ export function meshReader(buffer: ArrayBuffer) {
 }
 export function parseMesh(buffer: ArrayBuffer) {
   const { doc, values } = meshReader(buffer);
-  const { positions, indices, normals, uv, extra } = mergeScene(doc, (id, size) => {
-    if (size === 1 && doc.accessors?.[id]?.componentType === 5126) throw Error('Invalid GLB index type');
-    return values(id, size);
-  });
+  const parts: Segment[] | undefined = Array.isArray(doc.animations) && doc.animations.length ? [] : undefined;
+  const { positions, indices, normals, uv, extra } = mergeScene(
+    doc,
+    (id, size) => {
+      if (size === 1 && doc.accessors?.[id]?.componentType === 5126) throw Error('Invalid GLB index type');
+      return values(id, size);
+    },
+    parts,
+  );
   normalizeMesh(positions);
   completeAttributes(positions, indices, normals, uv);
   return {
+    ...(parts ? { animation: animationLayout(doc, parts) } : {}),
     extra,
     positions,
     indices,
     normals,
     textureCoordinates: [{ set: 0, data: uv }],
   };
+}
+
+// Count only emitted nodes. Primitives of a node share morph slots, while
+// attachClip assigns each primitive its own palette of joint matrices.
+function animationLayout(doc: ReturnType<typeof readContainer>['doc'], parts: Segment[]) {
+  let joints = 0;
+  const morphs = new Map<number, number>();
+  for (const { node, primitive } of parts) {
+    const skin = doc.nodes?.[node]?.skin;
+    joints += Number(doc.skins?.[skin]?.joints?.length) || 1;
+    morphs.set(node, Math.max(morphs.get(node) ?? 0, primitive.targets?.length ?? 0));
+  }
+  const tracks: number[] = doc.animations.map((clip: any) => {
+    let bytes = 0;
+    if (Array.isArray(clip?.channels))
+      for (const ch of clip.channels) {
+        const sampler = clip.samplers?.[ch?.sampler];
+        const width = ch?.target?.path === 'rotation' ? 4 : ch?.target?.path === 'weights' ? 1 : 3;
+        bytes +=
+          4 *
+          ((Number(doc.accessors?.[sampler?.input]?.count) || 0) +
+            width * (Number(doc.accessors?.[sampler?.output]?.count) || 0));
+      }
+    return bytes;
+  });
+  return { joints, targets: [...morphs.values()].reduce((a, b) => a + b, 0), tracks };
 }
 
 export function normalizeMesh(positions: Float32Array) {

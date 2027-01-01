@@ -12,6 +12,7 @@ import {diagnosticLesson} from '../../web/src/lessonChallenge.js'
 import {dailyBackup,manageLibrary,shareBundle} from './platform/library';
 import {codeBar} from './platform/code-bar';
 import {manual,markRun,eventLog,manage,performancePanel} from './platform/performance';
+import {sceneModelBytes} from '../../web/src/preparedModel.js';
 import {estimate} from './preview-policy';
 import {SHADER_LANGUAGES,LANGUAGE_LABELS,type ShaderLanguage as SupportedShaderLanguage} from './project';
 import {nativeLanguagesRequested,validateNativeLanguages} from './platform/languages-validation';
@@ -557,6 +558,7 @@ class MobileEditor {
       const s=this.studio;await this.loaded;
       if(s.id!==project.id)throw Error('已切换作品');
       if(s===this.runtime?.studio)this.runtime.syncView();
+      if(s.pendingHits?.size||s.hitError)await s.flushHits();
       await projects.draft(project,pass,owner,s.base,s.persistenceSnapshot());
     }
     private runtime?: NativeShaderRuntime;
@@ -614,6 +616,8 @@ class MobileEditor {
                     const s=this.studio;await this.loaded;
                     if(context.signal.aborted||s!==this.studio||project.id!==s.id)return 'cancelled';
                     if(s===this.runtime?.studio)this.runtime.syncView();
+                    if(s.pendingHits?.size||s.hitError)await s.flushHits();
+                    if(context.signal.aborted||s!==this.studio)return 'cancelled';
                     s.base=await store.archive.saveChecked(project,s.base,undefined,context.session,false,s.persistenceSnapshot(),s.recoveredDraft??null);
                     s.recoveredDraft=undefined;
                     if(this.studio!==s)return 'cancelled';
@@ -628,7 +632,7 @@ class MobileEditor {
                 },
                 onDraftError: error => { eventLog('草稿保存失败'); if (!this.disposed) this.message(String(error)); },
                 saveDraft: async (snapshot, context) => {if(context.signal.aborted)return;const state=this.session.application.state;if(context.session===state.session&&context.revision<=state.savedRevision){if(context.revision===state.revision){await projects.ready();await projects.archive.discardDraft(snapshot.id,context.session);}return;}await this.saveStudioDraft(snapshot as ShaderProject,context.activePass,context.session);},
-                checkpoint:async(snapshot,context)=>{await this.loaded;if(!context.signal.aborted)await projects.checkpoint(snapshot as ShaderProject,'before-conversion',context.activePass,this.studio.snapshot());},
+                checkpoint:async(snapshot,context)=>{await this.loaded;const s=this.studio;if(s.pendingHits?.size||s.hitError)await s.flushHits();if(!context.signal.aborted&&s===this.studio)await projects.checkpoint(snapshot as ShaderProject,'before-conversion',context.activePass,this.studio.snapshot());},
             },
             preview: preparedPreview(() => {
                 const runtime = this.runtime;
@@ -637,7 +641,7 @@ class MobileEditor {
                     await this.loaded;
                     if(this.disposed||runtime!==this.runtime||this.session.project.id!==project.id)throw Error('作品已切换');
                     if(this.guarded)throw Error('仅源码模式，请点击运行');
-                    const bytes=estimate(project,runtime.engine.width||1280,runtime.engine.height||720,runtime.bufferFormat,runtime.engine.msaaSamples===4,this.studio.view?.options)+(this.studio.model?.byteLength??0)*4+(this.studio.sky?.byteLength??0);
+                    const bytes=estimate(project,runtime.engine.width||1280,runtime.engine.height||720,runtime.bufferFormat,runtime.engine.msaaSamples===4,this.studio.view?.options)+sceneModelBytes(this.studio.useModel?this.studio.model:undefined,this.studio.view?.options,project.passes,project.preview.mode==='scene')+(this.studio.sky?.byteLength??0);
                     if(bytes>96*1048576&&!await Dialogs.confirm('渲染目标与模型、环境文件合计约 '+Math.ceil(bytes/1048576)+' MiB，实际内存可能更高。继续运行？'))throw Error('已取消高负载预览');
                     if(this.disposed||runtime!==this.runtime)throw Error('预览已关闭');
                     this.guard(project.id);

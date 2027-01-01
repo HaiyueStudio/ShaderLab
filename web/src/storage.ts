@@ -219,10 +219,10 @@ export class GalleryStore {
     await this.archive.draft(project, pass, owner, base, scene);
   }
   showLayouts?:()=>void;
-  snapshotFiles?:(id:string)=>import('../../shared/dist/application/project-archive.js').VersionFiles|undefined;
+  snapshotFiles?:(id:string)=>Promise<import('../../shared/dist/application/project-archive.js').VersionFiles|undefined>;
   async checkpoint(project: ShaderProject, reason: VersionReason, pass: CodeId) {
     await this.ready();
-    await this.archive.checkpoint(project, reason, pass,undefined,this.snapshotFiles?.(project.id));
+    await this.archive.checkpoint(project, reason, pass,undefined,await this.snapshotFiles?.(project.id));
   }
   async close() {
     if (this.connection) (await this.connection).close();

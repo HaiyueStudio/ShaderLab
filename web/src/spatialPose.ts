@@ -10,8 +10,8 @@ const code = `
 @group(0) @binding(3) var<storage,read> morph:array<f32>;
 @group(0) @binding(4) var<storage,read_write> dst:array<f32>;
 @compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id:vec3u){
- let v=id.x;let count=arrayLength(&src)/14u;if(v>=count){return;}
- let a=v*14u;
+ let v=id.x;let count=arrayLength(&src)/18u;if(v>=count){return;}
+ let a=v*18u;
  var p=vec3f(src[a],src[a+1],src[a+2]);
  var n=vec3f(src[a+3],src[a+4],src[a+5]);
  for(var j=0u;j<arrayLength(&morph);j++){
@@ -23,11 +23,21 @@ const code = `
  var m=mat4x4f();
  for(var k=0u;k<4u;k++){m+=bones[u32(src[a+6+k])]*src[a+10+k];}
  let pos=(m*vec4f(p,1.)).xyz;
- let norm=normalize((m*vec4f(n,0.)).xyz);
+ let x=m[0].xyz;let y=m[1].xyz;let z=m[2].xyz;
+ let co=mat3x3f(cross(y,z),cross(z,x),cross(x,y));
+ let hand=select(1.,-1.,dot(x,co[0])<0.);
+ let raw=co*n*hand;
+ let safe=select(vec3f(0.,0.,1.),n,length(n)>1e-12);
+ let norm=normalize(select(safe,raw,length(raw)>1e-12));
+ let tt=(m*vec4f(src[a+14],src[a+15],src[a+16],0.)).xyz;
+ let ortho=tt-dot(norm,tt)*norm;
+ let basisAxis=select(vec3f(0.,1.,0.),vec3f(1.,0.,0.),abs(norm.y)>.95);
+ let tang=normalize(select(cross(basisAxis,norm),ortho,length(ortho)>1e-9));
  let t=v*23u;
- for(var i=0u;i<3u;i++){dst[t+i]=pos[i];dst[t+3+i]=norm[i];dst[t+20+i]=pos[i];}
+ for(var i=0u;i<3u;i++){dst[t+i]=pos[i];dst[t+3+i]=norm[i];dst[t+20+i]=pos[i];dst[t+12+i]=tang[i];}
+ dst[t+15]=hand*src[a+17];
 }`;
-export function spatialPose(engine: HaiyueEngine, g: Geometry3D, dst: GPUBuffer) {
+export function spatialPose(engine: HaiyueEngine, g: Geometry3D, dst: GPUBuffer, vertices: Float32Array) {
   const skin = g.skinning!;
   const kernel = new ComputeKernel(engine, {
     label: 'ShaderLab spatial skin and morph',
@@ -40,16 +50,18 @@ export function spatialPose(engine: HaiyueEngine, g: Geometry3D, dst: GPUBuffer)
     })),
   });
   const count = g.vertexCount,
-    src = new Float32Array(count * 14),
+    src = new Float32Array(count * 18),
     deltas = new Float32Array(Math.max(1, count * 6 * g.morphTargets.length));
   for (let v = 0; v < count; v++) {
+    const at = v * 18;
+    for (let k = 0; k < 4; k++) src[at + 14 + k] = vertices[v * 23 + 12 + k]!;
     for (let i = 0; i < 3; i++) {
-      src[v * 14 + i] = g.positions[v * 3 + i]!;
-      src[v * 14 + 3 + i] = g.normals?.[v * 3 + i] ?? 0;
+      src[at + i] = g.positions[v * 3 + i]!;
+      src[at + 3 + i] = g.normals?.[v * 3 + i] ?? 0;
     }
     for (let i = 0; i < 4; i++) {
-      src[v * 14 + 6 + i] = skin.joints[v * 4 + i]!;
-      src[v * 14 + 10 + i] = skin.weights[v * 4 + i]!;
+      src[at + 6 + i] = skin.joints[v * 4 + i]!;
+      src[at + 10 + i] = skin.weights[v * 4 + i]!;
     }
   }
   g.morphTargets.forEach((target, k) => {

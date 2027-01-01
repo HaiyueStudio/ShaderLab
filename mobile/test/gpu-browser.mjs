@@ -48,6 +48,41 @@ const report=await runEditorBrowserScenario({root,route:'mobile/artifacts/gpu/in
    assert.ok(colors>64,id+' has '+colors+' colors');
  }
  // Compare the same time sample so animation cannot hide a broken control.
+ const stellar=await evaluate('('+(async function(g){
+   const metrics={};
+   for(const name of ['storm','singularity']){
+     const {project}=g.spatialExamples().find(s=>s.id==='space-'+name);
+     await g.runtime.isolated(project,async r=>{
+       r.setExportSize({width:320,height:240});
+       const sample=async(time=0)=>{
+         r.setParameters(project.parameters);
+         r.renderExportFrame(time,30);
+         return (await r.readImage()).pixels;
+       };
+       const original=await sample(),later=await sample(48);
+       project.parameters[3].value=0;
+       const alternate=await sample();
+       project.parameters[2].value=name === 'storm' ? .1 : .34;
+       const adjusted=await sample();
+       let warm=0,blue=0,spots=0,texture=0,smooth=0;
+       for(let i=0;i<original.length;i+=4){
+         if(original[i]>120&&original[i]>original[i+2]+40)warm++;
+         if(original[i+2]>original[i]+32)blue++;
+         if(alternate[i]>original[i]+75)spots++;
+         if(alternate[i]>110&&adjusted[i]>110){
+           texture+=Math.abs(alternate[i+1]-alternate[i+5]);
+           smooth+=Math.abs(adjusted[i+1]-adjusted[i+5]);
+         }
+       }
+       metrics[name]={warm,blue,spots,detail:texture/Math.max(1,smooth),motion:g.errorRatio([original],[later]),
+         tilt:g.errorRatio([original],[alternate]),radius:g.errorRatio([alternate],[adjusted])};
+     });
+   }
+   return metrics;
+ }).toString()+')(nativeGraph)');
+ const {storm,singularity}=stellar;
+ assert.ok(storm.warm>5000&&storm.blue===0&&storm.spots>40&&storm.detail>1.2&&storm.motion>1,JSON.stringify(stellar));
+ assert.ok(singularity.warm>600&&singularity.tilt>1&&singularity.radius>1&&singularity.motion>.1,JSON.stringify(stellar));
  const plasma=await evaluate('('+(async function(g){
    const {project}=g.spatialExamples().find(s=>s.id==='space-plasma');
    return g.runtime.isolated(project,async r=>{
@@ -166,6 +201,33 @@ const report=await runEditorBrowserScenario({root,route:'mobile/artifacts/gpu/in
    return results;
  }).toString()+')(nativeGraph)');
  assert.ok(offscreen.every(([w,h,,r,g,b,a])=>w===324&&h===192&&a>200&&r+g+b>5)&&offscreen[0][2]===0,JSON.stringify(offscreen));
+ const recorded=await evaluate('('+(async function(g){
+   const p=g.createProject('Dynamic hit recording');
+   p.preview={mode:'scene',mesh:'sphere',scale:1};
+   g.passOf(p,'image').code='// @shaderlab surface\nfn mainVertex(p:vec3f,n:vec3f,uv:vec2f)->vec3f{return .43*p;} fn mainImage(p:vec2f)->vec4f{return vec4f(iHover,length(iHitPosition),abs(iMouse.x/iResolution.x-iHitUV.x),1.);}';
+   const r=g.runtime;await g.compile(p);
+   const s=r.studio=new g.NativeStudio(p.id,()=>{});r.applyStudio();
+   async function center(r){
+     const {pixels,width,height}=await r.readImage(),i=((height>>1)*width+(width>>1))*4;
+     return Array.from(pixels.slice(i,i+4))
+   }
+   r.renderLiveFrame(30);await center(r);
+   s.capture('probe');
+   for(const x of [.5,.95,.48]){
+     r.spatialRenderer.pointer([x,.5]);r.invalidateInput();r.render(.016);
+   }
+   s.stop();await s.flushHits();
+   const live=await center(r);
+   const replay=await r.isolated(p,async e=>{
+     const t=e.studio=new g.NativeStudio(p.id,()=>{});
+     t.restore(s.snapshot());t.replay=true;e.applyStudio();e.setExportSize({width:320,height:180});
+     e.renderExportFrame(0,30);return center(e)
+   });
+   r.studio=undefined;r.releaseInput();
+   return {live,replay,hits:s.track.map(f=>f.hit?.point??null)};
+ }).toString()+')(nativeGraph)');
+ assert.ok(recorded.hits[0]&&recorded.hits[1]===null&&recorded.hits[2]&&recorded.hits[0][0]!==recorded.hits[2][0],JSON.stringify(recorded));
+ assert.ok(recorded.replay[0]===255&&recorded.replay[2]<2&&Math.abs(recorded.replay[1]-109)<4,JSON.stringify(recorded));
  const animated=await evaluate('('+(async function(g){
    const p=g.createProject('Animated mesh');
    p.preview={mode:'scene',mesh:'box',scale:1};
@@ -206,7 +268,7 @@ const report=await runEditorBrowserScenario({root,route:'mobile/artifacts/gpu/in
  }
  const effects=await evaluate('('+(async function(g){
    const samples=[];
-   const check=async (mode,shader,obj,config)=>{
+   const check=async (mode,shader,obj,config,prepare)=>{
      const p=g.createProject('Spatial pixel probe');
      p.preview={mode:'scene',mesh:'sphere',scale:1};
      g.passOf(p,'image').code='// @shaderlab '+mode+'\n'+shader;
@@ -218,6 +280,7 @@ const report=await runEditorBrowserScenario({root,route:'mobile/artifacts/gpu/in
        for(const [i,params] of config.entries()){
          Object.assign(s.view.options,{bloom:0,...params});
          r.applyStudio();
+         prepare?.(r.spatialMesh());
          r.spatialRenderer.pointer([.5,.5]);
          r.renderExportFrame(i,30);
          const {pixels}=await r.readImage();
@@ -231,12 +294,42 @@ const report=await runEditorBrowserScenario({root,route:'mobile/artifacts/gpu/in
    const slabs=[.9,.8,.4,.3,-.3,-.4,-.8,-.9].map(triangle).join('');
    await check('volume','fn mainImage(p:vec2f)->vec4f{return vec4f(f32(iVolumeLayerCount)/4.,f32(iVolumeLayer),iVolumeRange.y-iVolumeRange.x,.5);}',slabs,[{layers:1},{layers:2}]);
    const mirror='v -1 -1 1\nv .35 -1 -.35\nv 0 1 0\nf 1 2 3\nv .28 -1 .06\nv 1 -1 .06\nv .28 1 .06\nf 4 5 6\n';
-   await check('surface','fn mainImage(p:vec2f)->vec4f{return vec4f(select(0.,1.,iPosition.x>.18),0.,0.,1.);}',mirror,[{ssr:0},{ssr:1}]);
+   await check('surface','fn mainImage(p:vec2f)->vec4f{return vec4f(select(0.,1.,iPosition.x>.18),0.,0.,1.);}',mirror,[{ssr:0},{ssr:1},{ssr:1,exposure:.5},{ssr:1,exposure:.25}]);
+   await check('surface','fn mainImage(p:vec2f)->vec4f{return vec4f(iNormal.x,iNormal.z,abs(dot(iNormal,iTangent)),1.);}',triangle(0,0),[{}],mesh=>{
+     for(let k=0;k<mesh.normals.length;k+=3)mesh.normals.set([Math.SQRT1_2,0,Math.SQRT1_2],k);
+     mesh.setSkinning({joints:new Float32Array(12),weights:new Float32Array([1,0,0,0,1,0,0,0,1,0,0,0]),jointMatrices:new Float32Array([2,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1])});
+   });
+   await check('volume','fn mainImage(p:vec2f)->vec4f{let w=fwidth(p.x);if(iVolumeRange.y<=iVolumeRange.x||iVolumeLayer>=iVolumeLayerCount){discard;}return vec4f(.75,.25,0.,w);}',null,[{layers:0},{layers:1},{layers:2}]);
    return samples;
  }).toString()+')(nativeGraph)');
  assert.ok(effects[0][0]===255&&Math.abs(effects[0][1]-110)<5&&effects[0][2]>235,JSON.stringify(effects));
  assert.ok(Math.abs(effects[1][0]-128)<3&&effects[2][0]>250&&effects[2][3]>effects[1][3],JSON.stringify(effects));
+ assert.ok(Math.abs(effects[5][0]*2-effects[4][0])<4&&Math.abs(effects[6][0]*4-effects[4][0])<6,JSON.stringify(effects));
+ assert.ok(Math.abs(effects[7][0]-114)<3&&Math.abs(effects[7][1]-228)<3&&effects[7][2]<2,JSON.stringify(effects));
+ for(const v of effects.slice(-3))assert.ok(Math.abs(v[0]-191)<2&&v[3]===255,JSON.stringify(effects));
  assert.ok(effects[4][0]>effects[3][0]+20,JSON.stringify(effects));
+ const cloud=await evaluate('('+(async function(g){
+   const centers=[];
+   for(const offset of [0,.5]){
+     const p=g.createProject('Particle displacement probe');
+     p.preview={mode:'scene',mesh:'sphere',scale:1};
+     g.passOf(p,'image').code='// @shaderlab surface\nfn mainVertex(p:vec3f,n:vec3f,uv:vec2f)->vec3f{return p*.23+vec3f('+offset.toFixed(1)+',0.,0.);} fn mainImage(p:vec2f)->vec4f{return vec4f(0.);}';
+     await g.runtime.isolated(p,async r=>{
+       const s=r.studio=new g.NativeStudio(p.id,()=>{});
+       Object.assign(s.camera,{theta:0,phi:Math.PI/2,radius:3.6});
+       Object.assign(s.view.options,{particles:3,bloom:0});
+       r.setExportSize({width:192,height:192});
+       r.applyStudio();
+       r.renderExportFrame(0,30);
+       const {pixels}=await r.readImage();
+       let sum=0,count=0;
+       for(let i=0;i<pixels.length;i+=4)if(pixels[i]>40||pixels[i+1]>40){sum+=i/4%192;count++;}
+       centers.push([sum/count,count]);
+     });
+   }
+   return centers;
+ }).toString()+')(nativeGraph)');
+ assert.ok(cloud.every(v=>v[1]>150)&&Math.abs(cloud[0][0]-95.5)<3&&cloud[1][0]-cloud[0][0]>25,JSON.stringify(cloud));
  const spatialTools=await evaluate('('+(async function(g){
    const p=g.spatialExamples().find(x=>x.id==='space-chrome').project,r=g.runtime;
    const s=r.studio=new g.NativeStudio(p.id,()=>{});

@@ -18,7 +18,7 @@ export function spatialTargetSpec(width: number, height: number, mode: SpatialMo
         height *
         (4 +
           (mode === 'volume' && flags.layers ? 8 * (flags.layers === 1 ? 2 : 4) : flags.rear ? 4 : 0) +
-          (flags.ssr ? (mode === 'volume' ? 12 : 8) : 0) +
+          (flags.ssr ? 12 : 0) +
           (flags.msaa ? (mode === 'volume' ? 44 : 28) : 0)) +
       (mode === 'volume' ? 8 * (width * height + smallWidth * smallHeight) : 0),
   };
@@ -97,7 +97,7 @@ struct HySurface {
  @builtin(position) clip:vec4f, @location(0) point:vec3f, @location(1) normal:vec3f, @location(2) uv:vec2f,
  @location(3) local:vec3f,@location(4) color:vec4f,@location(5) tangent:vec4f,@location(6) extra:vec4f,
 }
-@vertex fn hy_vertex(@builtin(instance_index) instance:u32,@location(0) src:vec3f,@location(1) sourceNormal:vec3f,@location(2) uv:vec2f,
+@vertex fn hy_vertex(@builtin(vertex_index) vertexId:u32,@builtin(instance_index) instance:u32,@location(0) src:vec3f,@location(1) sourceNormal:vec3f,@location(2) uv:vec2f,
  @location(3) color:vec4f,@location(4) tangent:vec4f,@location(5) extra:vec4f,@location(6) local:vec3f)->HySurface{
  hy_basis();
  let p=(iModelMatrix*vec4f(src,1.)).xyz;
@@ -113,9 +113,14 @@ struct HySurface {
  var clip=iProjectionMatrix*iViewMatrix*vec4f(displaced,1.);
  if(instance==1u){
    clip=vec4f((clip.xy-hy_space.cursor.xy*clip.w)*hy_space.cursor.zw,clip.zw);
+ }else if(instance==2u){
+   // Scatter post-mainVertex world positions into one texel per source vertex.
+   let texel=vec2f(f32(vertexId%1024u),f32(vertexId/1024u))+.5;
+   clip=vec4f(texel*vec2f(2./1024.,-2./hy_space.effects.w)+vec2f(-1.,1.),0.,1.);
  }
  return HySurface(clip,displaced,n,iUV,local,color,vec4f(iTangent,tangent.w),extra);
 }
+@fragment fn hy_emit(s:HySurface)->@location(0) vec4f{return vec4f(s.point,1.);}
 struct HyPick { @location(0) p:vec4f,@location(1) n:vec4f }
 @fragment fn hy_pick(s:HySurface)->HyPick{
  let geo=cross(dpdy(s.point),dpdx(s.point));
@@ -174,7 +179,7 @@ export const spatialInit = `
  iHitNormal=hy_space.normal.xyz;
  iHover=hy_space.hit.w;
  iHitUV=hy_space.pointer.xy;
- if(hy_space.effects.z>0.){
+ if(hy_space.effects.z==1.){
   let q=hy_space.pickedNormal;
   iHover=select(0.,1.,q.z!=0.);
   iHitPosition=hy_space.picked.xyz;
@@ -210,6 +215,7 @@ export const spatialInit = `
 `;
 
 export const spatialFinish = `
+var<private> hy_linearPass:bool;
 fn hy_curve(c:vec3f)->vec3f{
  let x=max(c*hy_space.glow.w,vec3f(0.));
  if(hy_space.hi.w==1.){return clamp((x*(2.51*x+.03))/(x*(2.43*x+.59)+.14),vec3f(0.),vec3f(1.));}
@@ -270,6 +276,7 @@ fn hy_finish(value:vec4f,volume:bool)->vec4f{
  }
  c*=1.-op.w*shade/7.;
  }
+ if(hy_linearPass){return vec4f(c,value.a);}
  if(mode==0&&hy_space.effects.x>0.&&textureDimensions(hy_screen).x>1u){c=hy_reflection(c);}
  if(mode==0){return vec4f(select(hy_curve(c),c,volume),value.a);}
  if(mode==1){return vec4f(fract(iUV),.2+.7*abs((floor(iUV.x*16.)+floor(iUV.y*16.))%2.),1.);}

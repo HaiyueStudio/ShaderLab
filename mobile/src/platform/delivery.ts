@@ -9,6 +9,7 @@ import {
 } from '@haiyue/animation-spec';
 import { AnimationShaderEffect } from '../../../web/src/vendorHyaEffect.js';
 import { createHyaAsset } from '../../../web/src/hyaPackage.js';
+import { sceneModelBytes } from '../../../web/src/preparedModel.js';
 import { exportPlan } from '../../../web/src/exportPlan.js';
 import { hyaExportOptions } from '../../../shared/dist/domain/hyaExport.js';
 import { utf8Bytes } from '../../../shared/dist/domain/engineExport.js';
@@ -235,14 +236,15 @@ export function queue(u: StudioUI) {
   u.label('PNG / 图集最多 300 帧、128 MiB。关闭面板后可继续，退出编辑器或进入后台会中止，返回后可重试。');
   const plan=()=>{
     const size=spec();
-    const p=exportPlan(u.app.state.project.passes,size,number(start,0,3600),u.r.bufferFormat,true,true,u.s.view.options);
+    const modelBytes=sceneModelBytes(u.s.useModel?u.s.model:undefined,u.s.view.options,u.app.state.project.passes,!!sceneOutput?.checked);
+    const p=exportPlan(u.app.state.project.passes,size,number(start,0,3600),u.r.bufferFormat,true,true,u.s.view.options,modelBytes);
     const extra=sceneOutput?.checked?Math.ceil(size.width*size.height*(u.s.view.options.post?48:8)/1048576):0;
     return {...p,targetMiB:p.targetMiB+extra,warn:p.warn||p.targetMiB+extra>=512};
   };
   u.button('估算资源', () => {
     const p = plan();
     u.note(
-      '渲染目标约 ' +
+      '渲染目标与模型约 ' +
         p.targetMiB +
         ' MiB · 起点需渲染 ' +
         p.replay +
@@ -336,7 +338,7 @@ export function queue(u: StudioUI) {
       throw Error('相机和视频输入请使用系统录屏');
     if (kind()==='MP4'&&audio.checked&&!doc.sound.enabled) throw Error('请先启用 Sound，或取消音轨合成');
     if (p.replay > 3600) throw Error('反馈预热超过 3600 帧，请提前起点');
-    if (p.targetMiB > 512) throw Error('显存估算超过 512 MiB，请减小尺寸');
+    if (p.targetMiB > 512) throw Error('内存估算超过 512 MiB，请减小尺寸或简化模型');
     const job: Job = {
       id,
       sound: kind() === 'MP4' && audio.checked,
@@ -350,6 +352,7 @@ export function queue(u: StudioUI) {
       state: '等待',
     };
     u.r.syncView();
+    if(replay.checked)await u.s.flushHits();
     const input = u.s.snapshot();
     const recordInput=replay.checked, includeModel=u.s.useModel;
     await db.run(async (tx) => {
